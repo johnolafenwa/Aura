@@ -1,0 +1,37 @@
+# A field of a payload moves into a list that is appended to where it lies,
+# while the rest of the payload ends with a hook that prints.
+class Note:
+    label: str
+
+    def __drop__(mut self):
+        print(f"drop {self.label}")
+
+
+enum Entry:
+    Line(items: list[str], note: Note, more: list[list[int64]])
+    Empty
+
+
+class Table:
+    rows: list[list[str]]
+    count: int64
+
+    def add(mut self, entry: own Entry):
+        match own entry:
+            case Entry.Line(items, _, _):
+                self.rows.append(items)
+                self.count += 1
+            case Entry.Empty:
+                pass
+
+
+def main():
+    mut table = Table(rows=[], count=0)
+    for i in range(4):
+        items = [f"first text of row {i}", f"second text of row {i}"]
+        print(f"add {i}")
+        table.add(Entry.Line(items=items, note=Note(label=f"note of row {i}"), more=[[i], [i, i]]))
+        table.add(Entry.Empty())
+    print(table.count)
+    for row in table.rows:
+        print(row)

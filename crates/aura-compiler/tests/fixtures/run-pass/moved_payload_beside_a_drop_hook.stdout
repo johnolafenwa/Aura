@@ -1,0 +1,13 @@
+add 0
+drop note of row 0
+add 1
+drop note of row 1
+add 2
+drop note of row 2
+add 3
+drop note of row 3
+4
+[first text of row 0, second text of row 0]
+[first text of row 1, second text of row 1]
+[first text of row 2, second text of row 2]
+[first text of row 3, second text of row 3]

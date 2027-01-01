@@ -23499,7 +23499,8 @@ fn moved_payload_append_can_lend_a_field_across_an_empty_variant_release() {
         exact_referenced_symbols(&object).contains("aura_direct_instance_restore_field")
     };
     assert!(in_place(source));
-    // A second payload can own a live resource until the release.
+    // A second payload owns a text until the release, which waits for the end of
+    // the lend. `moved_payload_beside_a_drop_hook` runs one whose release prints.
     let remaining = source
         .replace(
             "Line(items: list[int64])",
@@ -23510,7 +23511,7 @@ fn moved_payload_append_can_lend_a_field_across_an_empty_variant_release() {
             "Line(items=[i, i + 1])",
             "Line(items=[i, i + 1], note=\"owned\")",
         );
-    assert!(!in_place(&remaining));
+    assert!(in_place(&remaining));
 }
 
 #[test]
