@@ -18,3 +18,4 @@ sweep w on p halving 5 seed 11 rounds 2 keep 2 by metric.loss.tail(2) highest ov
 trial w; trial w; trial w; trial w; trial w; log 18 step 0 loss = 1; log 19 step 0 loss = 5; log 20 step 0 loss = 5; log 21 step 0 loss = 2; log 21 step 1 loss = 20;
 finish 18; finish 19; finish 20; finish 21; finish 22; advance w; reopen; trials w; checkpoint; reopen; trials w; trials g; trial w; trial w; trial w; advance g; importance p of metric.loss; status;
 tree p;
+sweep big on p random 8 seed 8 over a from 1e-9 to 1e9 log, b from 1 to 1e9 log, c from 999999999 to 1e9 log; trials big; trial big;

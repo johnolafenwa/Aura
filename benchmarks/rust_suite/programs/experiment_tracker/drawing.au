@@ -15,6 +15,8 @@ LEGEND: int64 = 160
 FOOT: int64 = 40
 LINE_HEIGHT: int64 = 16
 MOST_LABELS: int64 = 12
+# 2^53. Reals from here on are further apart than 1.
+SPARSE: float64 = 9007199254740992.0
 
 
 public class Chart:
@@ -83,7 +85,7 @@ def plane_for(curves: list[Curve], options: ChartOptions) -> Plane:
         plane.y_low = min(plane.y_low, min(curve.lows))
         plane.y_high = max(plane.y_high, max(curve.highs))
     if plane.x_low == plane.x_high:
-        plane.x_high += 1.0
+        plane.x_high += 1.0 if plane.x_low < SPARSE else 1024.0
     if plane.y_low == plane.y_high:
         plane.y_low -= 0.5
         plane.y_high += 0.5

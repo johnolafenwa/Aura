@@ -136,11 +136,22 @@ def replay(
     if kind == CHECKPOINT:
         if not is_first:
             return Result.Err(corrupt())
-        state = try read_state(cursor)
-        return cursor.finish()
+        match own whole_state(cursor):
+            case Result.Ok(found):
+                state = found
+                return Result.Ok(None)
+            case Result.Err(found):
+                return Result.Err(found)
     record = try read_record(cursor, kind)
     try cursor.finish()
     return apply(state, record)
+
+
+def whole_state(cursor: mut Cursor) -> Result[State, Fault]:
+    """Reads a state that the record holds alone."""
+    state = try read_state(cursor)
+    try cursor.finish()
+    return Result.Ok(state)
 
 
 def remove_strays(root: str, state: State) -> Result[int64, Fault]:

@@ -91,6 +91,7 @@ the line. Tokens, each as long as possible:
 - **Duration.** Digits and at once `s`, `m`, `h` or `d`. It is at most 3153600000
   seconds.
 - **Time.** `@YYYY-MM-DD` or `@YYYY-MM-DDTHH:MM:SS`, with the limits of section 2.
+  `T25:00:00` behind a date is no name but a bad token.
 - **Version.** `@` and digits that no `-` follows, from 1 to 1000000.
 - **Text.** Between double quotes on one line. `\"`, `\\`, `\n` and `\t` are the
   only escapes.
@@ -205,7 +206,7 @@ errors of section 6, then the default. A service may be replaced by one with
 another text.
 
 An `int` default fits `int`, `dec` and `real`; a `dec` default fits `dec` and
-`real`; `str` and `bool` fit their own type.
+`real`; `str`, `bool` and `time` fit their own type.
 
 **Functions of features**, over the events in the window. Nulls do not count.
 
@@ -313,9 +314,9 @@ no data for them.
 
 A reader reports `corrupt` for wrong marks, lengths that do not fit, a wrong
 CRC-32, an unknown code, an encoding that does not go with the type, values above
-`LIMIT` in size, a varint above 64 bits, and data left over. Opening a file checks its marks and
-footer, and that all chunks fill the file up to the footer. A chunk is checked
-when it is read. A file that cannot be read is `io`.
+`LIMIT` in size, a varint above 64 bits, unused bits that are not 0, and data left over. Opening a
+file checks its marks and footer with the encodings in it, and that all chunks fill the file up to
+the footer. A chunk is checked when it is read. A file that cannot be read is `io`.
 
 ## 8. The Store
 
@@ -801,9 +802,9 @@ feature_store events=<n> stored=<n> offline=<n> training=<n> files=<crc> checksu
 These follow from the text above or settle what it leaves open. Every version does the same.
 
 - **Opening.** The bytes of a journal with less than 8 bytes count as `dropped`. A new store has `records=0`. A
-  record makes no sense when its fields run past its end or leave bytes over, a text in it does not
-  parse, or it names a source, view or service that is not there. The checks of section 5 are not
-  repeated.
+  record makes no sense when its fields run past its end or leave bytes over, a text in it is not
+  one definition, or it names a source, view or service that is not there. A version may repeat
+  the checks of section 5 or leave them out.
 - **Same key.** A batch counts a record as a duplicate also when the earlier one with its key was late.
 - **`compute`** writes a record even when no row is new, as long as `B > M`.
 - **`backfill`** writes a record always. A partition that loses all its rows has no parts after it.
@@ -811,6 +812,7 @@ These follow from the text above or settle what it leaves open. Every version do
 - **Removing** a file that is not there is no error.
 - **`serve`** counts `hits`, `stale` and `missing` for each pair of request and view.
 - **Two uses of an entity.** Views of a service may have different entities. A request file has a column for each.
+  An entity called `time` has the column of the request's time.
 - **`training`** may name a request column like an output. `drift` takes the last column of a name.
 - **Packed numbers.** A `width` above 62 is `corrupt`, and so is a number that leaves `LIMIT` when `least` or a
   difference is added.
@@ -818,4 +820,4 @@ These follow from the text above or settle what it leaves open. Every version do
   columns that cannot change the answer, so whether a command finds damage there is not settled, and no
   test depends on it. The keys that a source has stored are read from its files when they are first needed, which is
   at a batch after the store was opened. Only `check` reads everything.
-- **`print`** of an empty file prints an empty line.
+- **`print`** of an empty file prints an empty line. A file that is not UTF-8 is `io`.

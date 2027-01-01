@@ -249,15 +249,18 @@ def decode_footer(
     group_count = try cursor.items()
     mut groups: list[RowGroup] = []
     mut offset: int64 = 8
-    for _ in range(group_count):
+    for place in range(group_count):
         rows = try cursor.count()
-        if rows < 1 or rows > GROUP:
+        # Only the last group may have fewer rows than the others.
+        if rows < 1 or rows > GROUP or (rows < GROUP and place + 1 < group_count):
             return Result.Err(corrupt())
         mut chunks: list[Chunk] = []
         for type in types:
             chunk = try read_entry(cursor, offset, rows)
             offset += chunk.size
-            if offset > end or (type == Type.Str) != (chunk.encoding >= 3):
+            if offset > end or chunk.encoding > 4:
+                return Result.Err(corrupt())
+            if (type == Type.Str) != (chunk.encoding >= 3):
                 return Result.Err(corrupt())
             chunks.append(chunk)
         groups.append(RowGroup(rows=rows, chunks=chunks))

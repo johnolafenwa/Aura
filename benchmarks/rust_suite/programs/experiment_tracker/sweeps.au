@@ -8,6 +8,7 @@ from syntax import Axis
 from syntax import Method
 from syntax import Spread
 from syntax import SweepPlan
+from units import LIMIT
 from units import UNIT
 from units import real_of
 from units import rounded
@@ -210,12 +211,25 @@ def drawn(spread: Spread, number: int64) -> Parameter:
         case Spread.Log(low, high):
             start = math.log(real_of(low))
             power = start + share_of(number) * (math.log(real_of(high)) - start)
-            return Parameter.Number(units_near(math.exp(power), low, high))
+            units = units_near(math.exp(power), 0, LIMIT)
+            return Parameter.Number(min(max(nine_digits(units), low), high))
 
 
 def share_of(number: int64) -> float64:
     """A random number as a real from 0 to 1."""
     return number.to_float() / MODULUS.to_float()
+
+
+def nine_digits(units: int64) -> int64:
+    """Positive units with zeros after the first nine digits, rounded. This
+    hides how `exp` differs between libraries."""
+    requires 0 <= units and units <= LIMIT
+    mut scale = 1
+    while units // scale >= 1000000000:
+        invariant 1 <= scale and scale <= LIMIT
+        decreases LIMIT - scale
+        scale *= 10
+    return (units + scale // 2) // scale * scale
 
 
 def units_near(value: float64, low: int64, high: int64) -> int64:

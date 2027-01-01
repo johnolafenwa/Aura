@@ -53,6 +53,7 @@ safetensors = "=0.8.0"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.158"
 serde_path_to_error = "=0.1.20"
+sha2 = "=0.10.9"
 simd-json = "=0.19.0"
 simdutf8 = "=0.1.5"
 sqlparser = "=0.64.0"
@@ -1433,3 +1434,19 @@ path = "../programs/agent_runtime/ordinary/main.rs"
 [[bin]]
 name = "agent_runtime_expert"
 path = "../programs/agent_runtime/expert/main.rs"
+
+[[bin]]
+name = "feature_store_ordinary"
+path = "../programs/feature_store/ordinary/main.rs"
+
+[[bin]]
+name = "feature_store_expert"
+path = "../programs/feature_store/expert/main.rs"
+
+[[bin]]
+name = "experiment_tracker_ordinary"
+path = "../programs/experiment_tracker/ordinary/main.rs"
+
+[[bin]]
+name = "experiment_tracker_expert"
+path = "../programs/experiment_tracker/expert/main.rs"

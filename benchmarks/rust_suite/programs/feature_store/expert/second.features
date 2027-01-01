@@ -1,0 +1,33 @@
+# A second version of the spending view, with more windows.
+view user_spend version 2 {
+    from orders;
+    by user;
+    every 1d;
+    ttl 14d;
+    delay 1h;
+    partition 10d;
+    where channel != "test" and amount >= 2.0;
+    feature spent_1d = sum(amount) over 1d default 0;
+    feature spent_7d = sum(amount) over 7d default 0;
+    feature spent_30d = sum(amount) over 30d default 0;
+    feature mean_30d = mean(amount) over 30d;
+    feature biggest = max(amount) over 30d;
+    feature p90 = percentile(amount, 90) over 30d;
+    feature items_30d = distinct(item) over 30d;
+    feature coupon = last(coupon) over 30d default "";
+    derive trend = spent_7d / (spent_30d / 4.0) default 0;
+    derive level = round(sqrt(spent_30d)) + if(coupon == "", 0, 1);
+}
+
+service checkout {
+    use user_spend (spent_1d, spent_7d, trend, mean_30d, level, coupon);
+    use user_activity;
+    use item_stats;
+    derive loyal = user_spend.spent_7d > 100.0 and user_activity.visits_7d >= 3;
+    derive price_level = bucket(item_stats.p90 / coalesce(user_spend.mean_30d, 100.0), 0.5, 1.0, 1.5, 2.0);
+}
+
+service ranking {
+    use item_stats;
+    derive hot = clip(ln(1 + item_stats.sold_7d), 0.0, 8.0);
+}

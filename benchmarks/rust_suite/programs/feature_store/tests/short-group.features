@@ -1,0 +1,4 @@
+entity u: int;
+source a { entity u = u; time at; }
+view v version 1 { from a; by u; every 1h; ttl 1h; feature f = count() over 1h; }
+service s { use v; }

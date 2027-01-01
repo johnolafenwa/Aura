@@ -85,6 +85,8 @@ public class Registry:
                 types = try self.view_types(view)
                 self.views.append(KnownView(view=view, types=types))
             case Definition.OfService(service):
+                # The views that it uses must be there.
+                _ = try answers_of(self, service)
                 place = self.service_place(service.name)
                 if place < 0:
                     self.services.append(service)

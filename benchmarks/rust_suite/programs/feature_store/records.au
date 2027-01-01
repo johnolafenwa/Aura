@@ -173,6 +173,9 @@ public def read_record(cursor: mut Cursor, kind: int64) -> Result[Record, Fault]
     if kind == 7:
         return Result.Ok(Record.Serve(name, try read_file(cursor)))
     version = try cursor.count()
+    # No view has version 0. The registry takes it for the newest one.
+    if version == 0:
+        return Result.Err(corrupt())
     if kind == 5:
         return Result.Ok(Record.Compact(name, version, try read_parts(cursor)))
     number = try cursor.count()

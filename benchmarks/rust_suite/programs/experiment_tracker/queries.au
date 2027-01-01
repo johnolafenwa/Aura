@@ -15,13 +15,12 @@ from tables import Table
 from tables import new_table
 from values import Value
 from values import cell_of
-from values import copied_value
 from values import value_order
 
 
 class Row:
-    """The values of a row's columns and those that it is ordered by."""
-    cells: list[Value]
+    """The runs that a row is made of, and the values that it is ordered by."""
+    group: list[int64]
     keys: list[Value]
 
 
@@ -51,9 +50,10 @@ public def answer(store: Store, query: Query) -> Result[Table, Fault]:
             groups.append([run])
     mut rows: list[Row] = []
     for group in groups:
-        rows.append(try row_of(store, query, defaults, names, group))
+        keys = try keys_of(store, query, defaults, names, group)
+        rows.append(Row(group=group.copy(), keys=keys))
     order_rows(rows, query.order)
-    return Result.Ok(table_of(rows, names, query))
+    return table_of(store, query, defaults, names, rows)
 
 
 def has_aggregates(query: Query) -> bool:
@@ -124,40 +124,39 @@ def no_duplicates(names: list[str]) -> Result[None, Fault]:
 # Rows.
 
 
-def row_of(
+def keys_of(
     store: Store,
     query: Query,
     defaults: list[Item],
     names: list[str],
     group: list[int64],
-) -> Result[Row, Fault]:
-    mut cells: list[Value] = []
-    if not query.items.is_empty():
-        cells = try item_values(store, query.items, group)
-    elif not query.keys.is_empty():
-        cells = try item_values(store, query.keys, group)
-        cells.append(Value.Real(len(group).to_float()))
-    else:
-        cells = try item_values(store, defaults, group)
+) -> Result[list[Value], Fault]:
+    """The values that a row is ordered by."""
     mut keys: list[Value] = []
     for sorting in query.order:
         column = column_of(sorting.expr, names)
         if column is not None:
-            keys.append(copied_value(cells[column]))
+            keys.append(try column_value(store, query, defaults, column, group))
         else:
             keys.append(try value_for(store, sorting.expr, group))
-    return Result.Ok(Row(cells=cells, keys=keys))
+    return Result.Ok(keys)
 
 
-def item_values(
+def column_value(
     store: Store,
-    items: list[Item],
+    query: Query,
+    defaults: list[Item],
+    column: int64,
     group: list[int64],
-) -> Result[list[Value], Fault]:
-    mut found: list[Value] = []
-    for item in items:
-        found.append(try value_for(store, item.expr, group))
-    return Result.Ok(found)
+) -> Result[Value, Fault]:
+    """The value of a row in one of the columns."""
+    if not query.items.is_empty():
+        return value_for(store, query.items[column].expr, group)
+    if query.keys.is_empty():
+        return value_for(store, defaults[column].expr, group)
+    if column < len(query.keys):
+        return value_for(store, query.keys[column].expr, group)
+    return Result.Ok(Value.Real(len(group).to_float()))
 
 
 def order_rows(rows: mut list[Row], order: list[Sorting]):
@@ -192,16 +191,27 @@ def is_missing(value: Value) -> bool:
         case _: false
 
 
-def table_of(rows: list[Row], names: list[str], query: Query) -> Table:
-    """The rows that `limit` and `offset` leave."""
+def table_of(
+    store: Store,
+    query: Query,
+    defaults: list[Item],
+    names: list[str],
+    rows: list[Row],
+) -> Result[Table, Fault]:
+    """The rows that `limit` and `offset` leave. The columns of the others are
+    not calculated."""
     mut table = new_table(names)
     limit = query.limit
     mut end = len(rows)
     if limit is not None:
         end = min(end, query.offset + limit)
     for i in range(min(query.offset, end), end):
-        table.rows.append([cell_of(value) for value in rows[i].cells])
-    return table
+        mut cells: list[str | None] = []
+        for column in range(len(names)):
+            value = try column_value(store, query, defaults, column, rows[i].group)
+            cells.append(cell_of(value))
+        table.rows.append(cells)
+    return Result.Ok(table)
 
 
 # Groups.

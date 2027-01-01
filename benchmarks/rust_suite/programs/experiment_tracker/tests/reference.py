@@ -1378,7 +1378,7 @@ def chart(store, runs, metric, band=None, how=None, limit=None, log=False, size=
     x0, x1 = min(p[0] for p in everything), max(p[0] for p in everything)
     y0, y1 = min(p[2] for p in everything), max(p[3] for p in everything)
     if x0 == x1:
-        x1 = x1 + 1.0
+        x1 = x1 + (1.0 if x0 < 2.0**53 else 1024.0)
     if y0 == y1:
         y0, y1 = y0 - 0.5, y1 + 0.5
     else:
@@ -2108,16 +2108,16 @@ class Session:
             rows = []
             for group in groups:
                 run = group[0] if group else None
-                row = [evaluate(self.store, e, run, group) for e, _ in items]
-                rows.append((row, [row[e] if isinstance(e, int) else evaluate(self.store, e, run, group)
-                                   for e, _ in sorts]))
+                wanted = [items[e][0] if isinstance(e, int) else e for e, _ in sorts]
+                rows.append((group, [evaluate(self.store, e, run, group) for e in wanted]))
             for i in reversed(range(len(sorts))):
                 some = [row for row in rows if row[1][i] is not MISSING]
                 rest = [row for row in rows if row[1][i] is MISSING]
                 some.sort(key=lambda row: key_of(row[1][i]), reverse=sorts[i][1])
                 rows = some + rest
             rows = rows[offset:] if limit is None else rows[offset:offset + limit]
-            return table(names, [[cell(x) for x in row] for row, _ in rows])
+            return table(names, [[cell(evaluate(self.store, e, group[0] if group else None, group)) for e, _ in items]
+                                 for group, _ in rows])
         return work
 
     def do_count(self, r):
@@ -2376,7 +2376,11 @@ class Session:
             v = math.exp(math.log(a) + u * (math.log(b) - math.log(a)))
         else:
             v = a + u * (b - a)
-        return 'n', min(max(round(v * 1e9), low), high)
+        units = round(v * 1e9)
+        if axis[1] == 'log':
+            scale = 10**max(len(str(units)) - 9, 0)
+            units = (units + scale // 2) // scale * scale
+        return 'n', min(max(units, low), high)
 
     def do_trial(self, r):
         name, time = r.take('name'), r.time()

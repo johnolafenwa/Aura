@@ -18,3 +18,6 @@ chart tiny metric v to "t1.svg"; chart tiny metric v to "t2.svg" log; chart tiny
 start tiny "n1"; start tiny "n2"; start tiny "n3"; start tiny "n4"; start tiny "n5"; start tiny "n6"; start tiny "n7"; start tiny "n8"; start tiny "n9"; start tiny "n10"; start tiny "n11"; start tiny "n12"; start tiny "n13";
 log 6 step 1 v = 1; log 7 step 1 v = 2; log 8 step 1 v = 3; log 9 step 1 v = 4; log 10 step 1 v = 5; log 11 step 1 v = 6; log 12 step 1 v = 7; log 13 step 1 v = 8; log 14 step 1 v = 9; log 15 step 1 v = 10; log 16 step 1 v = 11; log 17 step 1 v = 12; log 18 step 1 v = 13;
 chart tiny metric v to "many.svg"; chart tiny metric v to "all.svg" band "x";
+# Steps so large that reals are further apart than 1.
+project far; start far "one"; log 19 step 1000000000000000000 m = 4; log 19 step 9007199254740992 n = 4; log 19 step 9007199254740991 k = 4;
+chart far metric m to "far1.svg"; chart far metric m to "far2.svg" band state log; chart far metric n to "far3.svg"; chart far metric k to "far4.svg"; report far to "far.html";

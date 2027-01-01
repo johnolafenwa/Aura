@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Run this application's scripts in tests/ and compare the output.
+"""Run this application's scripts in tests/ and compare the output. A script with a
+`.journal` beside it starts with that journal in its store.
 
     python3 run_tests.py <binary>...
 """
@@ -19,8 +20,13 @@ def main():
         for script in sorted(TESTS.glob('*' + SUFFIX)):
             with tempfile.TemporaryDirectory() as work:
                 for data in TESTS.iterdir():
-                    if data.suffix in ('.csv', '.features'):
+                    if data.suffix in ('.csv', '.features', '.col'):
                         shutil.copy(data, work)
+                journal = script.with_suffix('.journal')
+                if journal.exists():
+                    store = pathlib.Path(work) / 'store'
+                    store.mkdir()
+                    shutil.copy(journal, store / 'journal')
                 result = subprocess.run([binary, 'script', str(script), work],
                                         capture_output=True, timeout=120)
             expected = script.with_suffix('.out').read_bytes()

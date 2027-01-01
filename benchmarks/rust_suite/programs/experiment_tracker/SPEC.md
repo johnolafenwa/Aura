@@ -401,7 +401,7 @@ When no line is left, the statement is error `empty`.
 
 The size is `W` by `H`, 640 by 400 without `size`. The plot goes from `L = 60` to
 `R = W - 160` and from `T = 40` to `B = H - 40`, so `size` is large enough. `x0` and `x1` are the smallest and largest step
-drawn, and if they are equal 1 is added to `x1`. `y0` and `y1` are the smallest and largest value drawn
+drawn, and if they are equal 1 is added to `x1`, or 1,024 when they are at least 2^53. `y0` and `y1` are the smallest and largest value drawn
 with bands. If they are equal, `y0` goes down and `y1` up by 0.5. Otherwise
 `p = (y1 - y0) * 0.05`, and `y0 - p` and `y1 + p` take their place. A point is at
 `L + (x - x0) / (x1 - x0) * (R - L)` and `B - (y - y0) / (y1 - y0) * (B - T)`.
@@ -578,7 +578,8 @@ taken, `duplicate`; the names of the axes, in the order written, two are equal o
   first one used is the first product. For each trial and each axis in order, one `g`: for `in` it is the literal at
   `g % count`. `whole` is `from + g % (to - from + 1)`. Otherwise `u = g / 2147483647`, and the value is
   `from + u * (to - from)` or with `log` `exp(ln(from) + u * (ln(to) - ln(from)))` as reals, turned into units by
-  `v * 1e9` rounded to a whole number, ties to even, and then put between `from` and `to`.
+  `v * 1e9` rounded to a whole number, ties to even. With `log` units of more than nine digits are then rounded to nine and zeros
+  after them, halves up, which hides the last bits of `exp`. At the end the units are put between `from` and `to`.
 - `halving`: the first rung is as `random`.
 
 `sweep` prints `trials=<n>`.

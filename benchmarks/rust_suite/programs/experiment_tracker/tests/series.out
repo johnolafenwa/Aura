@@ -231,4 +231,14 @@ ok
 ok
 lines=14 points=16 bytes=4123
 lines=1 points=3 bytes=1631
+ok
+run=19
+ok
+ok
+ok
+lines=1 points=1 bytes=1567
+lines=1 points=1 bytes=1100
+lines=1 points=1 bytes=1585
+lines=1 points=1 bytes=2317
+bytes=6114
 status 0

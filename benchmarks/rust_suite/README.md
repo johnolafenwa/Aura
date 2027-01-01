@@ -496,3 +496,5 @@ The large ML applications, measured the same way. `vector_database` ran at
 | `training_run` | Training | 4,401 | 5.38x | 22x |
 | `data_loader_service` | Data loading | 9,150 | 17x | 65x |
 | `agent_runtime` | Agents | 9,689 | 15x | 83x |
+| `experiment_tracker` | Training | 3,595 | 11x | 27x |
+| `feature_store` | Data loading | 8,272 | 5.18x | 29x |
