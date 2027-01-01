@@ -1,0 +1,33 @@
+Result.Err(step)
+Top.L([2, 4, 3])
+Result.Ok(0)
+Top.L([2, 4, 6])
+12
+Top.L([12, 12, 3])
+0
+Top.L([23, 23, 14])
+Top.L([1002, 3, 2, 8])
+Top.L([104, 106])
+Result.Err(step)
+Named.L([Item(n=1, name=a), Item(n=2, name=b)])
+Result.Ok(a!)
+Named.L([Item(n=6, name=a!), Item(n=2, name=b)])
+Result.Ok(end)
+Named.L([Item(n=107, name=a!), Item(n=2, name=b)])
+Result.Ok(2)
+Nested.L([In.A([2, 6, 9]), In.B, In.A([2, 3, 5])])
+Result.Ok(3)
+Nested.L([In.A([4, 7, 9]), In.B, In.A([3, 3, 5])])
+Result.Err(step)
+Nested.L([In.A([4, 7, 9]), In.B, In.A([6, 4, 5])])
+1
+2
+-2
+2
+-2
+-1
+Result.Err(step)
+Top.L([2, 4, 3])
+Result.Err(step)
+Top.L([2, 4, 3])
+5

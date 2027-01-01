@@ -1,0 +1,186 @@
+# Leaving a loop that holds a list in a `match mut` arm, by `return`, `try`,
+# `break` and `continue`: each exit ends the loop's hold on the list before it
+# stores the arm's changes.
+from sync import Mutex
+
+enum Top:
+    N(n: int64)
+    L(items: list[int64])
+
+enum In:
+    A(xs: list[int64])
+    B
+
+enum Nested:
+    N(n: int64)
+    L(items: list[In])
+
+class Item:
+    n: int64
+    name: str
+
+enum Named:
+    N(n: int64)
+    L(items: list[Item])
+
+class Gate:
+    id: int64
+    def __enter__(mut self):
+        print(self.id)
+    def __exit__(mut self):
+        print(-self.id)
+
+def step(k: int64) -> Result[int64, str]:
+    if k == 4:
+        return Result.Err("step")
+    return Result.Ok(k)
+
+def yes(k: int64) -> bool:
+    return k % 2 == 0
+
+def by_try(top: mut Top) -> Result[int64, str]:
+    match mut top:
+        case Top.L(items):
+            for i in mut items:
+                i += try step(i)
+        case Top.N(n):
+            n += 1
+    return Result.Ok(0)
+
+def show_by_try():
+    mut e = Top.L([1, 4, 3])
+    print(by_try(e))
+    print(e)
+    mut g = Top.L([1, 2, 3])
+    print(by_try(g))
+    print(g)
+
+def by_return(top: mut Top, k: int64) -> int64:
+    match mut top:
+        case Top.L(items):
+            for i in mut items:
+                i += 10
+                if i > k:
+                    return i
+                if i == 12:
+                    continue
+                i += 1
+        case Top.N(n):
+            n += 1
+    return 0
+
+def show_by_return():
+    mut e = Top.L([1, 2, 3])
+    print(by_return(e, 11))
+    print(e)
+    print(by_return(e, 100))
+    print(e)
+
+def with_and_or(top: mut Top):
+    match mut top:
+        case Top.L(items):
+            for i in mut items:
+                i += 1
+                if yes(i) and i > 2:
+                    i += 100
+                elif yes(i) or i == 3:
+                    i += 1000
+                    break
+        case Top.N(n):
+            n += 1
+
+def show_with_and_or():
+    mut e = Top.L([1, 3, 2, 8])
+    with_and_or(e)
+    print(e)
+    mut g = Top.L([3, 5])
+    with_and_or(g)
+    print(g)
+
+def through_view(top: mut Named, k: int64) -> Result[str, str]:
+    match mut top:
+        case Named.L(items):
+            view mut first = items[0]
+            first.n += try step(k)
+            first.name += "!"
+            if k == 5:
+                return Result.Ok(first.name.clone())
+            first.n += 100
+        case Named.N(n):
+            n += 1
+    return Result.Ok("end")
+
+def show_through_view():
+    for k in [4, 5, 6]:
+        mut e = Named.L([Item(n=1, name="a"), Item(n=2, name="b")])
+        print(through_view(e, k))
+        print(e)
+
+def nested(top: mut Nested, stop: int64) -> Result[int64, str]:
+    match mut top:
+        case Nested.L(items):
+            for item in mut items:
+                match mut item:
+                    case In.A(xs):
+                        for x in mut xs:
+                            x += 1
+                            if x == stop:
+                                return Result.Ok(x)
+                            if x == 7:
+                                break
+                            x += try step(x)
+                    case In.B:
+                        continue
+        case Nested.N(n):
+            n += 1
+    return Result.Ok(0)
+
+def show_nested():
+    for stop in [2, 3, 50]:
+        mut e = Nested.L([In.A([1, 6, 9]), In.B, In.A([2, 3, 5])])
+        print(nested(e, stop))
+        print(e)
+
+def under_managers(top: mut Top) -> Result[int64, str]:
+    with Gate(id=1) as _g:
+        match mut top:
+            case Top.L(items):
+                for i in mut items:
+                    with Gate(id=2) as _h:
+                        i += try step(i)
+            case Top.N(n):
+                n += 1
+    return Result.Ok(0)
+
+def show_under_managers():
+    mut e = Top.L([1, 4, 3])
+    print(under_managers(e))
+    print(e)
+
+def under_lock(top: mut Top, lock: Mutex[int64]) -> Result[int64, str]:
+    match mut top:
+        case Top.L(items):
+            for i in mut items:
+                with held = lock.lock():
+                    held += i
+                    i += try step(i)
+        case Top.N(n):
+            n += 1
+    return Result.Ok(0)
+
+def show_under_lock():
+    mut e = Top.L([1, 4, 3])
+    lock = Mutex(0)
+    print(under_lock(e, lock))
+    print(e)
+    with held = lock.lock():
+        print(held)
+
+def main():
+    show_by_try()
+    show_by_return()
+    show_with_and_or()
+    show_through_view()
+    show_nested()
+    show_under_managers()
+    show_under_lock()

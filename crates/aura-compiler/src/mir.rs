@@ -4852,6 +4852,30 @@ fn validated_authority_sources(
     validated_mapped_sources(place, state, &state.borrowed_value_origins)
 }
 
+/// What a place borrows just before a store to it.
+struct HeldOrigins {
+    /// The places its value lies in.
+    places: Vec<String>,
+    /// The origins recorded for the place itself.
+    recorded: Option<std::sync::Arc<[String]>>,
+}
+
+fn borrowed_origins_held_by(
+    place: &str,
+    state: &ValidatedLoanState,
+) -> std::result::Result<HeldOrigins, String> {
+    if state.borrowed_value_origins.is_empty() && state.loans.is_empty() {
+        return Ok(HeldOrigins {
+            places: vec![place.to_owned()],
+            recorded: None,
+        });
+    }
+    Ok(HeldOrigins {
+        places: validated_authority_sources(place, state)?,
+        recorded: state.borrowed_value_origins.get(place).cloned(),
+    })
+}
+
 fn place_has_borrowed_value_origin(place: &str, state: &ValidatedLoanState) -> bool {
     let root = place.split('.').next().unwrap_or_default();
     state.loans.contains_key(root)
@@ -9913,6 +9937,7 @@ fn validate_loan_instruction(
                     context,
                     state,
                 )?;
+                let held = borrowed_origins_held_by(&destination, state)?;
                 invalidate_union_facts_for_place(&destination, state);
                 state
                     .authoritative_callables
@@ -9920,12 +9945,18 @@ fn validate_loan_instruction(
                 for (place, origins) in borrowed_writes {
                     // A `match mut` writeback rebuilds the value from payloads
                     // borrowed out of this same destination. Storing them back
-                    // exposes nothing beyond the destination itself.
+                    // exposes nothing beyond the destination itself. The
+                    // destination may itself be borrowed, as an element of an
+                    // outer arm's payload is, and still is then.
                     if !origins.is_empty()
-                        && origins
-                            .iter()
-                            .all(|origin| mir_place_paths_overlap(origin, &destination))
+                        && origins.iter().all(|origin| {
+                            mir_place_paths_overlap(origin, &destination)
+                                || validated_source_is_within_origins(origin, &held.places)
+                        })
                     {
+                        if let Some(origins) = &held.recorded {
+                            state.borrowed_value_origins.insert(place, origins.clone());
+                        }
                         continue;
                     }
                     state.borrowed_value_origins.insert(place, origins);
@@ -10202,6 +10233,7 @@ fn validate_loan_instruction(
                     state.taken_union_places.remove(&source);
                 }
             }
+            let held = borrowed_origins_held_by(target, state)?;
             invalidate_union_facts_for_place(target, state);
             state
                 .authoritative_callables
@@ -10210,22 +10242,23 @@ fn validate_loan_instruction(
                 state.derived_value_origins.insert(target.clone(), origins);
             }
             for (origin_target, origins) in borrowed_value_origins {
-                // A `match mut` on a `mut` parameter, or on a field of one,
-                // rebuilds the variant from payloads borrowed out of that
-                // place. Storing it back exposes nothing beyond the place
-                // itself, as for the write through a loan above.
-                let root = origin_target.split('.').next().unwrap_or_default();
-                let restores_parameter = matches!(value, Rvalue::Use(_))
-                    && function.params.iter().any(|param| {
-                        param.name == root && param.passing == MirReceiverKind::BorrowMut
-                    })
+                // A `match mut` rebuilds the variant from payloads borrowed out
+                // of the place it matched. Storing it back exposes nothing
+                // beyond the place itself, as for the write through a loan
+                // above. Recording the payloads as the place's origins would
+                // name payloads of payloads on each pass of a loop, without
+                // end.
+                if matches!(value, Rvalue::Use(_))
                     && !origins.is_empty()
-                    && origins.iter().all(|origin| {
-                        origin
-                            .strip_prefix(origin_target.as_str())
-                            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-                    });
-                if restores_parameter {
+                    && origins
+                        .iter()
+                        .all(|origin| validated_source_is_within_origins(origin, &held.places))
+                {
+                    if let Some(origins) = &held.recorded {
+                        state
+                            .borrowed_value_origins
+                            .insert(origin_target, origins.clone());
+                    }
                     continue;
                 }
                 state.borrowed_value_origins.insert(origin_target, origins);
@@ -13652,6 +13685,10 @@ struct MatchWritebackState {
     /// requires this on every exit path, not just normal arm fall-through, so
     /// `return`, `break`, and `continue` need it too.
     writeback: Option<PatternWriteback>,
+    /// How many loan scopes were open when the arm began, and how many loans
+    /// the last of them held: the arm opened every loan after those. An exit
+    /// ends them before it stores the arm's bindings, which they may hold.
+    loans_before: (usize, usize),
 }
 
 struct LoopLabels {
@@ -15912,13 +15949,18 @@ impl<'a> Lowerer<'a> {
     }
 
     fn emit_loan_cleanup_from(&mut self, depth: usize, except: Option<&str>) {
+        let except = except.map(str::to_owned).into_iter().collect();
+        self.emit_loan_cleanup_except(depth, &except);
+    }
+
+    fn emit_loan_cleanup_except(&mut self, depth: usize, except: &BTreeSet<String>) {
         let loans = self
             .loan_scopes
             .iter()
             .skip(depth)
             .rev()
             .flat_map(|scope| scope.iter().rev())
-            .filter(|loan| except != Some(loan.as_str()))
+            .filter(|loan| !except.contains(loan.as_str()))
             .cloned()
             .collect::<Vec<_>>();
         for loan in loans {
@@ -16196,7 +16238,14 @@ impl<'a> Lowerer<'a> {
                 } else {
                     Operand::Unit
                 };
-                self.emit_active_match_writebacks();
+                // A returned view may hold the arm's loans, and stores nothing
+                // that they block.
+                let mut ended = if return_stmt.view.is_some() && !returns_range {
+                    self.emit_active_match_writebacks();
+                    BTreeSet::new()
+                } else {
+                    self.emit_match_writebacks_ending_loans(0)
+                };
                 let mut returned_loan = None;
                 if return_stmt.view.is_some() && !returns_range {
                     if let Some(value) = &return_stmt.value {
@@ -16276,7 +16325,8 @@ impl<'a> Lowerer<'a> {
                         }
                     }
                 }
-                self.emit_loan_cleanup_from(0, returned_loan.as_deref());
+                ended.extend(returned_loan);
+                self.emit_loan_cleanup_except(0, &ended);
                 if let Some(redirect) = self.return_redirects.last() {
                     let return_place = redirect.return_place.clone();
                     let cleanup_depth = redirect.cleanup_depth;
@@ -16326,14 +16376,14 @@ impl<'a> Lowerer<'a> {
                 false
             }
             Stmt::Continue(_) => {
-                self.emit_loop_match_writebacks();
+                let ended = self.emit_loop_match_writebacks();
                 let loop_labels = self.loop_stack.last().expect("checked loop context");
                 let cleanup_depth = loop_labels.cleanup_depth;
                 let loan_depth = loop_labels.loan_depth;
                 let match_depth = loop_labels.match_depth;
                 let owner_depth = loop_labels.owner_depth;
                 let continue_label = loop_labels.continue_label.clone();
-                self.emit_loan_cleanup_from(loan_depth, None);
+                self.emit_loan_cleanup_except(loan_depth, &ended);
                 self.emit_cleanup_range(cleanup_depth, true, loan_depth, match_depth);
                 self.end_owners_from(owner_depth);
                 self.terminate(Terminator::Goto(continue_label));
@@ -16345,14 +16395,14 @@ impl<'a> Lowerer<'a> {
     /// Leaves the innermost loop the way `break` does: end its loans and
     /// cleanups, then jump past the loop.
     fn lower_loop_break(&mut self) {
-        self.emit_loop_match_writebacks();
+        let ended = self.emit_loop_match_writebacks();
         let loop_labels = self.loop_stack.last().expect("checked loop context");
         let cleanup_depth = loop_labels.cleanup_depth;
         let loan_depth = loop_labels.loan_depth;
         let match_depth = loop_labels.match_depth;
         let owner_depth = loop_labels.owner_depth;
         let break_label = loop_labels.break_label.clone();
-        self.emit_loan_cleanup_from(loan_depth, None);
+        self.emit_loan_cleanup_except(loan_depth, &ended);
         self.emit_cleanup_range(cleanup_depth, true, loan_depth, match_depth);
         self.end_owners_from(owner_depth);
         self.terminate(Terminator::Goto(break_label));
@@ -19465,6 +19515,7 @@ impl<'a> Lowerer<'a> {
                         root: writeback_place.clone(),
                         skip_place: skip_place.clone(),
                         writeback: pattern_writeback.clone(),
+                        loans_before: (self.loan_scopes.len(), pattern_loans.len()),
                     });
                     self.emit(Instruction::Assign {
                         target: skip_place,
@@ -27891,6 +27942,7 @@ impl<'a> Lowerer<'a> {
                         root: writeback_place.clone(),
                         skip_place: skip_place.clone(),
                         writeback: pattern_writeback.clone(),
+                        loans_before: (self.loan_scopes.len(), pattern_loans.len()),
                     });
                     self.emit(Instruction::Assign {
                         target: skip_place,
@@ -34936,37 +34988,77 @@ impl<'a> Lowerer<'a> {
     /// `break`, or `continue` inside `match mut` must reconstruct and store the
     /// scrutinee exactly as a normal arm exit does. Without this the mutation
     /// is silently lost, which is the one outcome the ADR forbids.
+    ///
+    /// The arms' own loans stay active, for a place where the program may go
+    /// on in the arm. An arm that has any is left out, because they may hold
+    /// its bindings.
     fn emit_active_match_writebacks(&mut self) {
-        self.emit_match_writebacks_from(0);
+        for index in (0..self.match_writeback_stack.len()).rev() {
+            if self.loans_opened_in_match_arm(index).is_empty() {
+                self.emit_match_writeback(index);
+            }
+        }
     }
 
     /// The writebacks for `break` and `continue`, which leave only the arms
-    /// opened inside the innermost loop.
-    fn emit_loop_match_writebacks(&mut self) {
+    /// opened inside the innermost loop. Returns the loans that they ended.
+    fn emit_loop_match_writebacks(&mut self) -> BTreeSet<String> {
         let loop_labels = self.loop_stack.last().expect("checked loop context");
-        self.emit_match_writebacks_from(loop_labels.match_depth);
+        self.emit_match_writebacks_ending_loans(loop_labels.match_depth)
     }
 
-    fn emit_match_writebacks_from(&mut self, depth: usize) {
+    /// The writebacks for an exit that leaves the arms from `depth` on. A
+    /// loan opened in an arm may hold the arm's bindings, as
+    /// `for item in mut items` does, so it ends before they are stored.
+    /// Returns the loans that it ended.
+    fn emit_match_writebacks_ending_loans(&mut self, depth: usize) -> BTreeSet<String> {
+        let mut ended = BTreeSet::new();
         for index in (depth..self.match_writeback_stack.len()).rev() {
-            let state = self.match_writeback_stack[index].clone();
-            let Some(writeback) = state.writeback.clone() else {
+            if self.match_writeback_stack[index].writeback.is_none() {
                 continue;
-            };
-            let apply_block = self.new_block("match_writeback_exit_apply");
-            let resume_block = self.new_block("match_writeback_exit_resume");
-            self.terminate(Terminator::Branch {
-                condition: Operand::Place(state.skip_place.clone()),
-                then_label: self.label(resume_block),
-                else_label: self.label(apply_block),
-            });
-            self.switch_to(apply_block);
-            let storing = self.storing_match_writeback.replace(index);
-            self.emit_pattern_writeback(&state.root, &writeback);
-            self.storing_match_writeback = storing;
-            self.terminate(Terminator::Goto(self.label(resume_block)));
-            self.switch_to(resume_block);
+            }
+            for loan in self.loans_opened_in_match_arm(index).into_iter().rev() {
+                if ended.insert(loan.clone()) {
+                    self.emit(Instruction::EndLoan { loan });
+                }
+            }
+            self.emit_match_writeback(index);
         }
+        ended
+    }
+
+    /// The active loans opened since arm `index` began, oldest first.
+    fn loans_opened_in_match_arm(&self, index: usize) -> Vec<String> {
+        let (scopes, held) = self.match_writeback_stack[index].loans_before;
+        let own = scopes
+            .checked_sub(1)
+            .and_then(|last| self.loan_scopes.get(last))
+            .into_iter()
+            .flat_map(|scope| scope.iter().skip(held));
+        own.chain(self.loan_scopes.iter().skip(scopes).flatten())
+            .filter(|loan| self.view_sources.contains_key(*loan))
+            .cloned()
+            .collect()
+    }
+
+    fn emit_match_writeback(&mut self, index: usize) {
+        let state = self.match_writeback_stack[index].clone();
+        let Some(writeback) = state.writeback.clone() else {
+            return;
+        };
+        let apply_block = self.new_block("match_writeback_exit_apply");
+        let resume_block = self.new_block("match_writeback_exit_resume");
+        self.terminate(Terminator::Branch {
+            condition: Operand::Place(state.skip_place.clone()),
+            then_label: self.label(resume_block),
+            else_label: self.label(apply_block),
+        });
+        self.switch_to(apply_block);
+        let storing = self.storing_match_writeback.replace(index);
+        self.emit_pattern_writeback(&state.root, &writeback);
+        self.storing_match_writeback = storing;
+        self.terminate(Terminator::Goto(self.label(resume_block)));
+        self.switch_to(resume_block);
     }
 
     fn finish_match_arm_with_writeback(
@@ -35028,15 +35120,15 @@ impl<'a> Lowerer<'a> {
             otherwise: self.label(ok),
         });
         self.switch_to(error);
-        self.emit_active_match_writebacks();
-        if !locked {
+        let ended = self.emit_match_writebacks_ending_loans(0);
+        if !locked && ended.is_empty() {
             // The caller's `try` propagates the error, with its loans and
             // releases as on the success path.
             self.terminate(Terminator::Goto(self.label(ok)));
             self.switch_to(ok);
             return Operand::MovePlace(source);
         }
-        self.emit_loan_cleanup_from(0, None);
+        self.emit_loan_cleanup_except(0, &ended);
         for place in self.with_stack.clone().into_iter().rev() {
             if self.lock_exits.contains_key(&place) {
                 self.emit_with_exit(place, true);
