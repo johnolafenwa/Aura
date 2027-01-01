@@ -1,0 +1,224 @@
+# Convert resolved elements to ordered page records. Positions come from
+# the column cursor, horizontal spacing from the chosen line breaks.
+import geometry
+import display
+import pagination
+import wrapping
+
+
+def position(
+    book: mut display.Book,
+    placement: pagination.Placement,
+) -> display.Location:
+    while book.page_count() < placement.page:
+        book.new_page()
+    return display.Location(
+        page=placement.page,
+        column=placement.column,
+        block=book.blocks,
+    )
+
+
+class Pen:
+    x: int64
+    top: int64
+    height: int64
+
+    def bounds(self, width: int64) -> geometry.Rect:
+        return geometry.Rect(
+            x=self.x,
+            y=self.top,
+            width=width,
+            height=self.height,
+        )
+
+    def put(mut self, book: mut display.Book, word: geometry.Token, gap: int64):
+        box = self.bounds(word.width)
+        book.new_word(box, word)
+        self.x += word.width + gap
+
+    def line(
+        mut self,
+        book: mut display.Book,
+        words: list[geometry.Token],
+        segment: wrapping.Segment,
+    ):
+        for i in range(segment.first, segment.stop):
+            gap = segment.space_after(i)
+            self.put(book, words[i], gap)
+
+
+def paragraph_line(
+    book: mut display.Book,
+    location: display.Location,
+    paragraph: geometry.Paragraph,
+    segment: wrapping.Segment,
+    first: bool,
+    left: int64,
+    top: int64,
+):
+    style = paragraph.style
+    start = left + style.pad
+    indent = paragraph.hanging_indent()
+    span = segment.bounds(start + indent, top, style.line_height())
+    if first and paragraph.is_item():
+        # Extend the rectangle to the marker, but keep its right edge.
+        full = geometry.edges(start, top, span.right(), span.bottom())
+        book.new_line(location, full, segment.count() + 1, -1)
+        marker = geometry.measure(paragraph.marker, style.face, "-", style.scale)
+        mut pen = Pen(x=start, top=top, height=style.word_height())
+        pen.put(book, marker, style.space())
+        pen.line(book, paragraph.words, segment)
+    else:
+        book.new_line(location, span, segment.count(), -1)
+        mut pen = Pen(x=span.x, top=top, height=style.word_height())
+        pen.line(book, paragraph.words, segment)
+
+
+def fragment(
+    book: mut display.Book,
+    paragraph: geometry.Paragraph,
+    lines: wrapping.Lines,
+    part: pagination.Fragment,
+):
+    location = position(book, part.place)
+    for i in range(part.first, part.end()):
+        top = part.top(i, lines.pitch())
+        paragraph_line(
+            book,
+            location,
+            paragraph,
+            lines.segments[i],
+            i == 0,
+            part.place.bounds.x,
+            top,
+        )
+
+
+def text(
+    book: mut display.Book,
+    columns: mut pagination.Columns,
+    paragraph: geometry.Paragraph,
+) -> Result[None, str]:
+    width = paragraph.text_width(book.paper.measure())
+    lines = try wrapping.wrap(paragraph.words, paragraph.style, width)
+    pieces = try columns.paragraph(paragraph.style, lines.count())
+    first = book.lines.len()
+    for part in pieces:
+        fragment(book, paragraph, lines, part)
+    if paragraph.is_heading():
+        book.heading(paragraph.level, paragraph.anchor, first)
+    return Result.Ok(None)
+
+
+def cell_lines(
+    book: mut display.Book,
+    location: display.Location,
+    bounds: geometry.Rect,
+    words: list[geometry.Token],
+    lines: wrapping.Lines,
+):
+    index = book.new_box(location, bounds, display.Shape.Cell)
+    area = bounds.inset(1, 1)
+    for i in range(lines.count()):
+        top = lines.line_top(area.y, i)
+        segment = lines.segments[i]
+        span = segment.bounds(area.x, top, lines.pitch())
+        book.new_line(location, span, segment.count(), index)
+        mut pen = Pen(x=span.x, top=span.y, height=lines.ink)
+        pen.line(book, words, segment)
+
+
+def row(
+    book: mut display.Book,
+    columns: mut pagination.Columns,
+    row: geometry.Row,
+    style: geometry.Style,
+    widths: list[int64],
+) -> Result[None, str]:
+    plan = try wrapping.row(row.cells, widths, style)
+    placement = try columns.reserve(plan.height)
+    location = position(book, placement)
+    x = placement.bounds.x
+    y = placement.bounds.y
+    for i in range(row.cells.len()):
+        bounds = plan.cells[i].bounds(x, y, plan.height)
+        cell_lines(
+            book,
+            location,
+            bounds,
+            row.cells[i].words,
+            plan.cells[i].lines,
+        )
+    return Result.Ok(None)
+
+
+def table(
+    book: mut display.Book,
+    columns: mut pagination.Columns,
+    table: geometry.Table,
+) -> Result[None, str]:
+    edges = table.boundaries(book.paper.measure())
+    for record in table.rows:
+        try row(book, columns, record, table.style, edges)
+    return Result.Ok(None)
+
+
+def rule(
+    book: mut display.Book,
+    columns: mut pagination.Columns,
+    height: int64,
+) -> Result[None, str]:
+    placement = try columns.reserve(height)
+    location = position(book, placement)
+    _ = book.new_box(location, placement.bounds, display.Shape.Rule)
+    return Result.Ok(None)
+
+
+def figure(
+    book: mut display.Book,
+    columns: mut pagination.Columns,
+    width: int64,
+    height: int64,
+    alignment: geometry.Alignment,
+) -> Result[None, str]:
+    placement = try columns.figure(width, height, alignment)
+    location = position(book, placement)
+    _ = book.new_box(location, placement.bounds, display.Shape.Figure)
+    return Result.Ok(None)
+
+
+def element(
+    book: mut display.Book,
+    columns: mut pagination.Columns,
+    item: geometry.Element,
+) -> Result[None, str]:
+    match item:
+        case geometry.Element.Text(paragraph):
+            book.blocks += 1
+            return text(book, columns, paragraph)
+        case geometry.Element.Rule(height):
+            book.blocks += 1
+            return rule(book, columns, height)
+        case geometry.Element.Figure(width, height, align):
+            book.blocks += 1
+            return figure(book, columns, width, height, align)
+        case geometry.Element.TableBlock(data):
+            book.blocks += 1
+            return table(book, columns, data)
+        case geometry.Element.PageBreak:
+            columns.page_break()
+        case geometry.Element.ColumnBreak:
+            columns.next()
+    return Result.Ok(None)
+
+
+public def compose(document: geometry.Document) -> Result[display.Book, str]:
+    mut book = display.open_book(document.paper)
+    mut columns = pagination.start(document.paper)
+    for item in document.elements:
+        try element(book, columns, item)
+    # A trailing break may create one or more pages with no paint records.
+    while book.page_count() < columns.page:
+        book.new_page()
+    return Result.Ok(book)

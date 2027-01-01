@@ -1,0 +1,140 @@
+# Editorial warnings are independent of the hard geometry checks. They
+# describe valid pages an editor may want to adjust before printing.
+import display
+
+
+def same_column(first: display.Location, second: display.Location) -> bool:
+    if first.page != second.page:
+        return false
+    return first.column == second.column
+
+
+def split_block(book: display.Book, index: int64) -> bool:
+    # Only adjacent lines can continue a block because every block's
+    # output is contiguous. A cell can start at the same y as another
+    # cell in its row and is excluded from fragment warnings.
+    line = book.lines[index]
+    if line.cell >= 0:
+        return false
+    mut continues = false
+    if index > 0:
+        previous = book.lines[index - 1]
+        if previous.location.block == line.location.block:
+            if same_column(previous.location, line.location):
+                return false
+            continues = true
+    if index + 1 < book.lines.len():
+        following = book.lines[index + 1]
+        if following.location.block == line.location.block:
+            if same_column(following.location, line.location):
+                return false
+            continues = true
+    return continues
+
+
+def repeated(book: display.Book, index: int64) -> bool:
+    if index == 0:
+        return false
+    left = book.word_line(index - 1)
+    right = book.word_line(index)
+    if left.location.block != right.location.block:
+        return false
+    previous = book.words[index - 1].text.to_lower()
+    current = book.words[index].text.to_lower()
+    return previous == current
+
+
+class LastContent:
+    # One entry per column. A box after a heading counts as later
+    # content even when no later line appears in that column.
+    last_line: list[int64]
+
+    def track(mut self, book: display.Book, record: display.Paint):
+        match record.kind:
+            case display.Kind.Line:
+                column = book.lines[record.index].location.column
+                self.last_line[column - 1] = record.index
+            case display.Kind.Box:
+                column = book.boxes[record.index].location.column
+                self.last_line[column - 1] = -1
+            case _:
+                pass
+
+    def stranded(self, book: display.Book, index: int64) -> bool:
+        at = book.lines[index].location
+        if at.block == book.blocks:
+            return false
+        return self.last_line[at.column - 1] == index
+
+
+def last_content(book: display.Book, page: display.Page) -> LastContent:
+    mut positions: list[int64] = []
+    for _column in range(book.paper.columns):
+        positions.append(-1)
+    mut result = LastContent(last_line=positions)
+    for i in range(page.records.first, page.records.stop):
+        result.track(book, book.order[i])
+    return result
+
+
+class HeadingScan:
+    start: int64
+    end: int64
+    previous: int64
+
+    def levels(mut self, book: display.Book, page: display.Page):
+        # A title crossing a page boundary has different start and end
+        # pages. Keep separate cursors for the two warning categories.
+        while self.start < book.headings.len():
+            first = book.headings[self.start].lines.first
+            if first >= page.lines.stop:
+                break
+            level = book.headings[self.start].level
+            if level > self.previous + 1:
+                name = book.headings[self.start].anchor.clone()
+                print(f"level {page.number} {name}")
+            self.previous = level
+            self.start += 1
+
+    def stranded(
+        mut self,
+        book: display.Book,
+        page: display.Page,
+        last: LastContent,
+    ):
+        while self.end < book.headings.len():
+            final = book.headings[self.end].lines.stop - 1
+            if final >= page.lines.stop:
+                break
+            if last.stranded(book, final):
+                name = book.headings[self.end].anchor.clone()
+                print(f"stranded {page.number} {name}")
+            self.end += 1
+
+
+def singles(book: display.Book, page: display.Page):
+    for index in range(page.lines.first, page.lines.stop):
+        if split_block(book, index):
+            ordinal = index + 1
+            print(f"single {page.number} {ordinal}")
+
+
+def repeats(book: display.Book, page: display.Page):
+    for index in range(page.words.first, page.words.stop):
+        if repeated(book, index):
+            ordinal = index + 1
+            print(f"repeat {page.number} {ordinal}")
+
+
+public def warnings(book: display.Book):
+    mut scan = HeadingScan(start=0, end=0, previous=0)
+    for index in range(book.page_count()):
+        page = book.page(index + 1)
+        if page.lines.size() == 0 and page.boxes.size() == 0:
+            print(f"blank {page.number}")
+            continue
+        last = last_content(book, page)
+        scan.levels(book, page)
+        scan.stranded(book, page, last)
+        singles(book, page)
+        repeats(book, page)

@@ -1,0 +1,278 @@
+# Check page transitions against source breaks and style constraints.
+# Work from actual line fragments in the display list. In particular,
+# the minimum rule applies to the split, not the entire paragraph.
+import display
+import geometry
+
+
+def same_track(a: display.Location, b: display.Location) -> bool:
+    return a.page == b.page and a.column == b.column
+
+
+copy class Fragment:
+    page: int64
+    column: int64
+    top: int64
+    stop: int64
+    count: int64
+
+    def positioned(self, page: int64, column: int64, top: int64) -> bool:
+        if self.page != page or self.column != column:
+            return false
+        return self.top == top
+
+    def fits(self, paper: geometry.Paper, style: geometry.Style) -> bool:
+        if self.count <= 0:
+            return false
+        if self.top < paper.margin or self.stop > paper.height - paper.margin:
+            return false
+        return self.stop - self.top == self.count * style.line_height()
+
+
+def fragment(
+    book: display.Book,
+    start: int64,
+    stop: int64,
+    pitch: int64,
+) -> Result[Fragment, str]:
+    initial = book.lines[start]
+    mut index = start
+    mut top = initial.rect.y
+    while index < stop:
+        line = book.lines[index]
+        if not same_track(initial.location, line.location):
+            break
+        if line.rect.y != top or line.rect.height != pitch:
+            return Result.Err("geometry")
+        top += pitch
+        index += 1
+    return Result.Ok(
+        Fragment(
+            page=initial.location.page,
+            column=initial.location.column,
+            top=initial.rect.y,
+            stop=top,
+            count=index - start,
+        )
+    )
+
+
+copy class Capacity:
+    remaining: int64
+    fitting: int64
+    minimum: int64
+
+    def whole(self) -> bool:
+        ensures result == (self.remaining <= self.fitting)
+        return self.remaining <= self.fitting
+
+    def feasible(self) -> bool:
+        if self.fitting < self.minimum:
+            return false
+        return self.remaining >= 2 * self.minimum
+
+    def balanced(self, taken: int64) -> bool:
+        # A feasible split must be maximal while leaving a legal tail.
+        if taken < self.minimum or taken > self.fitting:
+            return false
+        tail = self.remaining - taken
+        if tail < self.minimum:
+            return false
+        return taken == self.fitting or tail == self.minimum
+
+    def permits(self, taken: int64, top: bool) -> bool:
+        if self.whole():
+            return taken == self.remaining
+        if self.feasible():
+            return self.balanced(taken)
+        if not top:
+            return false
+        return taken == self.fitting
+
+
+def capacity(
+    paper: geometry.Paper,
+    style: geometry.Style,
+    start: int64,
+    remaining: int64,
+) -> Capacity:
+    bottom = paper.height - paper.margin
+    available = max(0, bottom - start)
+    return Capacity(
+        remaining=remaining,
+        fitting=available // style.line_height(),
+        minimum=style.minimum,
+    )
+
+
+public class Tracker:
+    paper: geometry.Paper
+    page: int64
+    column: int64
+    top: int64
+
+    public def page_break(mut self):
+        self.page += 1
+        self.column = 1
+        self.top = self.paper.margin
+
+    public def column_break(mut self):
+        if self.column < self.paper.columns:
+            self.column += 1
+            self.top = self.paper.margin
+        else:
+            self.page_break()
+
+    def bottom(self) -> int64:
+        return self.paper.height - self.paper.margin
+
+    def room(self) -> int64:
+        return self.bottom() - self.top
+
+    def expected(self, at: display.Location) -> bool:
+        return self.page == at.page and self.column == at.column
+
+    def block_start(self, style: geometry.Style) -> int64:
+        if self.top == self.paper.margin:
+            return self.top
+        return self.top + style.before
+
+    def should_advance(
+        self,
+        style: geometry.Style,
+        total: int64,
+        constraints: Capacity,
+    ) -> bool:
+        if self.top == self.paper.margin or constraints.whole():
+            return false
+        if style.keep:
+            empty = self.paper.usable_height()
+            if total * style.line_height() <= empty:
+                return true
+        if constraints.fitting == 0:
+            return true
+        return not constraints.feasible()
+
+    def open_text(mut self, style: geometry.Style, total: int64):
+        start = self.block_start(style)
+        constraints = capacity(self.paper, style, start, total)
+        if self.should_advance(style, total, constraints):
+            self.column_break()
+        else:
+            self.top = start
+
+    def advance_text(
+        mut self,
+        part: Fragment,
+        style: geometry.Style,
+        remaining: int64,
+    ) -> Result[None, str]:
+        if not part.positioned(self.page, self.column, self.top):
+            return Result.Err("geometry")
+        if not part.fits(self.paper, style):
+            return Result.Err("geometry")
+        limits = capacity(self.paper, style, self.top, remaining)
+        at_top = self.top == self.paper.margin
+        if not limits.permits(part.count, at_top):
+            return Result.Err("geometry")
+        self.top = part.stop
+        if part.count < remaining:
+            self.column_break()
+        else:
+            floor = self.bottom()
+            self.top = min(floor, self.top + style.after)
+        return Result.Ok(None)
+
+    public def paragraph(
+        mut self,
+        book: display.Book,
+        style: geometry.Style,
+        lines: display.Interval,
+    ) -> Result[None, str]:
+        if not lines.valid(book.lines.len()) or lines.size() < 1:
+            return Result.Err("geometry")
+        self.open_text(style, lines.size())
+        mut first = lines.first
+        while first < lines.stop:
+            part = try fragment(book, first, lines.stop, style.line_height())
+            try self.advance_text(part, style, lines.stop - first)
+            first += part.count
+        return Result.Ok(None)
+
+    def indivisible(mut self, box: display.Box, height: int64) -> bool:
+        if height > self.paper.usable_height() or height <= 0:
+            return false
+        if height > self.room():
+            self.column_break()
+        if not self.expected(box.location):
+            return false
+        if box.rect.y != self.top or box.rect.height != height:
+            return false
+        self.top += height
+        return true
+
+    public def rule(mut self, box: display.Box, height: int64) -> bool:
+        if box.kind != display.Shape.Rule:
+            return false
+        if not self.indivisible(box, height):
+            return false
+        area = self.paper.column(self.column)
+        if area.x != box.rect.x:
+            return false
+        return area.width == box.rect.width
+
+    public def figure(
+        mut self,
+        box: display.Box,
+        width: int64,
+        height: int64,
+        alignment: geometry.Alignment,
+    ) -> bool:
+        if box.kind != display.Shape.Figure:
+            return false
+        if box.rect.width != width or not self.indivisible(box, height):
+            return false
+        area = self.paper.column(self.column)
+        left = box.rect.x - area.x
+        right = area.right() - box.rect.right()
+        if left < 0 or right < 0:
+            return false
+        match alignment:
+            case geometry.Alignment.Left:
+                return left == 0
+            case geometry.Alignment.Right:
+                return right == 0
+            case geometry.Alignment.Center:
+                return left == right or right == left + 1
+            case geometry.Alignment.Justify:
+                return false
+
+    public def table_row(
+        mut self,
+        first: display.Box,
+        height: int64,
+    ) -> Result[None, str]:
+        if first.kind != display.Shape.Cell:
+            return Result.Err("geometry")
+        if not self.indivisible(first, height):
+            return Result.Err("geometry")
+        column = self.paper.column(self.column)
+        if first.rect.x != column.x:
+            return Result.Err("geometry")
+        return Result.Ok(None)
+
+    public def complete(self, book: display.Book) -> bool:
+        if self.page != book.page_count():
+            return false
+        if not self.paper.has_column(self.column):
+            return false
+        return self.top >= self.paper.margin and self.top <= self.bottom()
+
+
+public def start(paper: geometry.Paper) -> Tracker:
+    return Tracker(
+        paper=paper,
+        page=1,
+        column=1,
+        top=paper.margin,
+    )

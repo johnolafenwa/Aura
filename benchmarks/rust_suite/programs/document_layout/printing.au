@@ -1,0 +1,127 @@
+# Arrange a checked document into folded signatures for printing.
+# The imposition includes every blank leaf of the final signature.
+import display
+import reader
+
+
+copy class Sheet:
+    group: int64
+    number: int64
+    outer_left: int64
+    outer_right: int64
+    inner_left: int64
+    inner_right: int64
+
+    def side(self, face: str, left: int64, right: int64, total: int64) -> str:
+        prefix = f"{self.group} {self.number} {face}"
+        first = leaf(left, total)
+        second = leaf(right, total)
+        return f"{prefix} {first} {second}"
+
+    def show(self, total: int64):
+        front = self.side("front", self.outer_left, self.outer_right, total)
+        back = self.side("back", self.inner_left, self.inner_right, total)
+        print(front)
+        print(back)
+
+
+def leaf(page: int64, total: int64) -> str:
+    if page > total:
+        return "-"
+    return f"{page}"
+
+
+copy class Signature:
+    number: int64
+    first: int64
+    size: int64
+
+    def sheet(self, index: int64) -> Sheet:
+        low = self.first + index * 2
+        high = self.first + self.size - 1 - index * 2
+        return Sheet(
+            group=self.number,
+            number=index + 1,
+            outer_left=high,
+            outer_right=low,
+            inner_left=low + 1,
+            inner_right=high - 1,
+        )
+
+    def show(self, total: int64):
+        for index in range(self.size // 4):
+            pair = self.sheet(index)
+            pair.show(total)
+
+
+public def impose(book: display.Book, size: int64) -> Result[None, str]:
+    if size < 4 or size > 64 or size % 4 != 0:
+        return Result.Err("range")
+    total = book.page_count()
+    count = (total + size - 1) // size
+    for i in range(count):
+        group = Signature(
+            number=i + 1,
+            first=1 + i * size,
+            size=size,
+        )
+        group.show(total)
+    return Result.Ok(None)
+
+
+def run(character: str, length: int64) -> str:
+    mut text: list[str] = []
+    for _i in range(length):
+        text.append(character.clone())
+    return "".join(text)
+
+
+def abbreviate(text: str, width: int64) -> str:
+    requires width > 0
+    if text.byte_len() <= width:
+        return text.clone()
+    if width == 1:
+        return "~"
+    stop = width - 1
+    return text[:stop] + "~"
+
+
+class Entry:
+    indentation: int64
+    title: str
+    page: str
+
+    def compose(self, width: int64) -> Result[str, str]:
+        # Reserve one space on each side of a nonempty dot leader.
+        available = width - self.indentation - self.page.byte_len() - 3
+        if available < 1:
+            return Result.Err("overflow")
+        title = abbreviate(self.title, available)
+        dots = available - title.byte_len() + 1
+        prefix = run(" ", self.indentation)
+        leader = run(".", dots)
+        return Result.Ok(prefix + title + " " + leader + " " + self.page)
+
+
+def contents_entry(book: display.Book, heading: display.Heading) -> Entry:
+    title = reader.title(book, heading)
+    start = book.lines[heading.lines.first].location.page
+    return Entry(
+        indentation=2 * (heading.level - 1),
+        title=title,
+        page=f"{start}",
+    )
+
+
+public def contents(book: display.Book, width: int64) -> Result[None, str]:
+    if width < 8 or width > 256:
+        return Result.Err("range")
+    # Produce nothing until all headings have a printable entry.
+    mut output: list[str] = []
+    for heading in book.headings:
+        entry = contents_entry(book, heading)
+        text = try entry.compose(width)
+        output.append(text)
+    for line in output:
+        print(line)
+    return Result.Ok(None)

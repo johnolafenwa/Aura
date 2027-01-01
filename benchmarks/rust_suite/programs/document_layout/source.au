@@ -1,0 +1,492 @@
+# Source declarations form a prelude. Resolve variables and styles while
+# parsing content. Defer only links, which can point to later headings.
+import geometry
+
+
+def name_byte(byte: uint8) -> bool:
+    if 97 <= byte and byte <= 122:
+        return true
+    if 65 <= byte and byte <= 90:
+        return true
+    if 48 <= byte and byte <= 57:
+        return true
+    return byte == 45 or byte == 95
+
+
+def name(text: str) -> bool:
+    if text.byte_len() < 1 or text.byte_len() > 48:
+        return false
+    for byte in text.to_bytes():
+        if not name_byte(byte):
+            return false
+    return true
+
+
+def anchor(text: str) -> bool:
+    return text != "-" and name(text)
+
+
+def plain(text: str) -> bool:
+    if text.byte_len() < 1 or text.byte_len() > 128:
+        return false
+    for byte in text.to_bytes():
+        if byte < 33 or byte > 126:
+            return false
+        if byte == 64 or byte == 36:
+            return false
+    return true
+
+
+public def decimal(text: str, low: int64, high: int64) -> Result[int64, str]:
+    if text == "":
+        return Result.Err("syntax")
+    mut number = 0
+    for byte in text.to_bytes():
+        if byte < 48 or byte > 57:
+            return Result.Err("syntax")
+        number = 10 * number + (byte as int64) - 48
+        if number > high:
+            return Result.Err("range")
+    if number < low:
+        return Result.Err("range")
+    return Result.Ok(number)
+
+
+class Instruction:
+    fields: list[str]
+    index: int64
+
+    def empty(self) -> bool:
+        return self.index >= self.fields.len()
+
+    def finish(self) -> Result[None, str]:
+        if self.empty():
+            return Result.Ok(None)
+        return Result.Err("syntax")
+
+    def take(mut self) -> Result[str, str]:
+        if self.empty():
+            return Result.Err("syntax")
+        token = self.fields[self.index].clone()
+        self.index += 1
+        return Result.Ok(token)
+
+    def identifier(mut self) -> Result[str, str]:
+        token = try self.take()
+        if not name(token):
+            return Result.Err("syntax")
+        return Result.Ok(token)
+
+    def value(mut self) -> Result[str, str]:
+        token = try self.take()
+        if not plain(token):
+            return Result.Err("syntax")
+        return Result.Ok(token)
+
+    def number(mut self, low: int64, high: int64) -> Result[int64, str]:
+        token = try self.take()
+        return decimal(token, low, high)
+
+
+class Input:
+    lines: list[str]
+    index: int64
+
+    def next(mut self) -> Instruction:
+        while self.index < self.lines.len():
+            parts = self.lines[self.index].split_whitespace()
+            self.index += 1
+            if parts.is_empty():
+                continue
+            if parts[0].starts_with(";"):
+                continue
+            return Instruction(fields=parts, index=0)
+        return Instruction(fields=[], index=0)
+
+
+def paper(input: mut Input) -> Result[geometry.Paper, str]:
+    mut first = input.next()
+    if first.empty():
+        return Result.Err("empty")
+    head = try first.take()
+    if head != "PAGE":
+        return Result.Err("empty")
+    width = try first.number(10, 2000)
+    height = try first.number(10, 2000)
+    margin = try first.number(0, 500)
+    columns = try first.number(1, 4)
+    gutter = try first.number(0, 500)
+    try first.finish()
+    result = geometry.Paper(
+        width=width,
+        height=height,
+        margin=margin,
+        columns=columns,
+        gutter=gutter,
+    )
+    if not result.valid():
+        return Result.Err("range")
+    return Result.Ok(result)
+
+
+def face(text: str) -> Result[geometry.Face, str]:
+    if text == "regular":
+        return Result.Ok(geometry.Face.Regular)
+    if text == "bold":
+        return Result.Ok(geometry.Face.Bold)
+    if text == "mono":
+        return Result.Ok(geometry.Face.Mono)
+    return Result.Err("style")
+
+
+def alignment(text: str) -> Result[geometry.Alignment, str]:
+    if text == "left":
+        return Result.Ok(geometry.Alignment.Left)
+    if text == "center":
+        return Result.Ok(geometry.Alignment.Center)
+    if text == "right":
+        return Result.Ok(geometry.Alignment.Right)
+    if text == "justify":
+        return Result.Ok(geometry.Alignment.Justify)
+    return Result.Err("style")
+
+
+def property(style: mut geometry.Style, key: str, value: str) -> Result[None, str]:
+    if key == "face":
+        style.face = try face(value)
+    elif key == "scale":
+        style.scale = try decimal(value, 1, 4)
+    elif key == "leading":
+        style.leading = try decimal(value, 0, 16)
+    elif key == "align":
+        style.align = try alignment(value)
+    elif key == "indent":
+        style.indent = try decimal(value, 0, 128)
+    elif key == "pad":
+        style.pad = try decimal(value, 0, 128)
+    elif key == "before":
+        style.before = try decimal(value, 0, 64)
+    elif key == "after":
+        style.after = try decimal(value, 0, 64)
+    elif key == "keep":
+        number = try decimal(value, 0, 1)
+        style.keep = number == 1
+    elif key == "minimum":
+        style.minimum = try decimal(value, 1, 8)
+    else:
+        return Result.Err("style")
+    return Result.Ok(None)
+
+
+def overrides(
+    line: mut Instruction,
+    base: geometry.Style,
+) -> Result[geometry.Style, str]:
+    if line.empty():
+        return Result.Err("syntax")
+    mut seen: set[str] = set[str]()
+    mut style = base
+    while not line.empty():
+        token = try line.take()
+        pair = token.split("=")
+        if pair.len() != 2 or pair[0] == "" or pair[1] == "":
+            return Result.Err("syntax")
+        if pair[0] in seen:
+            return Result.Err("style")
+        try property(style, pair[0], pair[1])
+        seen.add(pair[0].clone())
+    return Result.Ok(style)
+
+
+class Declarations:
+    styles: dict[str, geometry.Style]
+    variables: dict[str, str]
+
+    def lookup(self, line: mut Instruction) -> Result[geometry.Style, str]:
+        key = try line.identifier()
+        if not (key in self.styles):
+            return Result.Err("unknown")
+        return Result.Ok(self.styles[key])
+
+    def create_style(mut self, line: mut Instruction) -> Result[None, str]:
+        key = try line.identifier()
+        if key in self.styles:
+            return Result.Err("duplicate")
+        base = try self.lookup(line)
+        style = try overrides(line, base)
+        self.styles[key] = style
+        return Result.Ok(None)
+
+    def create_value(mut self, line: mut Instruction) -> Result[None, str]:
+        key = try line.identifier()
+        if key in self.variables:
+            return Result.Err("duplicate")
+        value = try line.value()
+        try line.finish()
+        self.variables[key] = value
+        return Result.Ok(None)
+
+    def expand(self, token: str) -> Result[str, str]:
+        if token.starts_with("$"):
+            key = token[1:]
+            if not name(key):
+                return Result.Err("syntax")
+            if not (key in self.variables):
+                return Result.Err("unknown")
+            return Result.Ok(self.variables[key].clone())
+        if not plain(token):
+            return Result.Err("syntax")
+        return Result.Ok(token.clone())
+
+
+class Inline:
+    face: geometry.Face
+    token: str
+    target: str
+
+
+def inline(text: str, inherited: geometry.Face) -> Result[Inline, str]:
+    parts = text.split("@")
+    if parts.len() > 2:
+        return Result.Err("syntax")
+    mut target = "-"
+    if parts.len() == 2:
+        if not anchor(parts[1]):
+            return Result.Err("syntax")
+        target = parts[1].clone()
+    mut font = inherited
+    mut token = parts[0].clone()
+    if token.starts_with("*"):
+        font = geometry.Face.Bold
+        token = token[1:]
+    elif token.starts_with("="):
+        font = geometry.Face.Mono
+        token = token[1:]
+    elif token.starts_with("+"):
+        font = geometry.Face.Regular
+        token = token[1:]
+    if token == "":
+        return Result.Err("syntax")
+    return Result.Ok(Inline(face=font, token=token, target=target))
+
+
+def weights(text: str) -> Result[list[int64], str]:
+    parts = text.split(",")
+    if parts.len() < 1 or parts.len() > 8:
+        return Result.Err("range")
+    mut result: list[int64] = []
+    for part in parts:
+        weight = try decimal(part, 1, 100)
+        result.append(weight)
+    return Result.Ok(result)
+
+
+def figure(line: mut Instruction) -> Result[geometry.Element, str]:
+    width = try line.number(1, 2000)
+    height = try line.number(1, 2000)
+    destination = try line.take()
+    try line.finish()
+    if destination == "justify":
+        return Result.Err("syntax")
+    align = try alignment(destination)
+    return Result.Ok(geometry.Element.Figure(width, height, align))
+
+
+class Content:
+    declares: Declarations
+    anchors: set[str]
+    targets: list[str]
+    elements: list[geometry.Element]
+    blocks: int64
+    words: int64
+
+    def word(mut self, text: str, style: geometry.Style) -> Result[geometry.Token, str]:
+        parts = try inline(text, style.face)
+        expanded = try self.declares.expand(parts.token)
+        if parts.target != "-":
+            self.targets.append(parts.target.clone())
+        self.words += 1
+        return Result.Ok(
+            geometry.measure(expanded, parts.face, parts.target, style.scale)
+        )
+
+    def paragraph(
+        mut self,
+        command: str,
+        line: mut Instruction,
+    ) -> Result[geometry.Element, str]:
+        mut level = 0
+        mut marker = ""
+        mut target = ""
+        if command == "H":
+            level = try line.number(1, 6)
+            target = try line.identifier()
+            if not anchor(target):
+                return Result.Err("syntax")
+            if target in self.anchors:
+                return Result.Err("duplicate")
+            self.anchors.add(target.clone())
+        mut style = try self.declares.lookup(line)
+        if command == "ITEM":
+            marker = try line.value()
+            style = style.item()
+            self.words += 1
+        if line.empty():
+            return Result.Err("syntax")
+        mut words: list[geometry.Token] = []
+        while not line.empty():
+            token = try line.take()
+            measured = try self.word(token, style)
+            words.append(measured)
+        paragraph = geometry.Paragraph(
+            style=style,
+            words=words,
+            marker=marker,
+            level=level,
+            anchor=target,
+        )
+        return Result.Ok(geometry.Element.Text(paragraph))
+
+    def row(
+        mut self,
+        line: mut Instruction,
+        style: geometry.Style,
+        count: int64,
+    ) -> Result[geometry.Row, str]:
+        mut cells: list[geometry.Cell] = []
+        mut words: list[geometry.Token] = []
+        while not line.empty():
+            token = try line.take()
+            if token == "|":
+                if words.is_empty():
+                    return Result.Err("table")
+                cells.append(geometry.Cell(words=words))
+                words = []
+            else:
+                measured = try self.word(token, style)
+                words.append(measured)
+        if words.is_empty() or cells.len() + 1 != count:
+            return Result.Err("table")
+        cells.append(geometry.Cell(words=words))
+        return Result.Ok(geometry.Row(cells=cells))
+
+    def table(
+        mut self,
+        line: mut Instruction,
+        input: mut Input,
+    ) -> Result[geometry.Element, str]:
+        base = try self.declares.lookup(line)
+        style = base.cell()
+        token = try line.take()
+        sizes = try weights(token)
+        try line.finish()
+        mut rows: list[geometry.Row] = []
+        while true:
+            mut fields = input.next()
+            if fields.empty():
+                return Result.Err("table")
+            verb = try fields.take()
+            if verb == "END":
+                if rows.is_empty() or not fields.empty():
+                    return Result.Err("table")
+                break
+            if verb != "ROW":
+                return Result.Err("table")
+            row = try self.row(fields, style, sizes.len())
+            rows.append(row)
+        table = geometry.Table(style=style, weights=sizes, rows=rows)
+        return Result.Ok(geometry.Element.TableBlock(table))
+
+    def read_block(
+        mut self,
+        command: str,
+        line: mut Instruction,
+        input: mut Input,
+    ) -> Result[geometry.Element, str]:
+        if command == "P" or command == "H" or command == "ITEM":
+            return self.paragraph(command, line)
+        if command == "TABLE":
+            return self.table(line, input)
+        if command == "FIGURE":
+            return figure(line)
+        if command == "RULE":
+            height = try line.number(1, 500)
+            try line.finish()
+            return Result.Ok(geometry.Element.Rule(height))
+        if command == "END" or command == "ROW":
+            return Result.Err("table")
+        return Result.Err("syntax")
+
+    def consume(
+        mut self,
+        command: str,
+        line: mut Instruction,
+        input: mut Input,
+    ) -> Result[None, str]:
+        if command == "PAGE":
+            return Result.Err("order")
+        if command == "SET" or command == "STYLE":
+            if not self.elements.is_empty():
+                return Result.Err("order")
+            if command == "SET":
+                return self.declares.create_value(line)
+            return self.declares.create_style(line)
+        if command == "BREAK":
+            try line.finish()
+            self.elements.append(geometry.Element.PageBreak)
+        elif command == "NEXT":
+            try line.finish()
+            self.elements.append(geometry.Element.ColumnBreak)
+        else:
+            block = try self.read_block(command, line, input)
+            self.elements.append(block)
+            self.blocks += 1
+        return Result.Ok(None)
+
+    def complete(self) -> Result[None, str]:
+        if self.blocks == 0:
+            return Result.Err("empty")
+        for target in self.targets:
+            if not (target in self.anchors):
+                return Result.Err("link")
+        return Result.Ok(None)
+
+
+def content() -> Content:
+    declarations = Declarations(
+        styles={"body": geometry.body()},
+        variables={},
+    )
+    return Content(
+        declares=declarations,
+        anchors=set[str](),
+        targets=[],
+        elements=[],
+        blocks=0,
+        words=0,
+    )
+
+
+public def parse(text: str) -> Result[geometry.Document, str]:
+    mut input = Input(lines=text.split("\n"), index=0)
+    sheet = try paper(input)
+    mut document = content()
+    while true:
+        mut line = input.next()
+        if line.empty():
+            break
+        command = try line.take()
+        try document.consume(command, line, input)
+    try document.complete()
+    links = document.targets.len()
+    headings = document.anchors.len()
+    return Result.Ok(
+        geometry.Document(
+            paper=sheet,
+            blocks=document.blocks,
+            words=document.words,
+            links=links,
+            headings=headings,
+            elements=document.elements,
+        )
+    )

@@ -1,0 +1,327 @@
+# Cross-check resolved source against painted lines without consuming the
+# compositor's break plan. A geometrically valid page can still omit a
+# word, repeat a marker or lose a link. Walk the two orders together.
+import geometry
+import display
+
+
+public copy class Run:
+    public first: int64
+    public stop: int64
+    public left: int64
+    public right: int64
+    public top: int64
+    public bottom: int64
+
+    public def count(self) -> int64:
+        return self.stop - self.first
+
+
+def available(
+    style: geometry.Style,
+    left: int64,
+    right: int64,
+    first: bool,
+    marker: int64,
+) -> int64:
+    # The marker always reserves the same amount. An ordinary paragraph
+    # reserves its indent on the first line only.
+    width = right - left - marker
+    if first:
+        return width - style.indent
+    return width
+
+
+def matching_word(
+    original: geometry.Token,
+    printed: display.Word,
+    style: geometry.Style,
+) -> bool:
+    if printed.text != original.text:
+        return false
+    if printed.target != original.target:
+        return false
+    if printed.face != original.face:
+        return false
+    if printed.rect.width != original.width:
+        return false
+    return printed.rect.height == style.word_height()
+
+
+def matching_marker(
+    paragraph: geometry.Paragraph,
+    printed: display.Word,
+    start: int64,
+) -> bool:
+    style = paragraph.style
+    if printed.text != paragraph.marker:
+        return false
+    if printed.linked() or printed.face != style.face:
+        return false
+    if printed.rect.x != start:
+        return false
+    if printed.rect.height != style.word_height():
+        return false
+    return printed.rect.width + style.space() == paragraph.hanging_indent()
+
+
+copy class Spaces:
+    # The smallest gap and the number of enlarged gaps at the left.
+    ordinary: int64
+    enlarged: int64
+
+    def correct(self, position: int64, width: int64) -> bool:
+        if position < self.enlarged:
+            return width == self.ordinary + 1
+        return width == self.ordinary
+
+
+def gap_rule(
+    style: geometry.Style,
+    count: int64,
+    unused: int64,
+    justified: bool,
+) -> Spaces:
+    if not justified or count < 2:
+        return Spaces(ordinary=style.space(), enlarged=0)
+    spaces = count - 1
+    base = style.space() + unused // spaces
+    return Spaces(ordinary=base, enlarged=unused % spaces)
+
+
+copy class Measure:
+    region_left: int64
+    region_right: int64
+    text_left: int64
+    text_right: int64
+    width: int64
+    count: int64
+
+    def free(self) -> int64:
+        return self.region_right - self.region_left - self.width
+
+    def aligned(self, alignment: geometry.Alignment, justified: bool) -> bool:
+        if self.width <= 0 or self.free() < 0:
+            return false
+        left = self.text_left - self.region_left
+        right = self.region_right - self.text_right
+        if left < 0 or right < 0:
+            return false
+        if justified:
+            return left == 0 and right == 0
+        if left + right != self.free():
+            return false
+        match alignment:
+            case geometry.Alignment.Left:
+                return left == 0
+            case geometry.Alignment.Justify:
+                return left == 0
+            case geometry.Alignment.Right:
+                return right == 0
+            case geometry.Alignment.Center:
+                return left == right or left + 1 == right
+
+    def gaps(
+        self,
+        book: display.Book,
+        start: int64,
+        style: geometry.Style,
+        justified: bool,
+    ) -> bool:
+        expected = gap_rule(style, self.count, self.free(), justified)
+        for i in range(self.count - 1):
+            current = book.words[start + i].rect
+            following = book.words[start + i + 1].rect
+            actual = following.x - current.right()
+            if not expected.correct(i, actual):
+                return false
+        return true
+
+
+class Text:
+    # Link source token, output word and output line ordinals explicitly.
+    # A source marker has one output word but no paragraph token.
+    token: int64
+    word: int64
+    line: int64
+    start: int64
+    marker: int64
+
+    def take_marker(
+        mut self,
+        book: display.Book,
+        paragraph: geometry.Paragraph,
+        left: int64,
+    ) -> bool:
+        if self.word >= book.words.len():
+            return false
+        if not matching_marker(paragraph, book.words[self.word], left):
+            return false
+        self.marker = paragraph.hanging_indent()
+        self.word += 1
+        return true
+
+    def take_words(
+        mut self,
+        book: display.Book,
+        words: list[geometry.Token],
+        style: geometry.Style,
+        count: int64,
+    ) -> bool:
+        if count <= 0 or self.token + count > words.len():
+            return false
+        if self.word + count > book.words.len():
+            return false
+        for i in range(count):
+            if not matching_word(
+                words[self.token + i],
+                book.words[self.word + i],
+                style,
+            ):
+                return false
+        self.token += count
+        self.word += count
+        return true
+
+    def measure(
+        self,
+        book: display.Book,
+        span: Run,
+        style: geometry.Style,
+    ) -> Measure:
+        first_line = self.line == self.start
+        size = available(style, span.left, span.right, first_line, self.marker)
+        left = span.right - size
+        count = span.count()
+        mut natural = (count - 1) * style.space()
+        for i in range(span.first, span.stop):
+            natural += book.words[i].rect.width
+        return Measure(
+            region_left=left,
+            region_right=span.right,
+            text_left=book.words[span.first].rect.x,
+            text_right=book.words[span.stop - 1].rect.right(),
+            width=natural,
+            count=count,
+        )
+
+    def aligned(
+        self,
+        book: display.Book,
+        span: Run,
+        style: geometry.Style,
+        final: bool,
+    ) -> bool:
+        metrics = self.measure(book, span, style)
+        mut expand = false
+        if style.align == geometry.Alignment.Justify:
+            expand = not final and span.count() >= 2
+        if not metrics.aligned(style.align, expand):
+            return false
+        return metrics.gaps(book, span.first, style, expand)
+
+    def take_line(
+        mut self,
+        book: display.Book,
+        words: list[geometry.Token],
+        style: geometry.Style,
+        span: Run,
+    ) -> bool:
+        if self.line >= book.lines.len():
+            return false
+        line = book.lines[self.line]
+        if line.rect.height != style.line_height():
+            return false
+        if span.top != line.rect.y or span.bottom != line.rect.bottom():
+            return false
+        if span.first != self.word or span.stop != line.words.stop:
+            return false
+        if not self.take_words(book, words, style, span.count()):
+            return false
+        final = self.token == words.len()
+        if not self.aligned(book, span, style, final):
+            return false
+        self.line += 1
+        return true
+
+
+def text(first_word: int64, first_line: int64) -> Text:
+    return Text(
+        token=0,
+        word=first_word,
+        line=first_line,
+        start=first_line,
+        marker=0,
+    )
+
+
+public def paragraph(
+    book: display.Book,
+    paragraph: geometry.Paragraph,
+    first_line: int64,
+    stop_line: int64,
+) -> bool:
+    if first_line < 0 or stop_line > book.lines.len():
+        return false
+    if first_line >= stop_line:
+        return false
+    initial = book.lines[first_line]
+    mut cursor = text(initial.words.first, first_line)
+    for i in range(first_line, stop_line):
+        line = book.lines[i]
+        if line.cell != -1:
+            return false
+        if line.location.block != initial.location.block:
+            return false
+        bounds = book.paper.column(line.location.column)
+        left = bounds.x + paragraph.style.pad
+        right = bounds.right() - paragraph.style.pad
+        if cursor.word != line.words.first:
+            return false
+        if i == first_line and paragraph.is_item():
+            if not cursor.take_marker(book, paragraph, left):
+                return false
+        region = Run(
+            first=cursor.word,
+            stop=line.words.stop,
+            left=left,
+            right=right,
+            top=line.rect.y,
+            bottom=line.rect.bottom(),
+        )
+        if not cursor.take_line(book, paragraph.words, paragraph.style, region):
+            return false
+    return cursor.token == paragraph.words.len()
+
+
+public def cell(
+    book: display.Book,
+    style: geometry.Style,
+    cell: geometry.Cell,
+    box: int64,
+    lines: display.Interval,
+) -> bool:
+    if not lines.valid(book.lines.len()) or lines.size() <= 0:
+        return false
+    area = book.boxes[box].rect.inset(1, 1)
+    if area.height < style.line_height() * lines.size():
+        return false
+    first = book.lines[lines.first].words.first
+    mut cursor = text(first, lines.first)
+    mut y = area.y
+    for i in range(lines.first, lines.stop):
+        line = book.lines[i]
+        if line.cell != box or line.words.first != cursor.word:
+            return false
+        region = Run(
+            first=line.words.first,
+            stop=line.words.stop,
+            left=area.x,
+            right=area.right(),
+            top=y,
+            bottom=y + style.line_height(),
+        )
+        if not cursor.take_line(book, cell.words, style, region):
+            return false
+        y = region.bottom
+    return cursor.token == cell.words.len()

@@ -831,5 +831,13 @@ path = "../programs/positional_search/ordinary.rs"
 name = "positional_search_expert"
 path = "../programs/positional_search/expert.rs"
 
+[[bin]]
+name = "document_layout_ordinary"
+path = "../programs/document_layout/ordinary.rs"
+
+[[bin]]
+name = "document_layout_expert"
+path = "../programs/document_layout/expert.rs"
+
 # Not a member of the Aura workspace.
 [workspace]

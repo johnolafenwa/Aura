@@ -1,0 +1,385 @@
+# Match each source element to exactly one output block. Painting order
+# and geometry safety are checked separately in preflight. Here the source
+# controls the expected structure, content, style and page transitions.
+import geometry
+import display
+import proofread
+import flow_audit
+
+
+def same_paper(left: geometry.Paper, right: geometry.Paper) -> bool:
+    if left.width != right.width or left.height != right.height:
+        return false
+    if left.margin != right.margin:
+        return false
+    if left.columns != right.columns:
+        return false
+    return left.gutter == right.gutter
+
+
+copy class Target:
+    block: int64
+    first_word: int64
+    level: int64
+    ordinal: int64
+
+
+class Anchors:
+    # Derive the destination block and first word from the source only.
+    # This also checks links to headings that have not yet been visited.
+    targets: dict[str, Target]
+    blocks: int64
+    words: int64
+
+    # Aura 0.19 resolves source.anchor to the imported function when
+    # the parameter is named source. Use element to avoid AU2999.
+    def paragraph(mut self, element: geometry.Paragraph):
+        self.blocks += 1
+        if element.is_heading():
+            target = Target(
+                block=self.blocks,
+                first_word=self.words,
+                level=element.level,
+                ordinal=self.targets.len(),
+            )
+            self.targets[element.anchor.clone()] = target
+        if element.is_item():
+            self.words += 1
+        self.words += element.words.len()
+
+    def table(mut self, element: geometry.Table):
+        self.blocks += 1
+        # Aura 0.19 can trap in a nested loop over borrowed cell lists.
+        # Count within each row instead of borrowing through both loops.
+        for row in element.rows:
+            self.words += row.word_count()
+
+    def register(mut self, element: geometry.Element):
+        match element:
+            case geometry.Element.Text(text):
+                self.paragraph(text)
+            case geometry.Element.TableBlock(table):
+                self.table(table)
+            case geometry.Element.Rule(_):
+                self.blocks += 1
+            case geometry.Element.Figure(_, _, _):
+                self.blocks += 1
+            case _:
+                pass
+
+    def resolves(self, book: display.Book, name: str) -> bool:
+        if not (name in self.targets) or not (name in book.anchors):
+            return false
+        target = self.targets[name]
+        if book.anchors[name] != target.ordinal:
+            return false
+        if book.headings[target.ordinal].level != target.level:
+            return false
+        line = book.destination(name)
+        if line.location.block != target.block:
+            return false
+        return line.words.first == target.first_word
+
+
+def directory(document: geometry.Document) -> Anchors:
+    mut anchors = Anchors(targets={}, blocks=0, words=0)
+    for element in document.elements:
+        anchors.register(element)
+    return anchors
+
+
+copy class ExpectedCell:
+    left: int64
+    right: int64
+    top: int64
+    bottom: int64
+    page: int64
+    column: int64
+
+    def matches(self, box: display.Box) -> bool:
+        if box.kind != display.Shape.Cell:
+            return false
+        if self.left != box.rect.x or self.right != box.rect.right():
+            return false
+        if self.top != box.rect.y or self.bottom != box.rect.bottom():
+            return false
+        if self.page != box.location.page:
+            return false
+        return self.column == box.location.column
+
+
+class Row:
+    first: display.Box
+    width: int64
+    total: int64
+    cumulative: int64
+    tallest: int64
+
+    def next(mut self, weight: int64) -> ExpectedCell:
+        start = self.first.rect.x
+        left = start + self.width * self.cumulative // self.total
+        self.cumulative += weight
+        right = start + self.width * self.cumulative // self.total
+        return ExpectedCell(
+            left=left,
+            right=right,
+            top=self.first.rect.y,
+            bottom=self.first.rect.bottom(),
+            page=self.first.location.page,
+            column=self.first.location.column,
+        )
+
+    def observed(mut self, lines: display.Interval, pitch: int64):
+        height = 2 + lines.size() * pitch
+        self.tallest = max(height, self.tallest)
+
+    def valid(self) -> bool:
+        if self.total <= 0 or self.cumulative != self.total:
+            return false
+        return self.tallest == self.first.rect.height
+
+
+def first_cell(
+    box: display.Box,
+    width: int64,
+    weights: list[int64],
+) -> Row:
+    mut total = 0
+    for weight in weights:
+        total += weight
+    return Row(
+        first=box,
+        width=width,
+        total=total,
+        cumulative=0,
+        tallest=0,
+    )
+
+
+class Walk:
+    # Cursors are absolute offsets, advanced only by the corresponding
+    # kind of source object. Empty pages consume no lines or boxes.
+    flow: flow_audit.Tracker
+    anchors: Anchors
+    block: int64
+    line: int64
+    box: int64
+    heading: int64
+    word: int64
+    link: int64
+
+    def finished(self, book: display.Book) -> bool:
+        if self.block != book.blocks or self.line != book.lines.len():
+            return false
+        if self.box != book.boxes.len() or self.heading != book.headings.len():
+            return false
+        if self.word != book.words.len() or self.link != book.links.len():
+            return false
+        return self.flow.complete(book)
+
+    def box_record(self, book: display.Book) -> Result[display.Box, str]:
+        if self.box >= book.boxes.len():
+            return Result.Err("geometry")
+        item = book.boxes[self.box]
+        if item.location.block != self.block:
+            return Result.Err("geometry")
+        return Result.Ok(item)
+
+    def rule(mut self, book: display.Book, height: int64) -> Result[None, str]:
+        item = try self.box_record(book)
+        if not self.flow.rule(item, height):
+            return Result.Err("geometry")
+        self.box += 1
+        return Result.Ok(None)
+
+    def figure(
+        mut self,
+        book: display.Book,
+        width: int64,
+        height: int64,
+        align: geometry.Alignment,
+    ) -> Result[None, str]:
+        item = try self.box_record(book)
+        if not self.flow.figure(item, width, height, align):
+            return Result.Err("geometry")
+        self.box += 1
+        return Result.Ok(None)
+
+    def record_links(
+        mut self,
+        book: display.Book,
+        tokens: list[geometry.Token],
+        first: int64,
+    ) -> Result[None, str]:
+        for i in range(tokens.len()):
+            if tokens[i].target == "-":
+                continue
+            if self.link >= book.links.len():
+                return Result.Err("geometry")
+            position = first + i
+            if position != book.links[self.link]:
+                return Result.Err("geometry")
+            if not self.anchors.resolves(book, tokens[i].target):
+                return Result.Err("geometry")
+            self.link += 1
+        return Result.Ok(None)
+
+    def lines(
+        mut self,
+        book: display.Book,
+        cell: int64,
+    ) -> Result[display.Interval, str]:
+        first = self.line
+        while self.line < book.lines.len():
+            line = book.lines[self.line]
+            if line.location.block != self.block:
+                break
+            if line.cell != cell:
+                break
+            if self.word != line.words.first:
+                return Result.Err("geometry")
+            self.word = line.words.stop
+            self.line += 1
+        if first == self.line:
+            return Result.Err("geometry")
+        return Result.Ok(display.Interval(first=first, stop=self.line))
+
+    def title(
+        mut self,
+        book: display.Book,
+        text: geometry.Paragraph,
+        lines: display.Interval,
+    ) -> Result[None, str]:
+        if self.heading >= book.headings.len():
+            return Result.Err("geometry")
+        if text.level != book.headings[self.heading].level:
+            return Result.Err("geometry")
+        if text.anchor != book.headings[self.heading].anchor:
+            return Result.Err("geometry")
+        if not (text.anchor in book.anchors):
+            return Result.Err("geometry")
+        if book.anchors[text.anchor] != self.heading:
+            return Result.Err("geometry")
+        observed = book.headings[self.heading].lines
+        if observed.first != lines.first or observed.stop != lines.stop:
+            return Result.Err("geometry")
+        self.heading += 1
+        return Result.Ok(None)
+
+    def paragraph(
+        mut self,
+        book: display.Book,
+        text: geometry.Paragraph,
+    ) -> Result[None, str]:
+        mut offset = self.word
+        if text.is_item():
+            offset += 1
+        lines = try self.lines(book, -1)
+        if offset + text.words.len() != self.word:
+            return Result.Err("geometry")
+        if text.is_heading():
+            try self.title(book, text, lines)
+        try self.record_links(book, text.words, offset)
+        if not proofread.paragraph(book, text, lines.first, lines.stop):
+            return Result.Err("geometry")
+        return self.flow.paragraph(book, text.style, lines)
+
+    def cell(
+        mut self,
+        book: display.Book,
+        cell: geometry.Cell,
+        style: geometry.Style,
+        expected: ExpectedCell,
+    ) -> Result[display.Interval, str]:
+        area = try self.box_record(book)
+        if not expected.matches(area):
+            return Result.Err("geometry")
+        start = self.word
+        box = self.box
+        lines = try self.lines(book, box)
+        if self.word - start != cell.words.len():
+            return Result.Err("geometry")
+        try self.record_links(book, cell.words, start)
+        if not proofread.cell(book, style, cell, self.box, lines):
+            return Result.Err("geometry")
+        self.box += 1
+        return Result.Ok(lines)
+
+    def row(
+        mut self,
+        book: display.Book,
+        table: geometry.Table,
+        row: geometry.Row,
+    ) -> Result[None, str]:
+        if row.cells.len() != table.weights.len() or row.cells.is_empty():
+            return Result.Err("geometry")
+        start = try self.box_record(book)
+        width = book.paper.measure()
+        mut track = first_cell(start, width, table.weights)
+        for index in range(row.cells.len()):
+            expected = track.next(table.weights[index])
+            lines = try self.cell(book, row.cells[index], table.style, expected)
+            track.observed(lines, table.style.line_height())
+        if not track.valid():
+            return Result.Err("geometry")
+        return self.flow.table_row(track.first, track.tallest)
+
+    def table(
+        mut self,
+        book: display.Book,
+        table: geometry.Table,
+    ) -> Result[None, str]:
+        for row in table.rows:
+            try self.row(book, table, row)
+        return Result.Ok(None)
+
+    def element(
+        mut self,
+        book: display.Book,
+        element: geometry.Element,
+    ) -> Result[None, str]:
+        match element:
+            case geometry.Element.PageBreak:
+                self.flow.page_break()
+            case geometry.Element.ColumnBreak:
+                self.flow.column_break()
+            case geometry.Element.Rule(height):
+                self.block += 1
+                try self.rule(book, height)
+            case geometry.Element.Figure(width, height, align):
+                self.block += 1
+                try self.figure(book, width, height, align)
+            case geometry.Element.Text(text):
+                self.block += 1
+                try self.paragraph(book, text)
+            case geometry.Element.TableBlock(data):
+                self.block += 1
+                try self.table(book, data)
+        return Result.Ok(None)
+
+
+def open_walk(document: geometry.Document) -> Walk:
+    return Walk(
+        flow=flow_audit.start(document.paper),
+        anchors=directory(document),
+        block=0,
+        line=0,
+        box=0,
+        heading=0,
+        word=0,
+        link=0,
+    )
+
+
+public def reconcile(
+    document: geometry.Document,
+    book: display.Book,
+) -> Result[None, str]:
+    if not same_paper(document.paper, book.paper):
+        return Result.Err("geometry")
+    mut walk = open_walk(document)
+    for element in document.elements:
+        try walk.element(book, element)
+    if not walk.finished(book):
+        return Result.Err("geometry")
+    return Result.Ok(None)

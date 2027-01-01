@@ -3326,6 +3326,39 @@
           "licence": "MIT"
         }
       }
+    },
+    "document_layout": {
+      "tier": "application",
+      "category": "text",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "16"
+        ],
+        "small": [
+          "128"
+        ],
+        "medium": [
+          "5335"
+        ],
+        "large": [
+          "8192"
+        ]
+      },
+      "expected": "document_layout pages=4 blocks=80 lines=219 words=768 boxes=112 checksum=480497897",
+      "rust": {
+        "ordinary": {
+          "bin": "document_layout_ordinary",
+          "source": "Written here from SPEC.md, the same methods as the Aura version",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "document_layout_expert",
+          "source": "Written here from SPEC.md, short-line layout and streaming display checksums",
+          "licence": "MIT"
+        }
+      }
     }
   }
 }

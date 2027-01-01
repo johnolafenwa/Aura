@@ -1,0 +1,172 @@
+# The command line never prints a partial document on invalid input.
+# Lay out and validate first, including the second input to compare.
+import articles
+import commands
+import composition
+import display
+import editorial
+import exchange
+import export
+import fs
+import geometry
+import navigation
+import occupancy
+import preflight
+import printing
+import reader
+import source
+import source_audit
+import sys
+
+
+class Publication:
+    document: geometry.Document
+    book: display.Book
+
+    def output(self, format: commands.Format):
+        match format:
+            case commands.Format.Render:
+                export.render(self.book)
+            case commands.Format.Check:
+                print(export.summary(self.book))
+            case commands.Format.Text:
+                reader.text(self.book)
+            case commands.Format.Outline:
+                reader.outline(self.book)
+            case commands.Format.Links:
+                reader.links(self.book)
+            case commands.Format.Preflight:
+                editorial.warnings(self.book)
+            case commands.Format.Html:
+                exchange.html(self.document)
+            case commands.Format.PostScript:
+                exchange.postscript(self.book)
+
+    def page(
+        self,
+        number: int64,
+        tool: commands.PageTool,
+    ) -> Result[None, str]:
+        if not self.book.has_page(number):
+            return Result.Err("range")
+        page = self.book.page(number)
+        match tool:
+            case commands.PageTool.Hit(x, y):
+                print(reader.hit(self.book, page, x, y))
+            case commands.PageTool.Caret(x, y):
+                print(reader.caret(self.book, page, x, y))
+            case commands.PageTool.Inspect:
+                occupancy.inspect(self.book, page)
+            case commands.PageTool.Coverage(step):
+                return occupancy.coverage(self.book, page, step)
+            case commands.PageTool.Svg:
+                export.svg(self.book, page)
+        return Result.Ok(None)
+
+    def index(self, ordinal: int64) -> Result[int64, str]:
+        if ordinal < 1 or ordinal > self.book.words.len():
+            return Result.Err("range")
+        return Result.Ok(ordinal - 1)
+
+    def select_words(self, first: int64, last: int64) -> Result[None, str]:
+        start = try self.index(first)
+        end = try self.index(last)
+        if start > end:
+            return Result.Err("range")
+        range = display.Interval(first=start, stop=end + 1)
+        reader.selection(self.book, range)
+        return Result.Ok(None)
+
+    def action(self, action: commands.Action) -> Result[None, str]:
+        match action:
+            case commands.Action.Export(format):
+                self.output(format)
+            case commands.Action.Page(number, tool):
+                return self.page(number, tool)
+            case commands.Action.Find(terms):
+                reader.find(self.book, terms)
+            case commands.Action.Select(first, last):
+                return self.select_words(first, last)
+            case commands.Action.Compare(path):
+                other = try load(path)
+                export.compare(self.book, other.book)
+            case commands.Action.Navigate(word, moves):
+                start = try self.index(word)
+                navigation.navigate(self.book, start, moves)
+            case commands.Action.Expand(word, extent):
+                start = try self.index(word)
+                print(navigation.expand(self.book, start, extent))
+            case commands.Action.Impose(size):
+                return printing.impose(self.book, size)
+            case commands.Action.Contents(width):
+                return printing.contents(self.book, width)
+        return Result.Ok(None)
+
+
+def compile(text: str) -> Result[Publication, str]:
+    document = try source.parse(text)
+    book = try composition.compose(document)
+    if not preflight.valid(document, book):
+        return Result.Err("geometry")
+    try source_audit.reconcile(document, book)
+    return Result.Ok(Publication(document=document, book=book))
+
+
+def load(path: str) -> Result[Publication, str]:
+    match own fs.read_to_string(path):
+        case Result.Err(error):
+            eprint(error)
+            return Result.Err("io")
+        case Result.Ok(contents):
+            return compile(contents)
+
+
+def benchmark(number: int64) -> Result[None, str]:
+    if number < 1 or number > 10000:
+        return Result.Err("usage")
+    source_text = articles.generate(number)
+    result = try compile(source_text)
+    print(export.summary(result.book))
+    return Result.Ok(None)
+
+
+def execute(command: commands.Command) -> Result[None, str]:
+    match command:
+        case commands.Command.Generated(count):
+            return benchmark(count)
+        case commands.Command.File(path, action):
+            publication = try load(path)
+            return publication.action(action)
+
+
+def usage():
+    eprint("usage: document_layout N")
+    eprint("       document_layout COMMAND FILE [arguments...]")
+    eprint("Export: render, check, text, outline, links, html, ps")
+    eprint("Pages: inspect PAGE, coverage PAGE STEP, svg PAGE")
+    eprint("Coordinates: hit PAGE X Y, caret PAGE X Y")
+    eprint("Reading: find WORD ..., select FIRST LAST, compare OTHER")
+    eprint("Editing: navigate WORD MOVE ..., expand WORD UNIT")
+    eprint("Printing: preflight, contents WIDTH, impose SIZE")
+
+
+def report(error: str) -> int32:
+    if error == "usage":
+        usage()
+        return 2
+    if error == "io":
+        return 1
+    print(f"error {error}")
+    return 0
+
+
+def main() -> int32:
+    match own commands.parse(sys.args()):
+        case Result.Err(error):
+            return report(error)
+        case Result.Ok(command):
+            match own execute(command):
+                case Result.Err(error):
+                    return report(error)
+                case Result.Ok(_):
+                    return 0

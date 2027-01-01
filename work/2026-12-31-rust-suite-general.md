@@ -532,3 +532,102 @@ The independent model matched the medium output for 1,024 documents.
 | Program | Category | Aura | Ordinary Rust | Expert Rust | Runs | Check |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | `positional_search` | text | 22309.9 | 103.1 | 74.1 | 3 | Pass |
+
+### Document layout
+
+The document layout engine resolves styles and inline markup, wraps
+words with a least-cost line breaking algorithm and paginates paragraphs,
+tables, rules and figures. Display records drive search, editor movement,
+coverage and print tools. A separate walk reconciles resolved source,
+links, cell dimensions, line geometry and page transitions. Source,
+metrics, tests and seeded article text are original MIT work. No external
+font data is needed.
+
+Plain Aura build proved 12 of 12 written checks. The test driver passed
+111 file cases, three page comparisons and four generated counts checked
+against an independent Python model. Five additional manual checks covered
+blank pages, oversized keep groups, split tables, indentation and spacing.
+
+#### Nested row traversal
+
+A nested loop reading cell lengths while accumulating the word count
+trapped with AU4001, direct runtime value lock was poisoned, or terminated
+with a segmentation fault. This reduction builds and exits with status
+139 here. Expected output is 3. The engine asks each row for its word
+count and adds those counts.
+
+```text
+class Cell:
+    words: list[str]
+
+class Row:
+    cells: list[Cell]
+
+class Table:
+    rows: list[Row]
+
+class Count:
+    words: int64
+
+    def table(mut self, element: Table):
+        for row in element.rows:
+            for cell in row.cells:
+                self.words += cell.words.len()
+
+def main():
+    row = Row(cells=[Cell(words=["a","b"]), Cell(words=["c"])])
+    table = Table(rows=[row])
+    mut counter = Count(words=0)
+    counter.table(table)
+    print(counter.words)
+```
+
+#### Parameter shadowing a module name
+
+Plain build fails with AU2999 in label. The compiler treats the parameter's
+anchor field as a callable value. The expected output is text and true
+on separate lines. The layout engine uses element or original for the
+parameter instead of source.
+
+```text
+# source.au
+public def anchor(text: str) -> bool:
+    return text != ""
+
+# draft.au
+public class Heading:
+    public anchor: str
+
+public def label(source: Heading) -> str:
+    return source.anchor.clone()
+
+# main.au
+import source
+import draft
+
+def main():
+    title = draft.Heading(anchor="text")
+    print(draft.label(title))
+    print(source.anchor("x"))
+
+```
+
+The final layout source has 5,046 Aura lines. Ordinary Rust uses
+style dictionaries, the same backward dynamic program over all
+fitting breaks, the same tie break, sequential pagination, geometry
+and source consistency checks, and hashing of rendered output. Expert
+Rust recognizes single-line fits and computes the checksum as it emits
+display records.
+
+The medium input contains 5,335 articles. Both Rust versions and
+the Python model agree on 1,267 pages and checksum 538939278.
+The suite's 1,800 second timeout expired during Aura warmup. A separate
+pinned run was still running after 8 hours and 3 minutes when interrupted.
+The Aura number below is a lower bound. Medium Aura output remains
+unverified. The Rust times are medians of three calibration runs.
+The standard check and application tests passed for all three binaries.
+A configurable timeout would help with this case.
+
+| Program | Category | Aura | Ordinary Rust | Expert Rust | Check |
+| --- | --- | ---: | ---: | ---: | --- |
+| `document_layout` | text | >28,980,000 | 186.8 | 79.8 | Pass |

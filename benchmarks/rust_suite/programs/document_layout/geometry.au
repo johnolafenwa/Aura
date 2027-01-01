@@ -1,0 +1,326 @@
+# Integer page geometry. Rectangles are half-open so adjoining cells have
+# no shared pixels and an edge belongs to at most one of them.
+public copy class Rect:
+    public x: int64
+    public y: int64
+    public width: int64
+    public height: int64
+
+    public def right(self) -> int64:
+        return self.x + self.width
+
+    public def bottom(self) -> int64:
+        return self.y + self.height
+
+    public def positive(self) -> bool:
+        return self.width > 0 and self.height > 0
+
+    public def contains(self, x: int64, y: int64) -> bool:
+        if x < self.x or x >= self.right():
+            return false
+        return self.y <= y and y < self.bottom()
+
+    public def encloses(self, other: Rect) -> bool:
+        if other.x < self.x or other.y < self.y:
+            return false
+        return other.right() <= self.right() and other.bottom() <= self.bottom()
+
+    public def overlaps(self, other: Rect) -> bool:
+        if other.x >= self.right() or self.x >= other.right():
+            return false
+        return self.bottom() > other.y and self.y < other.bottom()
+
+    public def area(self) -> int64:
+        ensures result >= 0
+        if self.positive():
+            product = self.width * self.height
+            if product > 0:
+                return product
+        return 0
+
+    public def clip(self, window: Rect) -> Rect:
+        left = max(self.x, window.x)
+        top = max(self.y, window.y)
+        right = min(self.right(), window.right())
+        bottom = min(self.bottom(), window.bottom())
+        return edges(left, top, max(left, right), max(top, bottom))
+
+    public def surround(self, other: Rect) -> Rect:
+        return edges(
+            min(self.x, other.x),
+            min(self.y, other.y),
+            max(self.right(), other.right()),
+            max(self.bottom(), other.bottom()),
+        )
+
+    public def inset(self, horizontal: int64, vertical: int64) -> Rect:
+        return Rect(
+            x=self.x + horizontal,
+            y=self.y + vertical,
+            width=self.width - 2 * horizontal,
+            height=self.height - 2 * vertical,
+        )
+
+    public def describe(self) -> str:
+        return f"{self.x} {self.y} {self.width} {self.height}"
+
+
+public def edges(x: int64, y: int64, right: int64, bottom: int64) -> Rect:
+    return Rect(x=x, y=y, width=right - x, height=bottom - y)
+
+
+public copy class Paper:
+    public width: int64
+    public height: int64
+    public margin: int64
+    public columns: int64
+    public gutter: int64
+
+    public def canvas(self) -> Rect:
+        return Rect(x=0, y=0, width=self.width, height=self.height)
+
+    public def usable_height(self) -> int64:
+        return self.height - 2 * self.margin
+
+    public def measure(self) -> int64:
+        available = self.width - 2 * self.margin - (self.columns - 1) * self.gutter
+        return available // self.columns
+
+    public def valid(self) -> bool:
+        if self.width < 10 or self.width > 2000:
+            return false
+        if self.height < 10 or self.height > 2000:
+            return false
+        if self.margin < 0 or self.margin > 500:
+            return false
+        if self.gutter < 0 or self.gutter > 500:
+            return false
+        if self.columns < 1 or self.columns > 4:
+            return false
+        return self.measure() >= 4 and self.usable_height() >= 4
+
+    public def has_column(self, number: int64) -> bool:
+        return 1 <= number and number <= self.columns
+
+    public def column(self, number: int64) -> Rect:
+        width = self.measure()
+        left = self.margin + (number - 1) * (width + self.gutter)
+        return Rect(
+            x=left,
+            y=self.margin,
+            width=width,
+            height=self.usable_height(),
+        )
+
+
+public enum Alignment:
+    Left
+    Right
+    Center
+    Justify
+
+
+public def offset(alignment: Alignment, spare: int64) -> int64:
+    match alignment:
+        case Alignment.Left:
+            return 0
+        case Alignment.Right:
+            return spare
+        case Alignment.Center:
+            return spare // 2
+        case Alignment.Justify:
+            return 0
+
+
+public enum Face:
+    Regular
+    Bold
+    Mono
+
+
+public def family(face: Face) -> str:
+    match face:
+        case Face.Regular:
+            return "regular"
+        case Face.Bold:
+            return "bold"
+        case Face.Mono:
+            return "mono"
+
+
+def regular_advance(c: uint8) -> int64:
+    ensures 1 <= result and result <= 3
+    # i j l I . , : ; ! '
+    if c == 105 or c == 106 or c == 108 or c == 73:
+        return 1
+    if c == 46 or c == 44 or c == 58 or c == 59 or c == 33 or c == 39:
+        return 1
+    # m w M W % #
+    if c == 109 or c == 119 or c == 77 or c == 87 or c == 37 or c == 35:
+        return 3
+    return 2
+
+
+public def advance(face: Face, text: str, scale: int64) -> int64:
+    if face == Face.Mono:
+        return text.byte_len() * 2 * scale
+    mut width = 0
+    for c in text.to_bytes():
+        width += regular_advance(c)
+    if face == Face.Bold:
+        width += text.byte_len()
+    return width * scale
+
+
+public copy class Style:
+    public face: Face
+    public scale: int64
+    public leading: int64
+    public align: Alignment
+    public indent: int64
+    public pad: int64
+    public before: int64
+    public after: int64
+    public keep: bool
+    public minimum: int64
+
+    public def word_height(self) -> int64:
+        return self.scale * 3
+
+    public def line_height(self) -> int64:
+        return self.word_height() + self.leading
+
+    public def space(self) -> int64:
+        return self.scale * 2
+
+    public def item(self) -> Style:
+        return Style(
+            face=self.face,
+            scale=self.scale,
+            leading=self.leading,
+            align=Alignment.Left,
+            indent=0,
+            pad=self.pad,
+            before=self.before,
+            after=self.after,
+            keep=self.keep,
+            minimum=self.minimum,
+        )
+
+    public def cell(self) -> Style:
+        return Style(
+            face=self.face,
+            scale=self.scale,
+            leading=self.leading,
+            align=self.align,
+            indent=0,
+            pad=0,
+            before=0,
+            after=0,
+            keep=true,
+            minimum=1,
+        )
+
+
+public def body() -> Style:
+    return Style(
+        face=Face.Regular,
+        scale=1,
+        leading=1,
+        align=Alignment.Left,
+        indent=0,
+        pad=0,
+        before=0,
+        after=0,
+        keep=false,
+        minimum=1,
+    )
+
+
+public class Token:
+    public face: Face
+    public text: str
+    public target: str
+    public width: int64
+
+
+public def measure(text: str, face: Face, target: str, scale: int64) -> Token:
+    return Token(
+        face=face,
+        text=text.clone(),
+        target=target.clone(),
+        width=advance(face, text, scale),
+    )
+
+
+public class Paragraph:
+    public style: Style
+    public words: list[Token]
+    public marker: str
+    public level: int64
+    public anchor: str
+
+    public def is_item(self) -> bool:
+        return self.marker != ""
+
+    public def is_heading(self) -> bool:
+        return self.level > 0
+
+    public def hanging_indent(self) -> int64:
+        if self.is_item():
+            width = advance(self.style.face, self.marker, self.style.scale)
+            return width + self.style.space()
+        return 0
+
+    public def text_width(self, width: int64) -> int64:
+        return width - 2 * self.style.pad - self.hanging_indent()
+
+
+public class Cell:
+    public words: list[Token]
+
+
+public class Row:
+    public cells: list[Cell]
+
+    public def word_count(self) -> int64:
+        mut count = 0
+        for cell in self.cells:
+            count += cell.words.len()
+        return count
+
+
+public class Table:
+    public style: Style
+    public weights: list[int64]
+    public rows: list[Row]
+
+    public def boundaries(self, width: int64) -> list[int64]:
+        """Scale cumulative positions so rounding never changes total width."""
+        mut total = 0
+        for weight in self.weights:
+            total += weight
+        mut positions = [0]
+        mut prefix = 0
+        for weight in self.weights:
+            prefix += weight
+            positions.append(width * prefix // total)
+        return positions
+
+
+public enum Element:
+    Text(paragraph: Paragraph)
+    TableBlock(table: Table)
+    Rule(height: int64)
+    Figure(width: int64, height: int64, align: Alignment)
+    PageBreak
+    ColumnBreak
+
+
+public class Document:
+    public paper: Paper
+    public elements: list[Element]
+    public blocks: int64
+    public words: int64
+    public links: int64
+    public headings: int64
