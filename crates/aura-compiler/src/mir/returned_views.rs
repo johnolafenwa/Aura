@@ -162,13 +162,15 @@ struct Returned {
 }
 
 fn returned(function: &MirFunction, block: &BasicBlock, value: &Operand) -> Option<Returned> {
-    let at = block
-        .instructions
-        .iter()
-        .position(|instruction| matches!(instruction, Instruction::ReturnLoan { .. }))?;
-    let Instruction::ReturnLoan { loan, origin } = &block.instructions[at] else {
-        return None;
-    };
+    let (at, loan, origin) =
+        block
+            .instructions
+            .iter()
+            .enumerate()
+            .find_map(|(at, instruction)| match instruction {
+                Instruction::ReturnLoan { loan, origin } => Some((at, loan, origin)),
+                _ => None,
+            })?;
     let is_origin = |place: &str| split_place(place).0 == origin;
     if is_origin(loan) && loan != origin {
         return Some(Returned {
@@ -712,3 +714,7 @@ fn plan(
         held,
     })
 }
+
+#[cfg(test)]
+#[path = "returned_views_tests.rs"]
+mod tests;
