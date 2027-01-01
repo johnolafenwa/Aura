@@ -1,0 +1,3 @@
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 0 { }

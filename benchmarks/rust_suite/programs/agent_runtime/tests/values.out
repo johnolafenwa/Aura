@@ -216,4 +216,9 @@ runs=0 records=0 tools=0 models=0 chunks=0 tokens=0
 1
 true
 2
-error: line 58: syntax
+null
+null
+0.0
+0.0
+null
+error: line 59: syntax

@@ -1,0 +1,94 @@
+# A store from its first definition to drift.
+list
+files
+apply "base.features"
+apply "base.features"
+list
+compute spend to closed
+materialize spend
+backfill spend from @2024-01-01
+ingest orders "orders-1.csv"
+ingest orders "orders-1.csv"
+ingest clicks "clicks-1.csv"
+list
+compute spend to @2024-01-02
+compute spend to @2024-01-01T23:00:00
+compute spend to @2024-01-02T18:00:00
+compute spend to closed
+compute pages to closed
+compute popular to closed
+show spend 1
+show spend 2
+show spend 3
+show spend 77
+show pages 1
+show pages 2
+show popular "pen"
+show popular "ink, blue"
+materialize spend
+materialize spend
+materialize pages
+materialize popular
+online spend 1
+online spend 9
+online popular "pen"
+training shop "requests.csv" to "train-1"
+print "train-1.csv"
+serve shop "requests.csv" to "served-1.csv" batch 4
+print "served-1.csv"
+drift shop "train-1"
+ingest orders "orders-2.csv"
+ingest clicks "clicks-2.csv"
+compute spend to closed
+show spend 1
+materialize spend
+backfill spend from @2024-01-01T08:00:00
+show spend 1
+show spend 4
+materialize spend
+online spend 1
+compute popular to closed
+backfill popular from @2024-01-01
+backfill popular from @2030-01-01
+backfill pages from @1970-01-01
+show pages 1
+compact spend
+compact spend
+compact popular
+ingest orders "orders-3.csv"
+compute spend to closed
+compute popular to closed
+compute pages to closed
+compact spend
+materialize popular
+materialize pages
+training shop "requests.csv" to "train-2"
+print "train-2.csv"
+serve shop "requests.csv" to "served-2.csv" batch 10000
+serve shop "requests-none.csv" to "served-3.csv" batch 1
+print "served-3.csv"
+training shop "requests-none.csv" to "train-3"
+print "train-3.csv"
+drift shop "train-2"
+drift shop "train-3"
+lineage spend.total
+lineage spend@1.share
+lineage popular.level
+lineage orders.amount
+lineage orders.channel
+lineage orders.at
+lineage orders.id
+lineage clicks.ms
+describe entity item
+describe source clicks
+describe view spend
+describe view spend@1
+describe service shop
+list
+files
+check
+checkpoint
+check
+files
+reopen
+list

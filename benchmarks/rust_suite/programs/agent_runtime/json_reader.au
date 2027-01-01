@@ -1,6 +1,7 @@
 # Reads JSON strictly and tells where a text stops being valid, SPEC.md
 # section 2. The builtin parser counts places in characters and keeps the
 # second of two equal keys, so the application has its own.
+import math
 from letters import digits_end
 from letters import is_digit
 from letters import is_space
@@ -105,7 +106,7 @@ class Reader:
             return self.fail()
         text = text_of(self.data[start:self.at])
         if is_float:
-            number = rounded(parse_float64(text).unwrap_or(0.0))
+            number = rounded(parse_float64(text).unwrap_or(math.inf))
             if number is None:
                 return Result.Err(start)
             return Result.Ok(Value.Float(number))

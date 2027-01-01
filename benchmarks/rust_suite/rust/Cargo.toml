@@ -1425,3 +1425,11 @@ path = "../programs/training_run/ordinary/main.rs"
 [[bin]]
 name = "training_run_expert"
 path = "../programs/training_run/expert/main.rs"
+
+[[bin]]
+name = "agent_runtime_ordinary"
+path = "../programs/agent_runtime/ordinary/main.rs"
+
+[[bin]]
+name = "agent_runtime_expert"
+path = "../programs/agent_runtime/expert/main.rs"

@@ -1,0 +1,2 @@
+status; series 1 m; start p "three"; show 3; set 3 param z = 1; set 3 param y = 2;
+tear 1; reopen; show 3; tear 100000; tear 0; reopen; status; show 3; start p "again"; finish 3; damage "store/log.bin" 30; reopen; status; damage "store/none" 0; damage "store/log.bin" 100000; tear;

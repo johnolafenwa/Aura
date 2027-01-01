@@ -1,0 +1,407 @@
+# Tokens to definitions, SPEC.md section 4. Each function reads one rule of the
+# language and leaves the reader at the token after it.
+from columns import Type
+from faults import Fault
+from reader import Reader
+from reader import error_at
+from reader import reader_of
+from syntax import Aggregate
+from syntax import Call
+from syntax import Definition
+from syntax import Entity
+from syntax import Expr
+from syntax import Field
+from syntax import KeyColumn
+from syntax import Literal
+from syntax import Making
+from syntax import Operator
+from syntax import Output
+from syntax import Pair
+from syntax import Relation
+from syntax import Service
+from syntax import Source
+from syntax import Use
+from syntax import View
+from times import DAY
+from tokens import Kind
+
+
+# Expressions, from the loosest operator to the tightest.
+
+
+public def parse_expression(input: mut Reader) -> Result[Expr, Fault]:
+    mut left = try parse_all(input)
+    while input.accept(Kind.Or):
+        right = try parse_all(input)
+        left = Expr.Or(Pair(left=left, right=right))
+    return Result.Ok(left)
+
+
+def parse_all(input: mut Reader) -> Result[Expr, Fault]:
+    mut left = try parse_negated(input)
+    while input.accept(Kind.And):
+        right = try parse_negated(input)
+        left = Expr.And(Pair(left=left, right=right))
+    return Result.Ok(left)
+
+
+def parse_negated(input: mut Reader) -> Result[Expr, Fault]:
+    if input.accept(Kind.Not):
+        return Result.Ok(Expr.Not(try parse_negated(input)))
+    return parse_test(input)
+
+
+def relation_of(kind: Kind) -> Relation | None:
+    return match kind:
+        case Kind.Equal: Relation.Equal
+        case Kind.Unequal: Relation.Unequal
+        case Kind.Less: Relation.Less
+        case Kind.LessEqual: Relation.LessEqual
+        case Kind.Greater: Relation.Greater
+        case Kind.GreaterEqual: Relation.GreaterEqual
+        case _: None
+
+
+def parse_test(input: mut Reader) -> Result[Expr, Fault]:
+    """At most one test, since tests do not chain."""
+    left = try parse_sum(input)
+    relation = relation_of(input.peek())
+    if relation is not None:
+        input.step()
+        right = try parse_sum(input)
+        return Result.Ok(Expr.Compare(relation, Pair(left=left, right=right)))
+    if input.accept(Kind.Is):
+        negated = input.accept(Kind.Not)
+        try input.expect(Kind.Null)
+        if negated:
+            return Result.Ok(Expr.Not(Expr.IsNull(left)))
+        return Result.Ok(Expr.IsNull(left))
+    return Result.Ok(left)
+
+
+def parse_sum(input: mut Reader) -> Result[Expr, Fault]:
+    mut left = try parse_product(input)
+    while true:
+        mut operator = Operator.Add
+        if input.accept(Kind.Minus):
+            operator = Operator.Subtract
+        elif not input.accept(Kind.Plus):
+            return Result.Ok(left)
+        right = try parse_product(input)
+        left = Expr.Arithmetic(operator, Pair(left=left, right=right))
+
+
+def parse_product(input: mut Reader) -> Result[Expr, Fault]:
+    mut left = try parse_signed(input)
+    while true:
+        mut operator = Operator.Multiply
+        if input.accept(Kind.Slash):
+            operator = Operator.Divide
+        elif not input.accept(Kind.Star):
+            return Result.Ok(left)
+        right = try parse_signed(input)
+        left = Expr.Arithmetic(operator, Pair(left=left, right=right))
+
+
+def parse_signed(input: mut Reader) -> Result[Expr, Fault]:
+    if input.accept(Kind.Minus):
+        return Result.Ok(Expr.Negate(try parse_signed(input)))
+    return parse_operand(input)
+
+
+def parse_operand(input: mut Reader) -> Result[Expr, Fault]:
+    if input.accept(Kind.Open):
+        inner = try parse_expression(input)
+        try input.expect(Kind.Close)
+        return Result.Ok(inner)
+    if input.peek() != Kind.Name:
+        return Result.Ok(Expr.Constant(try parse_literal(input)))
+    name = try input.name()
+    if input.accept(Kind.Point):
+        return Result.Ok(Expr.Name(f"{name}.{try input.name()}"))
+    if not input.accept(Kind.Open):
+        return Result.Ok(Expr.Name(name))
+    mut arguments: list[Expr] = []
+    if not input.accept(Kind.Close):
+        while true:
+            arguments.append(try parse_expression(input))
+            if not input.accept(Kind.Comma):
+                break
+        try input.expect(Kind.Close)
+    return Result.Ok(Expr.Call(Call(name=name, arguments=arguments)))
+
+
+def parse_literal(input: mut Reader) -> Result[Literal, Fault]:
+    kind = input.peek()
+    number = input.number()
+    text = input.text()
+    found = match kind:
+        case Kind.Whole: Literal.Whole(Type.Int, number)
+        case Kind.Dec: Literal.Whole(Type.Dec, number)
+        case Kind.Time: Literal.Whole(Type.Time, number)
+        case Kind.True: Literal.Whole(Type.Bool, 1)
+        case Kind.False: Literal.Whole(Type.Bool, 0)
+        case Kind.Text: Literal.Text(text)
+        case _: Literal.None
+    match found:
+        case Literal.None:
+            return Result.Err(input.error())
+        case _:
+            pass
+    input.step()
+    return Result.Ok(found)
+
+
+def parse_default(input: mut Reader) -> Result[Literal, Fault]:
+    """The `default` that a value may have."""
+    if not input.accept_word("default"):
+        return Result.Ok(Literal.None)
+    if not input.accept(Kind.Minus):
+        return parse_literal(input)
+    if input.peek() != Kind.Whole and input.peek() != Kind.Dec:
+        return Result.Err(input.error())
+    literal = try parse_literal(input)
+    match literal:
+        case Literal.Whole(type, number):
+            return Result.Ok(Literal.Whole(type, -number))
+        case _:
+            return Result.Err(input.error())
+
+
+# Parts of definitions.
+
+
+def parse_type(input: mut Reader, allowed: list[str]) -> Result[Type, Fault]:
+    """One of the types that this place allows."""
+    word = input.text()
+    if input.peek() != Kind.Name or not allowed.contains(word):
+        return Result.Err(input.error())
+    input.step()
+    return match word:
+        case "int": Result.Ok(Type.Int)
+        case "dec": Result.Ok(Type.Dec)
+        case "bool": Result.Ok(Type.Bool)
+        case _: Result.Ok(Type.Str)
+
+
+def parse_names(input: mut Reader) -> Result[list[str], Fault]:
+    """One or more names with commas between them."""
+    mut found = [try input.name()]
+    while input.accept(Kind.Comma):
+        found.append(try input.name())
+    return Result.Ok(found)
+
+
+class Seen:
+    """The properties of a body that stand at most once."""
+    words: list[str]
+
+    def add(mut self, word: str, line: int64) -> Result[None, Fault]:
+        if self.words.contains(word):
+            return Result.Err(error_at(line))
+        self.words.append(word.clone())
+        return Result.Ok(None)
+
+    def need(self, words: list[str], line: int64) -> Result[None, Fault]:
+        for word in words:
+            if not self.words.contains(word):
+                return Result.Err(error_at(line))
+        return Result.Ok(None)
+
+
+# Definitions.
+
+
+def parse_entity(input: mut Reader) -> Result[Entity, Fault]:
+    name = try input.name()
+    try input.expect(Kind.Colon)
+    type = try parse_type(input, ["int", "str"])
+    try input.expect(Kind.Semicolon)
+    return Result.Ok(Entity(name=name, type=type))
+
+
+def parse_source(input: mut Reader) -> Result[Source, Fault]:
+    name = try input.name()
+    try input.expect(Kind.OpenBrace)
+    mut seen = Seen(words=[])
+    mut entities: list[KeyColumn] = []
+    mut time = ""
+    mut key: list[Field] = []
+    mut late = 0
+    mut fields: list[Field] = []
+    while input.peek() != Kind.CloseBrace:
+        line = input.line()
+        if input.accept_word("entity"):
+            entity = try input.name()
+            try input.expect(Kind.Assign)
+            entities.append(KeyColumn(entity=entity, column=try input.name()))
+        elif input.accept_word("time"):
+            try seen.add("time", line)
+            time = try input.name()
+        elif input.accept_word("key"):
+            try seen.add("key", line)
+            column = try input.name()
+            try input.expect(Kind.Colon)
+            type = try parse_type(input, ["int", "str"])
+            key.append(Field(name=column, type=type, required=true))
+        elif input.accept_word("late"):
+            try seen.add("late", line)
+            late = try input.duration()
+        else:
+            try input.expect_word("field")
+            column = try input.name()
+            try input.expect(Kind.Colon)
+            type = try parse_type(input, ["int", "dec", "bool", "str"])
+            required = input.accept_word("required")
+            fields.append(Field(name=column, type=type, required=required))
+        try input.expect(Kind.Semicolon)
+    if entities.is_empty():
+        return Result.Err(input.error())
+    try seen.need(["time"], input.line())
+    input.step()
+    return Result.Ok(
+        Source(
+            name=name,
+            entities=entities,
+            time=time,
+            key=key,
+            late=late,
+            fields=fields,
+        )
+    )
+
+
+def parse_feature(input: mut Reader) -> Result[Output, Fault]:
+    name = try input.name()
+    try input.expect(Kind.Assign)
+    function = try input.name()
+    try input.expect(Kind.Open)
+    mut field = ""
+    mut number = 0
+    if input.peek() == Kind.Name:
+        field = try input.name()
+        if input.accept(Kind.Comma):
+            # A percentile of 0 is not allowed, and must not look like one that
+            # is not there.
+            number = try input.whole()
+            if number == 0:
+                number = -1
+    try input.expect(Kind.Close)
+    try input.expect_word("over")
+    window = try input.duration()
+    fallback = try parse_default(input)
+    aggregate = Aggregate(function=function, field=field, number=number, window=window)
+    return Result.Ok(
+        Output(name=name, making=Making.Feature(aggregate), fallback=fallback)
+    )
+
+
+def parse_derived(input: mut Reader) -> Result[Output, Fault]:
+    name = try input.name()
+    try input.expect(Kind.Assign)
+    value = try parse_expression(input)
+    fallback = try parse_default(input)
+    return Result.Ok(Output(name=name, making=Making.Derived(value), fallback=fallback))
+
+
+def parse_view(input: mut Reader) -> Result[View, Fault]:
+    name = try input.name()
+    try input.expect_word("version")
+    version_line = input.line()
+    version = try input.whole()
+    if version < 1 or version > 1000000:
+        return Result.Err(error_at(version_line))
+    try input.expect(Kind.OpenBrace)
+    mut seen = Seen(words=[])
+    mut source = ""
+    mut entity = ""
+    mut every = 0
+    mut ttl = 0
+    mut delay = 0
+    mut partition = DAY
+    mut filter: list[Expr] = []
+    mut outputs: list[Output] = []
+    while input.peek() != Kind.CloseBrace:
+        line = input.line()
+        word = input.text()
+        if input.accept_word("feature"):
+            outputs.append(try parse_feature(input))
+        elif input.accept_word("derive"):
+            outputs.append(try parse_derived(input))
+        elif input.accept_word("from"):
+            try seen.add(word, line)
+            source = try input.name()
+        elif input.accept_word("by"):
+            try seen.add(word, line)
+            entity = try input.name()
+        elif input.accept_word("every"):
+            try seen.add(word, line)
+            every = try input.duration()
+        elif input.accept_word("ttl"):
+            try seen.add(word, line)
+            ttl = try input.duration()
+        elif input.accept_word("delay"):
+            try seen.add(word, line)
+            delay = try input.duration()
+        elif input.accept_word("partition"):
+            try seen.add(word, line)
+            partition = try input.duration()
+        else:
+            try input.expect_word("where")
+            try seen.add(word, line)
+            filter.append(try parse_expression(input))
+        try input.expect(Kind.Semicolon)
+    try seen.need(["from", "by", "every", "ttl"], input.line())
+    input.step()
+    return Result.Ok(
+        View(
+            name=name,
+            version=version,
+            source=source,
+            entity=entity,
+            every=max(every, 0),
+            ttl=max(ttl, 0),
+            delay=max(delay, 0),
+            partition=max(partition, 0),
+            filter=filter,
+            outputs=outputs,
+        )
+    )
+
+
+def parse_service(input: mut Reader) -> Result[Service, Fault]:
+    name = try input.name()
+    try input.expect(Kind.OpenBrace)
+    mut uses: list[Use] = []
+    mut derived: list[Output] = []
+    while not input.accept(Kind.CloseBrace):
+        if input.accept_word("derive"):
+            derived.append(try parse_derived(input))
+        else:
+            try input.expect_word("use")
+            view = try input.name()
+            version = input.version()
+            mut chosen: list[str] = []
+            if input.accept(Kind.Open):
+                chosen = try parse_names(input)
+                try input.expect(Kind.Close)
+            uses.append(Use(view=view, version=version, chosen=chosen))
+        try input.expect(Kind.Semicolon)
+    return Result.Ok(Service(name=name, uses=uses, derived=derived))
+
+
+public def parse_definitions(text: str) -> Result[list[Definition], Fault]:
+    """All definitions of a file."""
+    mut input = try reader_of(text)
+    mut found: list[Definition] = []
+    while input.peek() != Kind.End:
+        if input.accept_word("entity"):
+            found.append(Definition.OfEntity(try parse_entity(input)))
+        elif input.accept_word("source"):
+            found.append(Definition.OfSource(try parse_source(input)))
+        elif input.accept_word("view"):
+            found.append(Definition.OfView(try parse_view(input)))
+        else:
+            try input.expect_word("service")
+            found.append(Definition.OfService(try parse_service(input)))
+    return Result.Ok(found)

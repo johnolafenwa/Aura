@@ -1,0 +1,162 @@
+# The canonical text of definitions, SPEC.md section 4.
+from columns import Type
+from columns import type_name
+from columns import whole_text
+from syntax import Aggregate
+from syntax import Definition
+from syntax import Entity
+from syntax import Expr
+from syntax import Literal
+from syntax import Making
+from syntax import Operator
+from syntax import Output
+from syntax import Pair
+from syntax import Relation
+from syntax import Service
+from syntax import Source
+from syntax import View
+from times import duration_text
+
+
+def quoted(text: str) -> str:
+    escaped = text.replace("\\", "\\\\").replace("\"", "\\\"")
+    return f"\"{escaped.replace("\n", "\\n").replace("\t", "\\t")}\""
+
+
+def literal_text(literal: Literal) -> str:
+    match literal:
+        case Literal.None:
+            return ""
+        case Literal.Text(text):
+            return quoted(text)
+        case Literal.Whole(type, number):
+            if type == Type.Time:
+                return f"@{whole_text(type, number)}"
+            return whole_text(type, number)
+
+
+def operator_text(operator: Operator) -> str:
+    return match operator:
+        case Operator.Add: "+"
+        case Operator.Subtract: "-"
+        case Operator.Multiply: "*"
+        case Operator.Divide: "/"
+
+
+def relation_text(relation: Relation) -> str:
+    return match relation:
+        case Relation.Equal: "=="
+        case Relation.Unequal: "!="
+        case Relation.Less: "<"
+        case Relation.LessEqual: "<="
+        case Relation.Greater: ">"
+        case Relation.GreaterEqual: ">="
+
+
+def sides_text(sides: Pair, operator: str) -> str:
+    return f"({expression_text(sides.left)} {operator} {expression_text(sides.right)})"
+
+
+public def expression_text(expr: Expr) -> str:
+    """An expression with parentheses around every operator."""
+    match expr:
+        case Expr.Constant(literal):
+            return literal_text(literal)
+        case Expr.Name(name):
+            return name.clone()
+        case Expr.Negate(operand):
+            return f"(-{expression_text(operand)})"
+        case Expr.Not(operand):
+            return f"(not {expression_text(operand)})"
+        case Expr.IsNull(operand):
+            return f"({expression_text(operand)} is null)"
+        case Expr.And(sides):
+            return sides_text(sides, "and")
+        case Expr.Or(sides):
+            return sides_text(sides, "or")
+        case Expr.Arithmetic(operator, sides):
+            return sides_text(sides, operator_text(operator))
+        case Expr.Compare(relation, sides):
+            return sides_text(sides, relation_text(relation))
+        case Expr.Call(call):
+            texts = [expression_text(argument) for argument in call.arguments]
+            return f"{call.name}({", ".join(texts)})"
+
+
+def fallback_text(fallback: Literal) -> str:
+    match fallback:
+        case Literal.None:
+            return ""
+        case _:
+            return f" default {literal_text(fallback)}"
+
+
+def aggregate_text(aggregate: Aggregate) -> str:
+    mut inside = aggregate.field.clone()
+    if aggregate.number != 0:
+        inside += f", {max(aggregate.number, 0)}"
+    window = duration_text(aggregate.window)
+    return f"{aggregate.function}({inside}) over {window}"
+
+
+def output_text(output: Output) -> str:
+    fallback = fallback_text(output.fallback)
+    match output.making:
+        case Making.Feature(aggregate):
+            return f"feature {output.name} = {aggregate_text(aggregate)}{fallback};"
+        case Making.Derived(value):
+            return f"derive {output.name} = {expression_text(value)}{fallback};"
+
+
+public def entity_text(entity: Entity) -> str:
+    return f"entity {entity.name}: {type_name(entity.type)};"
+
+
+public def source_text(source: Source) -> str:
+    mut parts: list[str] = []
+    for entity in source.entities:
+        parts.append(f"entity {entity.entity} = {entity.column};")
+    parts.append(f"time {source.time};")
+    for key in source.key:
+        parts.append(f"key {key.name}: {type_name(key.type)};")
+    parts.append(f"late {duration_text(source.late)};")
+    for field in source.fields:
+        required = " required" if field.required else ""
+        parts.append(f"field {field.name}: {type_name(field.type)}{required};")
+    return f"source {source.name} {{ {" ".join(parts)} }}"
+
+
+public def view_text(view: View) -> str:
+    mut parts = [
+        f"from {view.source};",
+        f"by {view.entity};",
+        f"every {duration_text(view.every)};",
+        f"ttl {duration_text(view.ttl)};",
+        f"delay {duration_text(view.delay)};",
+        f"partition {duration_text(view.partition)};",
+    ]
+    for condition in view.filter:
+        parts.append(f"where {expression_text(condition)};")
+    for output in view.outputs:
+        parts.append(output_text(output))
+    return f"view {view.name} version {view.version} {{ {" ".join(parts)} }}"
+
+
+public def service_text(service: Service) -> str:
+    mut parts: list[str] = []
+    for used in service.uses:
+        mut chosen = ""
+        if not used.chosen.is_empty():
+            chosen = f" ({", ".join(used.chosen)})"
+        parts.append(f"use {used.view}@{used.version}{chosen};")
+    for output in service.derived:
+        parts.append(output_text(output))
+    return f"service {service.name} {{ {" ".join(parts)} }}"
+
+
+public def definition_text(definition: Definition) -> str:
+    return match definition:
+        case Definition.OfEntity(entity): entity_text(entity)
+        case Definition.OfSource(source): source_text(source)
+        case Definition.OfView(view): view_text(view)
+        case Definition.OfService(service): service_text(service)

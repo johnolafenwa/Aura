@@ -54,4 +54,5 @@ eval (((((((((((((((((((((((((((((((((((((((((((((((((( 1 ))))))))))))))))))))))
 eval }; eval {a: }; eval "after"; ; totals;
 eval - - 3; eval -2.5; eval --1; eval not true == false; eval 1 # comment
   + 1;
+eval parse("1e999"); eval parse("[-1e400]"); eval parse("1e-999"); eval parse("0e999"); eval parse("99999999999999999999999999.5");
 eval 5

@@ -1,0 +1,294 @@
+# Reads JSON, SPEC.md section 10. Numbers stay text, because each use has its
+# own limits.
+from faults import Fault
+
+DEEPEST: int64 = 64
+QUOTE: uint8 = 34
+BACKSLASH: uint8 = 92
+OPEN_BRACE: uint8 = 123
+CLOSE_BRACE: uint8 = 125
+OPEN_BRACKET: uint8 = 91
+CLOSE_BRACKET: uint8 = 93
+COLON: uint8 = 58
+COMMA: uint8 = 44
+MINUS: uint8 = 45
+PLUS: uint8 = 43
+DOT: uint8 = 46
+ZERO: uint8 = 48
+LOWER_E: uint8 = 101
+UPPER_E: uint8 = 69
+LETTER_U: uint8 = 117
+
+
+public enum Json:
+    Null
+    Flag(flag: bool)
+    Number(text: str)
+    Text(text: str)
+    Array(items: indirect list[Json])
+    Object(members: indirect dict[str, Json])
+
+
+public def read_json(data: own list[uint8]) -> Result[Json, Fault]:
+    """The one value that a file holds."""
+    if str.from_bytes(data).is_err():
+        return Result.Err(Fault.Syntax)
+    mut scanner = Scanner(data=data, at=0)
+    scanner.skip_space()
+    value = try scanner.value(0)
+    if scanner.at < len(scanner.data):
+        return Result.Err(Fault.Syntax)
+    return Result.Ok(value)
+
+
+class Scanner:
+    data: list[uint8]
+    at: int64
+
+    def peek(self) -> uint8:
+        """The next byte, or 0 at the end."""
+        if self.at < len(self.data):
+            return self.data[self.at]
+        return 0
+
+    def skip_space(mut self):
+        while self.at < len(self.data) and is_space(self.data[self.at]):
+            self.at += 1
+
+    def accept(mut self, byte: uint8) -> bool:
+        """Moves past a symbol and the space after it, if it is next."""
+        if self.peek() != byte:
+            return false
+        self.at += 1
+        self.skip_space()
+        return true
+
+    def expect(mut self, byte: uint8) -> Result[None, Fault]:
+        if self.accept(byte):
+            return Result.Ok(None)
+        return Result.Err(Fault.Syntax)
+
+    def value(mut self, depth: int64) -> Result[Json, Fault]:
+        """The value that starts here, with `depth` arrays and objects around
+        it."""
+        match self.peek():
+            case 123:
+                return self.object(depth)
+            case 91:
+                return self.array(depth)
+            case 34:
+                return Result.Ok(Json.Text(try self.text()))
+            case 116:
+                return self.word("true", Json.Flag(true))
+            case 102:
+                return self.word("false", Json.Flag(false))
+            case 110:
+                return self.word("null", Json.Null)
+            case _:
+                return self.number()
+
+    def word(mut self, word: str, value: own Json) -> Result[Json, Fault]:
+        for byte in word.to_bytes():
+            if self.peek() != byte:
+                return Result.Err(Fault.Syntax)
+            self.at += 1
+        self.skip_space()
+        return Result.Ok(value)
+
+    def object(mut self, depth: int64) -> Result[Json, Fault]:
+        if depth == DEEPEST:
+            return Result.Err(Fault.Syntax)
+        mut members: dict[str, Json] = {}
+        try self.expect(OPEN_BRACE)
+        if self.accept(CLOSE_BRACE):
+            return Result.Ok(Json.Object(members))
+        while true:
+            name = try self.text()
+            if name in members:
+                return Result.Err(Fault.Syntax)
+            try self.expect(COLON)
+            members[name] = try self.value(depth + 1)
+            if not self.accept(COMMA):
+                break
+        try self.expect(CLOSE_BRACE)
+        return Result.Ok(Json.Object(members))
+
+    def array(mut self, depth: int64) -> Result[Json, Fault]:
+        if depth == DEEPEST:
+            return Result.Err(Fault.Syntax)
+        mut items: list[Json] = []
+        try self.expect(OPEN_BRACKET)
+        if self.accept(CLOSE_BRACKET):
+            return Result.Ok(Json.Array(items))
+        while true:
+            items.append(try self.value(depth + 1))
+            if not self.accept(COMMA):
+                break
+        try self.expect(CLOSE_BRACKET)
+        return Result.Ok(Json.Array(items))
+
+    # Numbers.
+
+    def digits(mut self) -> Result[None, Fault]:
+        """Moves past one digit or more."""
+        start = self.at
+        while is_digit(self.peek()):
+            self.at += 1
+        if self.at == start:
+            return Result.Err(Fault.Syntax)
+        return Result.Ok(None)
+
+    def number(mut self) -> Result[Json, Fault]:
+        start = self.at
+        if self.peek() == MINUS:
+            self.at += 1
+        if self.peek() == ZERO:
+            self.at += 1
+        else:
+            try self.digits()
+        if self.peek() == DOT:
+            self.at += 1
+            try self.digits()
+        if self.peek() == LOWER_E or self.peek() == UPPER_E:
+            self.at += 1
+            if self.peek() == PLUS or self.peek() == MINUS:
+                self.at += 1
+            try self.digits()
+        text = try self.copied(start, self.at)
+        self.skip_space()
+        return Result.Ok(Json.Number(text))
+
+    # Texts.
+
+    def copied(self, start: int64, end: int64) -> Result[str, Fault]:
+        """The text between two positions."""
+        return text_of(self.data[start:end])
+
+    def text(mut self) -> Result[str, Fault]:
+        """The text in quotes that starts here."""
+        if self.peek() != QUOTE:
+            return Result.Err(Fault.Syntax)
+        self.at += 1
+        mut bytes: list[uint8] = []
+        mut start = self.at
+        while self.peek() != QUOTE:
+            byte = self.peek()
+            if byte < 32:
+                return Result.Err(Fault.Syntax)
+            if byte == BACKSLASH:
+                bytes.extend(self.data[start:self.at])
+                bytes.extend((try self.escape()).to_bytes())
+                start = self.at
+            else:
+                self.at += 1
+        bytes.extend(self.data[start:self.at])
+        self.at += 1
+        self.skip_space()
+        return text_of(bytes)
+
+    def escape(mut self) -> Result[str, Fault]:
+        """What the escape that starts here stands for."""
+        self.at += 1
+        letter = self.peek()
+        self.at += 1
+        if letter == LETTER_U:
+            return self.code_point()
+        match letter:
+            case 34:
+                return Result.Ok("\"")
+            case 92:
+                return Result.Ok("\\")
+            case 47:
+                return Result.Ok("/")
+            case 98:
+                return Result.Ok("\u{8}")
+            case 102:
+                return Result.Ok("\u{c}")
+            case 110:
+                return Result.Ok("\n")
+            case 114:
+                return Result.Ok("\r")
+            case 116:
+                return Result.Ok("\t")
+            case _:
+                return Result.Err(Fault.Syntax)
+
+    def code_point(mut self) -> Result[str, Fault]:
+        """The character of one `\\u` escape, or of two that make a pair."""
+        first = try self.hex_digits()
+        if first < 0xD800 or first > 0xDFFF:
+            return character_of(first)
+        if first > 0xDBFF or self.peek() != BACKSLASH:
+            return Result.Err(Fault.Syntax)
+        self.at += 1
+        if self.peek() != LETTER_U:
+            return Result.Err(Fault.Syntax)
+        self.at += 1
+        second = try self.hex_digits()
+        if second < 0xDC00 or second > 0xDFFF:
+            return Result.Err(Fault.Syntax)
+        return character_of(0x10000 + (first - 0xD800) * 1024 + second - 0xDC00)
+
+    def hex_digits(mut self) -> Result[int64, Fault]:
+        """The value of four hex digits."""
+        mut value = 0
+        for _ in range(4):
+            digit = hex_value(self.peek())
+            if digit < 0:
+                return Result.Err(Fault.Syntax)
+            value = value * 16 + digit
+            self.at += 1
+        return Result.Ok(value)
+
+
+def is_space(byte: uint8) -> bool:
+    return byte == 32 or byte == 9 or byte == 10 or byte == 13
+
+
+def is_digit(byte: uint8) -> bool:
+    return byte >= 48 and byte <= 57
+
+
+def hex_value(byte: uint8) -> int64:
+    """The value of a hex digit, or -1."""
+    ensures -1 <= result and result <= 15
+    if byte >= 48 and byte <= 57:
+        return byte as int64 - 48
+    if byte >= 97 and byte <= 102:
+        return byte as int64 - 87
+    if byte >= 65 and byte <= 70:
+        return byte as int64 - 55
+    return -1
+
+
+def text_of(bytes: list[uint8]) -> Result[str, Fault]:
+    match own str.from_bytes(bytes):
+        case Result.Ok(text):
+            return Result.Ok(text)
+        case Result.Err(_):
+            return Result.Err(Fault.Syntax)
+
+
+def character_of(code: int64) -> Result[str, Fault]:
+    """A character as UTF-8."""
+    mut bytes: list[uint8] = []
+    if code < 0x80:
+        bytes.append(code as uint8)
+    elif code < 0x800:
+        bytes.append((0xC0 + code // 64) as uint8)
+        bytes.append(tail_byte(code))
+    elif code < 0x10000:
+        bytes.append((0xE0 + code // 4096) as uint8)
+        bytes.append(tail_byte(code // 64))
+        bytes.append(tail_byte(code))
+    else:
+        bytes.append((0xF0 + code // 262144) as uint8)
+        bytes.append(tail_byte(code // 4096))
+        bytes.append(tail_byte(code // 64))
+        bytes.append(tail_byte(code))
+    return text_of(bytes)
+
+
+def tail_byte(code: int64) -> uint8:
+    """A byte after the first one, with the lowest six bits."""
+    return (0x80 + code % 64) as uint8

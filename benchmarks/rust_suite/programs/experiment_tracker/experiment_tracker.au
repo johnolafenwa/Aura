@@ -1,0 +1,61 @@
+# Tracks machine learning experiments: runs with parameters, tags, metrics and
+# artefacts, sweeps, queries over them, charts and reports. SPEC.md describes it.
+#
+#     experiment_tracker <runs> <dir>
+#     experiment_tracker script <file> <dir>
+import fs
+import io
+import sys
+from faults import code
+from session import new_session
+from workload import run_workload
+
+
+def benchmark(size: str, directory: str) -> int32:
+    """Runs the benchmark and returns the exit status."""
+    match parse_int64(size):
+        case Result.Ok(runs):
+            if runs < 1 or runs > 100000:
+                return fail("the number of runs must be between 1 and 100000")
+            match run_workload(runs, directory):
+                case Result.Ok(totals):
+                    counts = f"runs={totals.runs} points={totals.points} stored={totals.stored}"
+                    sums = f"files={totals.files} checksum={totals.checksum}"
+                    print(f"experiment_tracker {counts} {sums}")
+                    return 0
+                case Result.Err(fault):
+                    return fail(code(fault))
+        case Result.Err(_):
+            return fail("the number of runs must be a whole number")
+
+
+def run_file(path: str, directory: str) -> int32:
+    """Runs a script. What its statements report does not change the status."""
+    match own fs.read_bytes(path):
+        case Result.Ok(script):
+            match own new_session(directory):
+                case Result.Ok(session):
+                    mut opened = session
+                    match io.write(opened.run_script(script)):
+                        case Result.Ok(_):
+                            return 0
+                        case Result.Err(_):
+                            return fail("io")
+                case Result.Err(fault):
+                    return fail(code(fault))
+        case Result.Err(_):
+            return fail("io")
+
+
+def fail(reason: str) -> int32:
+    print(f"error: {reason}")
+    return 1
+
+
+def main() -> int32:
+    arguments = sys.args()
+    if len(arguments) == 2:
+        return benchmark(arguments[0], arguments[1])
+    if len(arguments) == 3 and arguments[0] == "script":
+        return run_file(arguments[1], arguments[2])
+    return fail("usage: experiment_tracker <runs> <dir> | script <file> <dir>")

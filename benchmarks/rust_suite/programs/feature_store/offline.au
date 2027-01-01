@@ -1,0 +1,354 @@
+# The rows of views in partitioned files: computing them, replacing some and
+# merging files, SPEC.md section 10.
+import fs
+from colfile import read_table
+from colfile import write_table
+from columns import Cells
+from columns import Column
+from columns import Table
+from columns import Type
+from columns import empty_table
+from columns import full_column
+from evaluate import evaluate
+from evaluate import with_default
+from events import Events
+from events import load_events
+from faults import Fault
+from faults import Trouble
+from faults import fault
+from faults import stored
+from frames import Frames
+from frames import Reach
+from frames import make_frames
+from frames import windows_reach
+from journal import commit
+from journal import remove_file
+from keys import order_by_key
+from records import DataFile
+from records import Part
+from records import Record
+from state import State
+from state import view_directory
+from syntax import Aggregate
+from syntax import Making
+from syntax import View
+from times import optional_time
+from times import rounded_down
+from times import time_text
+from windows import Ranges
+from windows import aggregate
+
+
+# Rows from events.
+
+
+public def windows_of(view: View) -> list[int64]:
+    """The different windows of a view's features."""
+    mut found: list[int64] = []
+    for output in view.outputs:
+        match output.making:
+            case Making.Feature(aggregate):
+                if not found.contains(aggregate.window):
+                    found.append(aggregate.window)
+            case Making.Derived(_):
+                pass
+    return found
+
+
+def feature_column(
+    made: Aggregate,
+    events: Events,
+    frames: Frames,
+    windows: list[int64],
+) -> Result[Column, Fault]:
+    """One feature in all new rows."""
+    starts = frames.starts[windows.index(made.window)].copy()
+    ranges = Ranges(starts=starts, ends=frames.ends.copy())
+    mut place = 0
+    if made.field != "":
+        place = events.fields.place_of(made.field)
+    if place < 0:
+        return Result.Err(fault(Trouble.Corrupt))
+    return aggregate(made.function, made.number, events.fields.columns[place], ranges)
+
+
+def rows_from(view: View, events: Events, reach: Reach) -> Result[Table, Fault]:
+    """The new rows of a view, by entity and time."""
+    windows = windows_of(view)
+    every = min(max(view.every, 1), 3153600000)
+    frames = make_frames(events.times, events.bounds, every, windows, reach)
+    # What a derived value sees.
+    mut outputs = empty_table([], [])
+    outputs.rows = len(frames.times)
+    for output in view.outputs:
+        made = match output.making:
+            case Making.Feature(aggregate):
+                try feature_column(aggregate, events, frames, windows)
+            case Making.Derived(value): try evaluate(value, outputs)
+        outputs.add_column(output.name.clone(), with_default(made, output.fallback))
+    mut rows = empty_table([], [])
+    rows.rows = outputs.rows
+    rows.add_column(view.entity.clone(), events.entities.take(frames.entities))
+    rows.add_column("time", full_column(Type.Time, frames.times))
+    mut names = outputs.names.copy()
+    for column in own outputs.columns:
+        rows.add_column(names.pop(0), column)
+    return Result.Ok(rows)
+
+
+# Files of partitions.
+
+
+public def boundaries_of(rows: Table) -> list[int64]:
+    """The `time` column of a view's rows."""
+    match rows.columns[1].cells:
+        case Cells.Whole(times):
+            return times.copy()
+        case Cells.Texts(_):
+            return []
+
+
+public def read_partition(
+    state: State,
+    root: str,
+    at: int64,
+    number: int64,
+) -> Result[Table, Fault]:
+    """All rows of one partition, file after file."""
+    requires 0 <= at and at < len(state.registry.views)
+    mut rows = try no_rows(state, at)
+    directory = view_directory(state.registry.views[at].view)
+    for part in state.views[at].parts:
+        if part.number == number:
+            table = try read_rows(f"{root}/offline/{directory}/{part.file.name}", rows)
+            rows.append(table)
+    return Result.Ok(rows)
+
+
+public def no_rows(state: State, at: int64) -> Result[Table, Fault]:
+    """A table with the columns of a view."""
+    requires 0 <= at and at < len(state.registry.views)
+    columns = try state.registry.view_columns(at)
+    names = [column.name.clone() for column in columns]
+    return Result.Ok(empty_table(names, [column.type for column in columns]))
+
+
+public def read_rows(path: str, like: Table) -> Result[Table, Fault]:
+    """A file with rows of a view, which has the columns of `like`."""
+    table = try read_table(path)
+    if table.names != like.names:
+        return Result.Err(fault(Trouble.Corrupt))
+    for i in range(len(table.columns)):
+        if table.columns[i].type != like.columns[i].type:
+            return Result.Err(fault(Trouble.Corrupt))
+    return Result.Ok(table)
+
+
+public def numbers_from(parts: list[Part], least: int64) -> list[int64]:
+    """The partitions from `least` on that have files."""
+    mut found: list[int64] = []
+    for part in parts:
+        if part.number >= least and (found.is_empty() or found[-1] != part.number):
+            found.append(part.number)
+    return found
+
+
+def files_from(parts: list[Part], numbers: list[int64]) -> list[str]:
+    """The files of some partitions."""
+    mut found: list[str] = []
+    for part in parts:
+        if numbers.contains(part.number):
+            found.append(part.file.name.clone())
+    return found
+
+
+def write_partitions(
+    state: State,
+    root: str,
+    view: View,
+    rows: Table,
+) -> Result[list[Part], Fault]:
+    """One new file for each partition that has some of the rows, which are
+    sorted by entity and time."""
+    directory = f"{root}/offline/{view_directory(view)}"
+    try stored(fs.create_dir_all(directory))
+    partition = max(view.partition, 1)
+    times = boundaries_of(rows)
+    mut numbers: list[int64] = []
+    mut chosen: list[list[int64]] = []
+    # Where the rows of a partition are gathered.
+    mut places = dict[int64, int64]()
+    for row in range(len(times)):
+        number = times[row] // partition
+        mut place = len(numbers)
+        match places.get(number):
+            case Lookup.Found(known):
+                place = known
+            case Lookup.Missing:
+                places[number] = place
+                numbers.append(number)
+                chosen.append([])
+        chosen[place].append(row)
+    mut found: list[Part] = []
+    for number in sorted(numbers):
+        view part_rows = chosen[places[number]]
+        name = f"{number}-{state.next_number()}.col"
+        size = try write_table(f"{directory}/{name}", rows.take(part_rows))
+        file = DataFile(name=name, rows=len(part_rows), size=size)
+        found.append(Part(number=number, file=file))
+    return Result.Ok(found)
+
+
+public def sorted_rows(rows: Table) -> Table:
+    """Rows of a view by entity and time."""
+    return rows.take(order_by_key(rows.columns[0], boundaries_of(rows)).rows)
+
+
+def remove_files(
+    root: str,
+    view: View,
+    names: list[str],
+) -> Result[None, Fault]:
+    for name in names:
+        try remove_file(root, f"offline/{view_directory(view)}/{name}")
+    return Result.Ok(None)
+
+
+# Commands.
+
+
+public def closed_time(state: State, view: View) -> int64:
+    """Up to when a view's source is complete, or -1."""
+    ensures result >= -1
+    place = state.registry.source_place(view.source)
+    if place < 0 or place >= len(state.sources) or state.sources[place].watermark < 0:
+        return -1
+    late = state.registry.sources[place].late
+    return max(state.sources[place].watermark - late, -1)
+
+
+public def read_partitions(
+    state: State,
+    root: str,
+    at: int64,
+    numbers: list[int64],
+) -> Result[Table, Fault]:
+    """The rows of some partitions of a view, one behind the other."""
+    requires 0 <= at and at < len(state.registry.views)
+    mut rows = try no_rows(state, at)
+    for number in numbers:
+        rows.append(try read_partition(state, root, at, number))
+    return Result.Ok(rows)
+
+
+public def compute(
+    state: mut State,
+    root: str,
+    at: int64,
+    target: int64,
+) -> Result[str, Fault]:
+    """Moves a view's boundary to the time `target`, or as far as its source is
+    complete when that is -1."""
+    requires 0 <= at and at < len(state.registry.views)
+    view view = state.registry.views[at].view
+    name = view.name.clone()
+    version = view.version
+    closed = closed_time(state, view)
+    if closed < 0:
+        return Result.Err(fault(Trouble.Open))
+    every = max(view.every, 1)
+    wished = closed if target < 0 else min(target, 1000000000000)
+    last = rounded_down(min(wished, 1000000000000), every)
+    if last > closed:
+        return Result.Err(fault(Trouble.Open))
+    before = state.views[at].boundary
+    if last <= before:
+        nothing = "rows=0 entities=0 files=0"
+        return Result.Ok(
+            f"{nothing} from={optional_time(before)} to={optional_time(before)}"
+        )
+    mut since = 0
+    if before >= 0:
+        since = before - windows_reach(windows_of(view)) - every
+    events = try load_events(state, root, at, state.views[at].absorbed, since)
+    rows = try rows_from(view, events, Reach(after=before, again=-1, last=last))
+    parts = try write_partitions(state, root, view, rows)
+    counts = f"rows={rows.rows} entities={entity_count(rows)} files={len(parts)}"
+    try commit(state, root, Record.Compute(name, version, last, parts))
+    return Result.Ok(f"{counts} from={optional_time(before)} to={time_text(last)}")
+
+
+def entity_count(rows: Table) -> int64:
+    """How many entities have rows, which are sorted by entity."""
+    ordered = order_by_key(rows.columns[0], boundaries_of(rows))
+    return ordered.keys.size()
+
+
+public def backfill(
+    state: mut State,
+    root: str,
+    at: int64,
+    time: int64,
+) -> Result[str, Fault]:
+    """Computes a view again from a time on, with the late events that came
+    since."""
+    requires 0 <= at and at < len(state.registry.views)
+    requires 0 <= time and time <= 1000000000000
+    view view = state.registry.views[at].view
+    name = view.name.clone()
+    version = view.version
+    last = state.views[at].boundary
+    if last < 0:
+        return Result.Err(fault(Trouble.Empty))
+    every = max(view.every, 1)
+    start = rounded_down(time, every)
+    if start > last:
+        return Result.Err(fault(Trouble.Open))
+    first = start // max(view.partition, 1)
+    numbers = numbers_from(state.views[at].parts, first)
+    old_files = files_from(state.views[at].parts, numbers)
+    # The rows before the start stay, and are written again with the new ones.
+    old = try read_partitions(state, root, at, numbers)
+    kept = rows_before(old, start)
+    replaced = old.rows - len(kept)
+    mut rows = old.take(kept)
+    from_place = max(state.registry.source_place(view.source), 0)
+    absorbed = len(state.sources[from_place].batches)
+    since = start - windows_reach(windows_of(view)) - every
+    events = try load_events(state, root, at, absorbed, since)
+    made = try rows_from(view, events, Reach(after=-1, again=start, last=last))
+    count = made.rows
+    rows.append(made)
+    parts = try write_partitions(state, root, view, sorted_rows(rows))
+    files = len(parts)
+    try commit(state, root, Record.Backfill(name, version, first, parts))
+    try remove_files(root, state.registry.views[at].view, old_files)
+    counts = f"rows={count} replaced={replaced} files={files}"
+    return Result.Ok(f"{counts} from={time_text(start)} to={time_text(last)}")
+
+
+def rows_before(rows: Table, time: int64) -> list[int64]:
+    times = boundaries_of(rows)
+    return [row for row in range(len(times)) if times[row] < time]
+
+
+public def compact(state: mut State, root: str, at: int64) -> Result[str, Fault]:
+    """One file for each partition that has more than one."""
+    requires 0 <= at and at < len(state.registry.views)
+    view view = state.registry.views[at].view
+    name = view.name.clone()
+    version = view.version
+    mut numbers: list[int64] = []
+    for number in numbers_from(state.views[at].parts, 0):
+        if len(files_from(state.views[at].parts, [number])) > 1:
+            numbers.append(number)
+    old_files = files_from(state.views[at].parts, numbers)
+    if numbers.is_empty():
+        return Result.Ok("merged=0 files=0 rows=0")
+    rows = try read_partitions(state, root, at, numbers)
+    count = rows.rows
+    parts = try write_partitions(state, root, view, sorted_rows(rows))
+    files = len(parts)
+    try commit(state, root, Record.Compact(name, version, parts))
+    try remove_files(root, state.registry.views[at].view, old_files)
+    return Result.Ok(f"merged={len(old_files)} files={files} rows={count}")

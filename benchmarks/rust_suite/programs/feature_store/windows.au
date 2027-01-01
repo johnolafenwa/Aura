@@ -1,0 +1,300 @@
+# The functions over the events in a window, SPEC.md section 5. Each works on
+# the ranges of all rows in a row. Neither end of the ranges ever moves back, so
+# every event is added once and dropped once.
+from columns import Cells
+from columns import Column
+from columns import Type
+from columns import full_column
+from columns import whole_column
+from faults import Fault
+from faults import Trouble
+from faults import fault
+from keys import new_index
+from quantities import fits
+from quantities import real_of
+
+
+public class Ranges:
+    """The events of every row: from `starts` up to `ends`."""
+    public starts: list[int64]
+    public ends: list[int64]
+
+    def size(self) -> int64:
+        return min(len(self.starts), len(self.ends))
+
+
+public def aggregate(
+    function: str,
+    number: int64,
+    values: Column,
+    ranges: Ranges,
+) -> Result[Column, Fault]:
+    """One feature for all rows. `values` are the events' field, or all present
+    for `count()`."""
+    match function:
+        case "count":
+            return Result.Ok(count_of(values.present, ranges))
+        case "distinct":
+            return Result.Ok(distinct_of(values, ranges))
+        case "last":
+            return Result.Ok(last_of(values, ranges))
+        case _:
+            pass
+    match values.cells:
+        case Cells.Texts(_):
+            return Result.Err(fault(Trouble.Type))
+        case Cells.Whole(numbers):
+            type = values.type
+            return match function:
+                case "sum": Result.Ok(sum_of(numbers, values.present, ranges, type))
+                case "mean": Result.Ok(mean_of(numbers, values.present, ranges, type))
+                case "min":
+                    Result.Ok(extreme_of(numbers, values.present, ranges, type, false))
+                case "max":
+                    Result.Ok(extreme_of(numbers, values.present, ranges, type, true))
+                case _:
+                    Result.Ok(
+                        percentile_of(numbers, values.present, ranges, type, number)
+                    )
+
+
+# Counts and sums.
+
+
+def count_of(present: list[bool], ranges: Ranges) -> Column:
+    mut found = list[int64].with_capacity(ranges.size())
+    mut count = 0
+    mut start = 0
+    mut end = 0
+    for row in range(ranges.size()):
+        while end < ranges.ends[row]:
+            if present[end]:
+                count += 1
+            end += 1
+        while start < ranges.starts[row]:
+            if present[start]:
+                count -= 1
+            start += 1
+        found.append(count)
+    return full_column(Type.Int, found)
+
+
+class Totals:
+    """The sum and the number of the values in each row's window."""
+    sums: list[int64]
+    counts: list[int64]
+
+
+def totals_of(values: list[int64], present: list[bool], ranges: Ranges) -> Totals:
+    # A source has at most four million events of at most 10^12, so the sums fit.
+    mut sums = list[int64].with_capacity(ranges.size())
+    mut counts = list[int64].with_capacity(ranges.size())
+    mut total = 0
+    mut count = 0
+    mut start = 0
+    mut end = 0
+    for row in range(ranges.size()):
+        while end < ranges.ends[row]:
+            if present[end]:
+                total += values[end]
+                count += 1
+            end += 1
+        while start < ranges.starts[row]:
+            if present[start]:
+                total -= values[start]
+                count -= 1
+            start += 1
+        sums.append(total)
+        counts.append(count)
+    return Totals(sums=sums, counts=counts)
+
+
+def sum_of(
+    values: list[int64],
+    present: list[bool],
+    ranges: Ranges,
+    type: Type,
+) -> Column:
+    totals = totals_of(values, present, ranges)
+    mut has_value = list[bool].with_capacity(len(totals.sums))
+    for i in range(len(totals.sums)):
+        has_value.append(totals.counts[i] > 0 and fits(totals.sums[i]))
+    return whole_column(type, totals.sums, has_value)
+
+
+def mean_of(
+    values: list[int64],
+    present: list[bool],
+    ranges: Ranges,
+    type: Type,
+) -> Column:
+    unit = 10000 if type == Type.Dec else 1
+    totals = totals_of(values, present, ranges)
+    mut found = list[int64].with_capacity(len(totals.sums))
+    mut has_value = list[bool].with_capacity(len(totals.sums))
+    for i in range(len(totals.sums)):
+        mut mean: int64 | None = None
+        if totals.counts[i] > 0:
+            mean = real_of(
+                totals.sums[i].to_float() / (totals.counts[i] * unit).to_float()
+            )
+        has_value.append(mean is not None)
+        if mean is None:
+            found.append(0)
+        else:
+            found.append(mean)
+    return whole_column(Type.Real, found, has_value)
+
+
+# Values that are kept.
+
+
+def last_of(values: Column, ranges: Ranges) -> Column:
+    """The newest value in each window."""
+    # For each event the newest one up to it that has a value, or -1.
+    mut newest = list[int64].with_capacity(values.size())
+    mut latest = -1
+    for i in range(values.size()):
+        if values.present[i]:
+            latest = i
+        newest.append(latest)
+    mut rows = list[int64].with_capacity(ranges.size())
+    for row in range(ranges.size()):
+        end = ranges.ends[row]
+        mut at = -1
+        if end > ranges.starts[row]:
+            at = newest[end - 1]
+        rows.append(at if at >= ranges.starts[row] else -1)
+    return values.take(rows)
+
+
+def extreme_of(
+    values: list[int64],
+    present: list[bool],
+    ranges: Ranges,
+    type: Type,
+    largest: bool,
+) -> Column:
+    """The smallest or the largest value in each window."""
+    # The events that can still be the answer, each better than those behind
+    # it. The first one still in the window is at `head`.
+    mut queue: list[int64] = []
+    mut head = 0
+    mut found = list[int64].with_capacity(ranges.size())
+    mut has_value = list[bool].with_capacity(ranges.size())
+    mut end = 0
+    for row in range(ranges.size()):
+        while end < ranges.ends[row]:
+            if present[end]:
+                value = values[end]
+                while len(queue) > head:
+                    other = values[queue[len(queue) - 1]]
+                    if (largest and other > value) or (not largest and other < value):
+                        break
+                    _ = queue.pop()
+                queue.append(end)
+            end += 1
+        while head < len(queue) and queue[head] < ranges.starts[row]:
+            head += 1
+        has_value.append(head < len(queue))
+        if head < len(queue):
+            found.append(values[queue[head]])
+        else:
+            found.append(0)
+    return whole_column(type, found, has_value)
+
+
+def distinct_of(values: Column, ranges: Ranges) -> Column:
+    """How many different values each window has."""
+    mut index = new_index()
+    numbers = index.add_column(values)
+    # How often each value is in the window.
+    mut uses = [0] * index.count
+    mut different = 0
+    mut found = list[int64].with_capacity(ranges.size())
+    mut start = 0
+    mut end = 0
+    for row in range(ranges.size()):
+        while end < ranges.ends[row]:
+            if values.present[end]:
+                number = numbers[end]
+                if uses[number] == 0:
+                    different += 1
+                uses[number] += 1
+            end += 1
+        while start < ranges.starts[row]:
+            if values.present[start]:
+                number = numbers[start]
+                uses[number] -= 1
+                if uses[number] == 0:
+                    different -= 1
+            start += 1
+        found.append(different)
+    return full_column(Type.Int, found)
+
+
+# Percentiles.
+
+
+public def place_in(sorted: list[int64], value: int64) -> int64:
+    """How many of some ascending values are below this one."""
+    ensures 0 <= result and result <= len(sorted)
+    mut low = 0
+    mut high = len(sorted)
+    while low < high:
+        invariant 0 <= low and low <= high and high <= len(sorted)
+        decreases high - low
+        middle = low + (high - low) // 2
+        if sorted[middle] < value:
+            low = middle + 1
+        else:
+            high = middle
+    return low
+
+
+public def rank_of(percent: int64, count: int64) -> int64:
+    """The place of a percentile among `count` values, counted from 0."""
+    requires 1 <= percent and percent <= 100
+    requires 1 <= count and count <= 1000000000
+    ensures 0 <= result and result < count
+    return (percent * count + 99) // 100 - 1
+
+
+def percentile_of(
+    values: list[int64],
+    present: list[bool],
+    ranges: Ranges,
+    type: Type,
+    number: int64,
+) -> Column:
+    """The value at a percentile of each window, whose values are kept in
+    ascending order."""
+    percent = min(max(number, 1), 100)
+    mut window: list[int64] = []
+    mut found = list[int64].with_capacity(ranges.size())
+    mut has_value = list[bool].with_capacity(ranges.size())
+    mut start = 0
+    mut end = 0
+    for row in range(ranges.size()):
+        # What leaves before it came in does not have to come in.
+        if ranges.starts[row] >= end:
+            window.clear()
+            start = ranges.starts[row]
+            end = start
+        while end < ranges.ends[row]:
+            if present[end]:
+                place = place_in(window, values[end])
+                window.insert(place, values[end])
+            end += 1
+        while start < ranges.starts[row]:
+            if present[start]:
+                place = place_in(window, values[start])
+                _ = window.pop(place)
+            start += 1
+        count = min(len(window), 1000000000)
+        has_value.append(count > 0)
+        if count > 0:
+            found.append(window[rank_of(percent, count)])
+        else:
+            found.append(0)
+    return whole_column(type, found, has_value)

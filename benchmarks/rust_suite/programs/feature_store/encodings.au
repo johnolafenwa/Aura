@@ -1,0 +1,182 @@
+# The encodings of a chunk's values, SPEC.md section 7. Only the rows that have
+# a value are encoded.
+import packing
+from binary import Cursor
+from binary import append_count
+from binary import append_text
+from binary import append_zigzag
+from binary import corrupt
+from binary import varint_size
+from binary import zigzag
+from columns import Cells
+from columns import Type
+from faults import Fault
+from quantities import LIMIT
+from quantities import fits
+
+public PLAIN: int64 = 0
+public DELTA: int64 = 1
+public PACKED: int64 = 2
+public TEXTS: int64 = 3
+public WORDS: int64 = 4
+
+
+public class Encoded:
+    """The bytes of some values, the code of their encoding and their range."""
+    public code: int64
+    public data: list[uint8]
+    public least: int64
+    public largest: int64
+
+
+public def encode(cells: Cells) -> Encoded:
+    """Encodes values without nulls among them in the way that takes the fewest
+    bytes, the lowest code on a tie."""
+    return match cells:
+        case Cells.Whole(values): encode_whole(values)
+        case Cells.Texts(values): encode_texts(values)
+
+
+def encode_whole(values: list[int64]) -> Encoded:
+    mut data: list[uint8] = []
+    if values.is_empty():
+        return Encoded(code=PLAIN, data=data, least=0, largest=0)
+    mut least = values[0]
+    mut largest = values[0]
+    mut plain_size = 0
+    mut delta_size = 0
+    mut before = 0
+    for value in values:
+        least = min(least, value)
+        largest = max(largest, value)
+        plain_size += varint_size(zigzag(value))
+        delta_size += varint_size(zigzag(value - before))
+        before = value
+    width = packing.width_of(largest - least)
+    packed_size = varint_size(zigzag(least)) + 1 + (len(values) * width + 7) // 8
+    mut code = PLAIN
+    if plain_size <= delta_size and plain_size <= packed_size:
+        for value in values:
+            append_zigzag(data, value)
+    elif delta_size <= packed_size:
+        code = DELTA
+        before = 0
+        for value in values:
+            append_zigzag(data, value - before)
+            before = value
+    else:
+        code = PACKED
+        append_zigzag(data, least)
+        data.append(width as uint8)
+        packing.pack(data, values, least, width)
+    return Encoded(code=code, data=data, least=least, largest=largest)
+
+
+def encode_texts(values: list[str]) -> Encoded:
+    mut plain: list[uint8] = []
+    if values.is_empty():
+        return Encoded(code=TEXTS, data=plain, least=0, largest=0)
+    # Each different text gets the number of those before it.
+    mut known = dict[str, int64]()
+    mut distinct: list[uint8] = []
+    mut places = list[int64].with_capacity(len(values))
+    for value in values:
+        append_text(plain, value)
+        match known.get(value):
+            case Lookup.Found(place):
+                places.append(place)
+            case Lookup.Missing:
+                place = len(known)
+                known[value.clone()] = place
+                places.append(place)
+                append_text(distinct, value)
+    width = packing.width_of(len(known) - 1)
+    mut data: list[uint8] = []
+    append_count(data, len(known))
+    data.extend(distinct)
+    data.append(width as uint8)
+    packing.pack(data, places, 0, width)
+    if len(data) < len(plain):
+        return Encoded(code=WORDS, data=data, least=0, largest=0)
+    return Encoded(code=TEXTS, data=plain, least=0, largest=0)
+
+
+# Decoding.
+
+
+public def decode(
+    cursor: mut Cursor,
+    code: int64,
+    type: Type,
+    count: int64,
+) -> Result[Cells, Fault]:
+    """Reads `count` values of a column's type, which end the chunk."""
+    requires 0 <= count and count <= 1000000000
+    if type == Type.Str:
+        texts = try decode_texts(cursor, code, count)
+        try cursor.finish()
+        return Result.Ok(Cells.Texts(texts))
+    values = try decode_whole(cursor, code, count)
+    try cursor.finish()
+    for value in values:
+        if not fits(value):
+            return Result.Err(corrupt())
+    return Result.Ok(Cells.Whole(values))
+
+
+def decode_whole(
+    cursor: mut Cursor,
+    code: int64,
+    count: int64,
+) -> Result[list[int64], Fault]:
+    requires 0 <= count and count <= 1000000000
+    mut found = list[int64].with_capacity(count)
+    if code == PLAIN:
+        for _ in range(count):
+            found.append(try cursor.zigzag())
+    elif code == DELTA:
+        mut value = 0
+        for _ in range(count):
+            step = try cursor.zigzag()
+            # Two values are never further apart than this.
+            if step > 2 * LIMIT or step < -2 * LIMIT:
+                return Result.Err(corrupt())
+            value += step
+            if not fits(value):
+                return Result.Err(corrupt())
+            found.append(value)
+    elif code == PACKED and count > 0:
+        base = try cursor.zigzag()
+        if not fits(base):
+            return Result.Err(corrupt())
+        width = try cursor.byte()
+        for above in try packing.unpack(cursor, count, width):
+            found.append(base + above)
+    else:
+        return Result.Err(corrupt())
+    return Result.Ok(found)
+
+
+def decode_texts(
+    cursor: mut Cursor,
+    code: int64,
+    count: int64,
+) -> Result[list[str], Fault]:
+    requires 0 <= count and count <= 1000000000
+    mut found = list[str].with_capacity(count)
+    if code == TEXTS:
+        for _ in range(count):
+            found.append(try cursor.text())
+    elif code == WORDS and count > 0:
+        size = try cursor.items()
+        mut distinct = list[str].with_capacity(size)
+        for _ in range(size):
+            distinct.append(try cursor.text())
+        width = try cursor.byte()
+        for place in try packing.unpack(cursor, count, width):
+            if place >= size:
+                return Result.Err(corrupt())
+            found.append(distinct[place].clone())
+    else:
+        return Result.Err(corrupt())
+    return Result.Ok(found)

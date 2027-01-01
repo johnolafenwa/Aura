@@ -1,0 +1,95 @@
+# What a tracker knows of a run, SPEC.md section 3.
+from faults import Fault
+from points import Points
+from points import Summary
+from points import empty_summary
+from points import no_points
+from points import summary_of
+from values import Parameter
+
+public RUNNING: int64 = 0
+public FINISHED: int64 = 1
+public FAILED: int64 = 2
+public KILLED: int64 = 3
+
+
+public def state_name(state: int64) -> str:
+    return match state:
+        case 0: "running"
+        case 1: "finished"
+        case 2: "failed"
+        case _: "killed"
+
+
+public def state_named(name: str) -> int64 | None:
+    ensures result is None or (0 <= result and result <= 3)
+    return match name:
+        case "running": RUNNING
+        case "finished": FINISHED
+        case "failed": FAILED
+        case "killed": KILLED
+        case _: None
+
+
+public copy class Part:
+    """A chunk in a segment file."""
+    public segment: int64
+    public offset: int64
+    public length: int64
+    public checksum: int64
+
+
+public class Series:
+    """The points of a metric: first those in segments, then the ones that are
+    only in the log. `summary` is about all of them."""
+    public parts: list[Part]
+    public fresh: Points
+    public summary: Summary
+
+    public def extend(mut self, points: own Points) -> Result[None, Fault]:
+        """Adds points that come after those that are there."""
+        facts = summary_of(points)
+        if self.summary.count > 0 and facts.first_step <= self.summary.last_step:
+            return Result.Err(Fault.Corrupt)
+        self.summary.join(facts)
+        self.fresh.join(points)
+        return Result.Ok(None)
+
+    public def attach(mut self, part: Part, facts: Summary):
+        """Adds a chunk of a segment."""
+        self.parts.append(part)
+        self.summary.join(facts)
+
+
+public def new_series() -> Series:
+    return Series(parts=[], fresh=no_points(), summary=empty_summary())
+
+
+public class Version:
+    """The contents of an artefact: their SHA-256 in hex and their size."""
+    public hash: str
+    public size: int64
+
+
+public class Run:
+    public number: int64
+    # The position of its project.
+    public project: int64
+    # 0 without a parent.
+    public parent: int64
+    public depth: int64
+    public name: str
+    public state: int64
+    public created: int64
+    public ended: int64 | None
+    public children: list[int64]
+    public parameters: dict[str, Parameter]
+    public tags: dict[str, str]
+    public series: dict[str, Series]
+    public artefacts: dict[str, list[Version]]
+
+    public def attach(mut self, metric: str, part: Part, facts: Summary):
+        """Adds a chunk of a segment to one of the metrics."""
+        if metric not in self.series:
+            self.series[metric.clone()] = new_series()
+        self.series[metric].attach(part, facts)

@@ -1,0 +1,231 @@
+# What the store holds: the definitions, and for each of them the files that
+# belong to it, SPEC.md section 8. It changes only by records.
+from binary import corrupt
+from faults import Fault
+from parser import parse_definitions
+from records import Batch
+from records import DataFile
+from records import OnlineFile
+from records import Part
+from records import Record
+from registry import Registry
+from registry import new_registry
+from syntax import Definition
+from syntax import View
+from times import optional_time
+
+
+public class SourceState:
+    public batches: list[Batch]
+    # The largest time of the events that were not late, or -1.
+    public watermark: int64
+
+    public def rows(self) -> int64:
+        return sum([batch.file.rows for batch in self.batches])
+
+    public def has_batch(self, name: str) -> bool:
+        for batch in self.batches:
+            if batch.name == name:
+                return true
+        return false
+
+
+public class ViewState:
+    # Up to when the view is computed, or -1.
+    public boundary: int64
+    # How often its history was replaced.
+    public epoch: int64
+    # The batches of the source whose late events count.
+    public absorbed: int64
+    # By partition, and in one partition as they were added.
+    public parts: list[Part]
+    # The file with the newest rows: one or none.
+    public online: list[OnlineFile]
+
+
+public class State:
+    # The records so far.
+    public count: int64
+    public registry: Registry
+    # In the order of the registry.
+    public sources: list[SourceState]
+    public views: list[ViewState]
+    public services: list[list[DataFile]]
+
+    public def next_number(self) -> str:
+        """The number of the next record, as file names have it."""
+        return f"{self.count + 1:06}"
+
+
+public def new_state() -> State:
+    return State(count=0, registry=new_registry(), sources=[], views=[], services=[])
+
+
+public def view_directory(view: View) -> str:
+    """The directory of a view's rows below `offline`."""
+    return f"{view.name}@{view.version}"
+
+
+# Changes.
+
+
+public def define(state: mut State, text: str) -> Result[None, Fault]:
+    """Puts a definition in force that the journal has."""
+    match own parse_definitions(text):
+        case Result.Ok(found):
+            if len(found) != 1:
+                return Result.Err(corrupt())
+            for definition in own found:
+                try install(state, definition)
+            return Result.Ok(None)
+        case Result.Err(_):
+            return Result.Err(corrupt())
+
+
+def install(state: mut State, definition: own Definition) -> Result[None, Fault]:
+    match definition:
+        case Definition.OfEntity(_):
+            pass
+        case Definition.OfSource(_):
+            state.sources.append(SourceState(batches=[], watermark=-1))
+        case Definition.OfView(_):
+            state.views.append(
+                ViewState(boundary=-1, epoch=0, absorbed=0, parts=[], online=[])
+            )
+        case Definition.OfService(service):
+            if state.registry.service_place(service.name) < 0:
+                state.services.append([])
+    match own state.registry.install(definition):
+        case Result.Ok(_):
+            return Result.Ok(None)
+        case Result.Err(_):
+            return Result.Err(corrupt())
+
+
+public def add_parts(parts: mut list[Part], more: own list[Part]):
+    """Adds files to partitions, behind those that are there."""
+    parts.extend(more)
+    parts.sort(key=lambda part: part.number)
+
+
+def place_or_corrupt(place: int64, count: int64) -> Result[int64, Fault]:
+    ensures match result:
+        case Result.Ok(found): 0 <= found and found < count
+        case Result.Err(_): true
+    if place < 0 or place >= count:
+        return Result.Err(corrupt())
+    return Result.Ok(place)
+
+
+public def apply(state: mut State, record: own Record) -> Result[None, Fault]:
+    """Does to the state what a record says."""
+    count = len(state.views)
+    match own record:
+        case Record.Define(texts):
+            for text in texts:
+                try define(state, text)
+        case Record.Ingest(source, batch, watermark):
+            place = state.registry.source_place(source)
+            at = try place_or_corrupt(place, len(state.sources))
+            state.sources[at].batches.append(batch)
+            state.sources[at].watermark = max(watermark, -1)
+        case Record.Compute(name, version, boundary, parts):
+            at = try place_or_corrupt(state.registry.view_place(name, version), count)
+            state.views[at].boundary = max(boundary, 0)
+            add_parts(state.views[at].parts, parts)
+        case Record.Backfill(name, version, first, parts):
+            at = try place_or_corrupt(state.registry.view_place(name, version), count)
+            source = state.registry.views[at].view.source.clone()
+            from_place = state.registry.source_place(source)
+            origin = try place_or_corrupt(from_place, len(state.sources))
+            absorbed = len(state.sources[origin].batches)
+            replace_from(state.views[at], first, parts, absorbed)
+        case Record.Compact(name, version, parts):
+            at = try place_or_corrupt(state.registry.view_place(name, version), count)
+            merge(state.views[at], parts)
+        case Record.Materialize(name, version, boundary, file):
+            at = try place_or_corrupt(state.registry.view_place(name, version), count)
+            epoch = state.views[at].epoch
+            state.views[at].online = [
+                OnlineFile(boundary=boundary, epoch=epoch, file=file)
+            ]
+        case Record.Serve(service, file):
+            place = state.registry.service_place(service)
+            at = try place_or_corrupt(place, len(state.services))
+            state.services[at].append(file)
+    state.count += 1
+    return Result.Ok(None)
+
+
+def replace_from(
+    view: mut ViewState,
+    first: int64,
+    parts: own list[Part],
+    absorbed: int64,
+):
+    """New files for the partitions from `first` on."""
+    requires absorbed >= 0
+    mut kept: list[Part] = []
+    for part in view.parts:
+        if part.number < first:
+            kept.append(part.copied())
+    view.parts = kept
+    add_parts(view.parts, parts)
+    view.absorbed = absorbed
+    view.epoch += 1
+
+
+def merge(view: mut ViewState, parts: own list[Part]):
+    """One file for each of some partitions, in the place of all it had."""
+    mut kept: list[Part] = []
+    for part in view.parts:
+        mut is_merged = false
+        for merged in parts:
+            is_merged = is_merged or merged.number == part.number
+        if not is_merged:
+            kept.append(part.copied())
+    view.parts = kept
+    add_parts(view.parts, parts)
+
+
+# Files.
+
+
+public class Named:
+    """A file that the journal names, with its path below the store."""
+    public path: str
+    public rows: int64
+    public size: int64
+
+
+public def named_files(state: State) -> list[Named]:
+    """All files of the state: events, then each view, then what was served."""
+    mut found: list[Named] = []
+    for source in state.sources:
+        for batch in source.batches:
+            if batch.file.name != "":
+                found.append(named("events", batch.file))
+    for i in range(len(state.views)):
+        view at_view = state.views[i]
+        directory = f"offline/{view_directory(state.registry.views[i].view)}"
+        for part in at_view.parts:
+            found.append(named(directory, part.file))
+        for online in at_view.online:
+            found.append(named("online", online.file))
+    for files in state.services:
+        for file in files:
+            found.append(named("served", file))
+    return found
+
+
+def named(directory: str, file: DataFile) -> Named:
+    return Named(path=f"{directory}/{file.name}", rows=file.rows, size=file.size)
+
+
+public def closed_text(state: State, at: int64) -> str:
+    """Up to when the source at `at` is complete, or `-`."""
+    requires 0 <= at and at < len(state.sources)
+    watermark = state.sources[at].watermark
+    if watermark < 0:
+        return "-"
+    return optional_time(watermark - state.registry.sources[at].late)

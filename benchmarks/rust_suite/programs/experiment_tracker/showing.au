@@ -1,0 +1,71 @@
+# `show`, `tree` and `status`, SPEC.md section 5.
+from faults import Fault
+from runs import Run
+from runs import state_name
+from store import Store
+from tracker import Tracker
+from values import parameter_literal
+from values import quoted
+
+
+public def show(store: Store, number: int64) -> Result[str, Fault]:
+    """All that is known of a run."""
+    _ = try store.tracker.known(number)
+    view run = store.tracker.runs[number]
+    mut lines = facts_of(run, store.tracker.projects[run.project])
+    for name in sorted(run.parameters.keys()):
+        lines.append(f"param {name} {parameter_literal(run.parameters[name])}")
+    for name in sorted(run.tags.keys()):
+        lines.append(f"tag {name} {quoted(run.tags[name])}")
+    for name in sorted(run.series.keys()):
+        facts = run.series[name].summary
+        lines.append(
+            f"metric {name} points={facts.count} nans={facts.nans} last={facts.last_step}"
+        )
+    for name in sorted(run.artefacts.keys()):
+        lines.append(f"artefact {quoted(name)} versions={len(run.artefacts[name])}")
+    lines.append("")
+    return Result.Ok("\n".join(lines))
+
+
+def facts_of(run: Run, project: str) -> list[str]:
+    """The lines before those of the parameters."""
+    mut lines: list[str] = []
+    lines.append(f"run {run.number}")
+    lines.append(f"project {project}")
+    lines.append(f"name {quoted(run.name)}")
+    lines.append(f"state {state_name(run.state)}")
+    if run.parent != 0:
+        lines.append(f"parent {run.parent}")
+    lines.append(f"created {run.created}")
+    ended = run.ended
+    if ended is not None:
+        lines.append(f"ended {ended}")
+    return lines
+
+
+public def tree(store: Store, name: str) -> Result[str, Fault]:
+    """The runs of a project, each followed by its children."""
+    project = try store.tracker.project(name)
+    mut lines: list[str] = []
+    for run in store.tracker.runs_of(project):
+        if store.tracker.runs[run].parent == 0:
+            add_branch(lines, store.tracker, run)
+    return Result.Ok("".join(lines))
+
+
+def add_branch(lines: mut list[str], tracker: Tracker, number: int64):
+    """The line of a run and those of all below it."""
+    view run = tracker.runs[number]
+    indent = "  ".repeat(run.depth)
+    lines.append(f"{indent}{number} {quoted(run.name)} {state_name(run.state)}\n")
+    for child in run.children:
+        add_branch(lines, tracker, child)
+
+
+public def status(store: Store) -> str:
+    projects = len(store.tracker.projects)
+    counts = f"projects={projects} runs={len(store.tracker.runs)}"
+    sweeps = f"sweeps={len(store.tracker.sweeps)} points={store.points_count()}"
+    segments = f"segments={len(store.segments)} stored={store.stored_size()}"
+    return f"{counts} {sweeps} {segments} logged={store.logged_size()}\n"

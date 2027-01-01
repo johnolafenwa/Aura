@@ -1,0 +1,3 @@
+status; start p "last"; log 3 step 1 m = 5; log 3 step 2 m = 6; checkpoint; start p "x";
+damage "store/segment-000004.col" 10; reopen; runs p select id, metric.m, metric.m.sum; series 1 m; series 3 m; runs p select metric.m.std; runs p where id == 1 select metric.m.std; compact; chart p metric m to "a.svg"; export p to "a.json"; export p to "a.csv"; tree p; status;
+damage "store/segment-000004.col" 10; reopen; series 1 m; series 3 m; delete 1; finish 3; delete 3; delete 4; checkpoint; gc; status; fetch 1 "x" to "a";

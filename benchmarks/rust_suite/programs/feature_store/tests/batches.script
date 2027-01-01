@@ -1,0 +1,28 @@
+apply "base.features"
+ingest orders "rejected.csv"
+ingest clicks "empty.csv"
+ingest clicks "empty.csv"
+ingest clicks "no_header.csv"
+ingest clicks "twice.csv"
+ingest clicks "bad_header.csv"
+ingest clicks "lacks.csv"
+ingest clicks "not_text.csv"
+ingest clicks "absent.csv"
+ingest nothing "absent.csv"
+compute pages to closed
+ingest clicks "clicks-2.csv"
+ingest clicks "clicks-1.csv"
+compute pages to closed
+backfill pages from @2024-01-01T02:30:00
+show pages 1
+backfill pages from @1970-01-01
+show pages 1
+compute spend to closed
+show spend 1
+show spend -7
+compute popular to closed
+show popular ""
+show popular "two\nlines"
+materialize popular
+online popular ""
+list

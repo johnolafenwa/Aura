@@ -1,0 +1,297 @@
+# Columnar files, SPEC.md section 7: writes tables, opens files and reads their
+# chunks.
+import encodings
+import fs
+import packing
+from binary import Cursor
+from binary import append_count
+from binary import append_text
+from binary import append_u32
+from binary import append_zigzag
+from binary import corrupt
+from binary import crc32
+from binary import u32_at
+from columns import Column
+from columns import Table
+from columns import Type
+from columns import empty_column
+from columns import type_code
+from faults import Fault
+from faults import stored
+
+OPENING: str = "FSCOL001"
+CLOSING: str = "FSCOLEND"
+# The length and the checksum of the footer, and the closing mark.
+TAIL: int64 = 16
+public GROUP: int64 = 4096
+
+
+public copy class Chunk:
+    """Where the values of one column in one group are, and what they are
+    like."""
+    public offset: int64
+    public encoding: int64
+    public size: int64
+    public checksum: int64
+    public nulls: int64
+    public least: int64
+    public largest: int64
+
+
+public class RowGroup:
+    public rows: int64
+    public chunks: list[Chunk]
+
+
+public class Stored:
+    """A columnar file that was opened."""
+    data: list[uint8]
+    public names: list[str]
+    public types: list[Type]
+    public groups: list[RowGroup]
+
+    public def rows(self) -> int64:
+        return sum([group.rows for group in self.groups])
+
+    public def place_of(self, name: str) -> int64:
+        """The position of the last column with a name, or -1."""
+        ensures -1 <= result and result < len(self.names)
+        mut found = -1
+        for i in range(len(self.names)):
+            invariant -1 <= found and found < len(self.names)
+            if self.names[i] == name:
+                found = i
+        return found
+
+    public def read_chunk(self, group: int64, column: int64) -> Result[Column, Fault]:
+        """The values of one chunk, checked against its checksum."""
+        rows = self.groups[group].rows
+        chunk = self.groups[group].chunks[column]
+        type = self.types[column]
+        if rows < 0 or rows > GROUP:
+            return Result.Err(corrupt())
+        data = self.data[chunk.offset:chunk.offset + chunk.size]
+        if (crc32(data, 0) as int64) != chunk.checksum:
+            return Result.Err(corrupt())
+        mut cursor = Cursor(data=data, at=0)
+        if chunk.nulls == 0:
+            cells = try encodings.decode(cursor, chunk.encoding, type, rows)
+            return Result.Ok(Column(type=type, present=[true] * rows, cells=cells))
+        # The values are without the nulls. Put them where they belong.
+        present = try packing.unpack_flags(cursor, rows)
+        mut order = list[int64].with_capacity(rows)
+        mut next = 0
+        for is_present in present:
+            if is_present:
+                order.append(next)
+                next += 1
+            else:
+                order.append(-1)
+        if next != rows - chunk.nulls or next < 0 or next > rows:
+            return Result.Err(corrupt())
+        cells = try encodings.decode(cursor, chunk.encoding, type, next)
+        dense = Column(type=type, present=[true] * next, cells=cells)
+        return Result.Ok(dense.take(order))
+
+    public def read_columns(
+        self,
+        columns: list[int64],
+        groups: list[int64],
+    ) -> Result[Table, Fault]:
+        """Some columns of some groups."""
+        mut names: list[str] = []
+        mut found: list[Column] = []
+        for place in columns:
+            mut column = empty_column(self.types[place])
+            for group in groups:
+                column.append(try self.read_chunk(group, place))
+            names.append(self.names[place].clone())
+            found.append(column)
+        rows = sum([self.groups[group].rows for group in groups])
+        return Result.Ok(Table(names=names, columns=found, rows=rows))
+
+    public def groups_from(self, column: int64, least: int64) -> list[int64]:
+        """The groups in which a column may hold a value of at least `least`."""
+        mut found: list[int64] = []
+        for i in range(len(self.groups)):
+            if self.groups[i].chunks[column].largest >= least:
+                found.append(i)
+        return found
+
+
+# Writing.
+
+
+def pack_group(
+    data: mut list[uint8],
+    footer: mut list[uint8],
+    column: Column,
+    start: int64,
+    end: int64,
+):
+    """Adds the chunk of the rows from `start` to `end`, and its entry in the
+    footer."""
+    requires 0 <= start and start <= end
+    mut rows: list[int64] = []
+    for row in range(start, end):
+        invariant len(rows) <= row - start
+        if column.present[row]:
+            rows.append(row)
+    nulls = end - start - len(rows)
+    mut body: list[uint8] = []
+    if nulls > 0:
+        packing.pack_flags(body, column.present[start:end])
+    values = column.take(rows)
+    encoded = encodings.encode(values.cells)
+    body.extend(encoded.data.copy())
+    append_entry(footer, encoded, body, nulls)
+    data.extend(body)
+
+
+def append_entry(
+    footer: mut list[uint8],
+    encoded: encodings.Encoded,
+    body: list[uint8],
+    nulls: int64,
+):
+    requires nulls >= 0
+    footer.append(encoded.code as uint8)
+    append_count(footer, len(body))
+    append_u32(footer, crc32(body, 0) as int64)
+    append_count(footer, nulls)
+    append_zigzag(footer, encoded.least)
+    append_zigzag(footer, encoded.largest)
+
+
+public def encode_table(table: Table) -> list[uint8]:
+    """The bytes of a file with this table."""
+    mut data = OPENING.to_bytes()
+    mut footer: list[uint8] = []
+    append_count(footer, len(table.names))
+    for i in range(len(table.names)):
+        append_text(footer, table.names[i])
+        footer.append(type_code(table.columns[i].type) as uint8)
+    rows = max(table.rows, 0)
+    append_count(footer, (rows + GROUP - 1) // GROUP)
+    mut start = 0
+    while start < rows:
+        invariant 0 <= start
+        end = min(start + GROUP, rows)
+        append_count(footer, end - start)
+        for column in table.columns:
+            pack_group(data, footer, column, start, end)
+        start = end
+    data.extend(footer.copy())
+    append_u32(data, len(footer))
+    append_u32(data, crc32(footer, 0) as int64)
+    data.extend(CLOSING.to_bytes())
+    return data
+
+
+public def write_table(path: str, table: Table) -> Result[int64, Fault]:
+    """Writes a file and gives its size."""
+    data = encode_table(table)
+    try stored(fs.write_bytes(path, data))
+    return Result.Ok(len(data))
+
+
+# Opening.
+
+
+def type_coded(code: int64) -> Result[Type, Fault]:
+    match code:
+        case 1:
+            return Result.Ok(Type.Int)
+        case 2:
+            return Result.Ok(Type.Dec)
+        case 3:
+            return Result.Ok(Type.Real)
+        case 4:
+            return Result.Ok(Type.Bool)
+        case 5:
+            return Result.Ok(Type.Str)
+        case 6:
+            return Result.Ok(Type.Time)
+        case _:
+            return Result.Err(corrupt())
+
+
+public def open_table(path: str) -> Result[Stored, Fault]:
+    """Reads a file and checks its marks and its footer."""
+    data = try stored(fs.read_bytes(path))
+    size = len(data)
+    if size < 8 + TAIL:
+        return Result.Err(corrupt())
+    if data[0:8] != OPENING.to_bytes() or data[size - 8:size] != CLOSING.to_bytes():
+        return Result.Err(corrupt())
+    end = size - TAIL - u32_at(data, size - TAIL)
+    if end < 8:
+        return Result.Err(corrupt())
+    footer = data[end:size - TAIL]
+    if (crc32(footer, 0) as int64) != u32_at(data, size - 12):
+        return Result.Err(corrupt())
+    return decode_footer(data, footer, end)
+
+
+def decode_footer(
+    data: own list[uint8],
+    footer: own list[uint8],
+    end: int64,
+) -> Result[Stored, Fault]:
+    """What a footer says. The chunks must fill the file up to `end`."""
+    mut cursor = Cursor(data=footer, at=0)
+    count = try cursor.items()
+    mut names: list[str] = []
+    mut types: list[Type] = []
+    for _ in range(count):
+        names.append(try cursor.text())
+        types.append(try type_coded(try cursor.byte()))
+    group_count = try cursor.items()
+    mut groups: list[RowGroup] = []
+    mut offset: int64 = 8
+    for _ in range(group_count):
+        rows = try cursor.count()
+        if rows < 1 or rows > GROUP:
+            return Result.Err(corrupt())
+        mut chunks: list[Chunk] = []
+        for type in types:
+            chunk = try read_entry(cursor, offset, rows)
+            offset += chunk.size
+            if offset > end or (type == Type.Str) != (chunk.encoding >= 3):
+                return Result.Err(corrupt())
+            chunks.append(chunk)
+        groups.append(RowGroup(rows=rows, chunks=chunks))
+    if offset != end:
+        return Result.Err(corrupt())
+    try cursor.finish()
+    return Result.Ok(Stored(data=data, names=names, types=types, groups=groups))
+
+
+def read_entry(cursor: mut Cursor, offset: int64, rows: int64) -> Result[Chunk, Fault]:
+    encoding = try cursor.byte()
+    size = try cursor.count()
+    checksum = try cursor.u32()
+    nulls = try cursor.count()
+    if nulls > rows or size > 1000000000000:
+        return Result.Err(corrupt())
+    least = try cursor.zigzag()
+    largest = try cursor.zigzag()
+    return Result.Ok(
+        Chunk(
+            offset=offset,
+            encoding=encoding,
+            size=size,
+            checksum=checksum,
+            nulls=nulls,
+            least=least,
+            largest=largest,
+        )
+    )
+
+
+public def read_table(path: str) -> Result[Table, Fault]:
+    """All of a file."""
+    opened = try open_table(path)
+    columns = [place for place in range(len(opened.names))]
+    groups = [group for group in range(len(opened.groups))]
+    return opened.read_columns(columns, groups)

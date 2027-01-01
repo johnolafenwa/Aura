@@ -4370,6 +4370,44 @@
           "licence": "MIT"
         }
       }
+    },
+    "agent_runtime": {
+      "tier": "application",
+      "category": "agents",
+      "field": "ml",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "20",
+          "{workdir}"
+        ],
+        "small": [
+          "100",
+          "{workdir}"
+        ],
+        "medium": [
+          "500",
+          "{workdir}"
+        ],
+        "large": [
+          "2000",
+          "{workdir}"
+        ]
+      },
+      "expected": "agent_runtime jobs=20 records=842 tools=305 models=83 tokens=113793 logs=3d813854 checksum=1a2bd71984269d42",
+      "rust": {
+        "ordinary": {
+          "bin": "agent_runtime_ordinary",
+          "source": "Written here from SPEC.md, the same methods as the Aura version; crc32fast 1.5.6",
+          "licence": "MIT; MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "agent_runtime_expert",
+          "source": "Written here from SPEC.md; crc32fast 1.5.6, hashbrown 0.17.2, itoa 1.0.19, memchr 2.8.4, mimalloc 3.7.3",
+          "licence": "MIT; MIT OR Apache-2.0; MIT OR Apache-2.0; MIT OR Apache-2.0; Unlicense OR MIT; MIT"
+        }
+      }
     }
   }
 }

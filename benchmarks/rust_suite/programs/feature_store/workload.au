@@ -1,0 +1,93 @@
+# The benchmark of SPEC.md section 15: makes its input, runs a script over it
+# and adds up what it printed and wrote.
+import fs
+from binary import crc32
+from faults import Fault
+from faults import stored
+from generator import BATCHES
+from generator import make_input
+from generator import sizes_of
+from journal import store_paths
+from scenario import ENDING
+from scenario import FIRST
+from scenario import ROUND
+from scenario import SECOND
+from session import Session
+from session import new_session
+
+HASH_START: uint64 = 14695981039346656037
+HASH_STEP: uint64 = 1099511628211
+
+
+public class Totals:
+    """The result line's numbers."""
+    public stored: int64
+    public offline: int64
+    public training: int64
+    public files: uint32
+    public checksum: uint64
+
+
+def hash_of(text: str) -> uint64:
+    """The 64-bit FNV-1a hash of a text's bytes."""
+    mut hash = HASH_START
+    for byte in text.to_bytes():
+        hash = (hash ^ (byte as uint64)).wrapping_mul(HASH_STEP)
+    return hash
+
+
+def script() -> str:
+    """The commands in their order."""
+    mut lines = ["apply \"first.features\""]
+    for batch in range(BATCHES):
+        for line in ROUND:
+            if batch == 4 or not line.contains("second.features"):
+                lines.append(line.replace("<b>", batch.to_string()))
+    for line in ENDING:
+        lines.append(line.clone())
+    return "\n".join(lines)
+
+
+def checksum_of(directory: str) -> Result[uint32, Fault]:
+    """The CRC-32 of all files of the store and all that was answered."""
+    root = f"{directory}/store"
+    mut paths = [f"{root}/{path}" for path in try store_paths(root)]
+    paths.append(f"{directory}/training.csv")
+    paths.append(f"{directory}/training.col")
+    for batch in range(BATCHES):
+        paths.append(f"{directory}/answers-{batch}.csv")
+    mut checksum: uint32 = 0
+    for path in paths:
+        data = try stored(fs.read_bytes(path))
+        checksum = crc32(data, checksum)
+    return Result.Ok(checksum)
+
+
+def offline_rows(session: Session) -> int64:
+    mut rows = 0
+    for known in session.state.views:
+        rows += sum([part.file.rows for part in known.parts])
+    return rows
+
+
+public def run_workload(events: int64, directory: str) -> Result[Totals, Fault]:
+    """Runs the whole benchmark in a directory."""
+    requires events >= 1 and events <= 100000000
+    try make_input(sizes_of(events), directory)
+    first = "\n".join(FIRST)
+    second = "\n".join(SECOND)
+    try stored(fs.write_string(f"{directory}/first.features", f"{first}\n"))
+    try stored(fs.write_string(f"{directory}/second.features", f"{second}\n"))
+    if fs.exists(f"{directory}/store"):
+        try stored(fs.remove_dir_all(f"{directory}/store"))
+    mut session = new_session(directory)
+    printed = session.run_script(script())
+    return Result.Ok(
+        Totals(
+            stored=sum([source.rows() for source in session.state.sources]),
+            offline=offline_rows(session),
+            training=session.trained,
+            files=try checksum_of(directory),
+            checksum=hash_of(printed),
+        )
+    )

@@ -495,3 +495,4 @@ The large ML applications, measured the same way. `vector_database` ran at
 | `tokenizer_trainer` | Tokenizers | 3,892 | 4.09x | 32x |
 | `training_run` | Training | 4,401 | 5.38x | 22x |
 | `data_loader_service` | Data loading | 9,150 | 17x | 65x |
+| `agent_runtime` | Agents | 9,689 | 15x | 83x |

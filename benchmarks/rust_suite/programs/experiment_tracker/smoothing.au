@@ -1,0 +1,126 @@
+# Smoothing of a metric's values and thinning out its points, SPEC.md section 8.
+import math
+from ordered import count_below
+from syntax import Smoothing
+from units import real_of
+from units import real_of_total
+
+
+public def smoothed(units: list[int64], smoothing: Smoothing) -> list[float64]:
+    """The values as reals after smoothing."""
+    return match smoothing:
+        case Smoothing.Nothing: [real_of(value) for value in units]
+        case Smoothing.Exponential(weight): averages(units, weight)
+        case Smoothing.Mean(width): window_means(units, width)
+        case Smoothing.Median(width): window_medians(units, width)
+
+
+def averages(units: list[int64], weight: float64) -> list[float64]:
+    """The exponential moving average, corrected for its start at 0."""
+    mut found: list[float64] = []
+    mut average = 0.0
+    mut missing = 1.0
+    for value in units:
+        average = average * weight + (1.0 - weight) * real_of(value)
+        missing = missing * weight
+        found.append(average / (1.0 - missing))
+    return found
+
+
+def window_means(units: list[int64], width: int64) -> list[float64]:
+    """For each value the mean of it and up to `width - 1` before it."""
+    mut found: list[float64] = []
+    mut total: int128 = 0
+    for i in range(len(units)):
+        total += units[i] as int128
+        if i >= width:
+            total -= units[i - width] as int128
+        found.append(real_of_total(total) / min(i + 1, width).to_float())
+    return found
+
+
+def window_medians(units: list[int64], width: int64) -> list[float64]:
+    """For each value the median of it and up to `width - 1` before it."""
+    mut found: list[float64] = []
+    mut window: list[int64] = []
+    for i in range(len(units)):
+        place = count_below(window, units[i])
+        window.insert(place, units[i])
+        if i >= width:
+            oldest = count_below(window, units[i - width])
+            _ = window.pop(oldest)
+        found.append(middle_of(window))
+    return found
+
+
+def middle_of(ordered: list[int64]) -> float64:
+    """The median of sorted units."""
+    middle = len(ordered) // 2
+    if len(ordered) % 2 == 1:
+        return real_of(ordered[middle])
+    return (real_of(ordered[middle - 1]) + real_of(ordered[middle])) / 2.0
+
+
+# Thinning out.
+
+
+public def thinned(xs: list[float64], ys: list[float64], limit: int64) -> list[int64]:
+    """The positions of at most `limit` points that show the shape best: the
+    largest triangle in each of the buckets. `limit` is at least 3."""
+    count = len(xs)
+    if count <= limit:
+        return list(range(count))
+    width = (count - 2).to_float() / (limit - 2).to_float()
+    mut kept = [0]
+    mut last = 0
+    for i in range(limit - 2):
+        start = edge(i, width, count)
+        end = edge(i + 1, width, count)
+        after = max(edge(i + 2, width, count), end + 1)
+        last = largest(
+            xs,
+            ys,
+            last,
+            start,
+            end,
+            mean(xs, end, after),
+            mean(ys, end, after),
+        )
+        kept.append(last)
+    kept.append(count - 1)
+    return kept
+
+
+def edge(bucket: int64, width: float64, count: int64) -> int64:
+    """The position where a bucket starts."""
+    return min(math.floor(bucket.to_float() * width) + 1, count - 1)
+
+
+def mean(values: list[float64], start: int64, end: int64) -> float64:
+    mut total = 0.0
+    for i in range(start, end):
+        total += values[i]
+    return total / (end - start).to_float()
+
+
+def largest(
+    xs: list[float64],
+    ys: list[float64],
+    last: int64,
+    start: int64,
+    end: int64,
+    next_x: float64,
+    next_y: float64,
+) -> int64:
+    """The first position between two others that makes the largest triangle
+    with the point kept last and the mean of the next bucket."""
+    x = xs[last]
+    y = ys[last]
+    mut best = -1.0
+    mut chosen = start
+    for i in range(start, end):
+        area = abs((x - next_x) * (ys[i] - y) - (x - xs[i]) * (next_y - y))
+        if area > best:
+            best = area
+            chosen = i
+    return chosen

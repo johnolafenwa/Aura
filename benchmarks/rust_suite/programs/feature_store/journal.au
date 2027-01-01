@@ -1,0 +1,174 @@
+# The journal, which is the truth about the store, SPEC.md section 8: it is read
+# when the store opens, and grows by one record for each change.
+import fs
+from binary import Cursor
+from binary import append_u32
+from binary import corrupt
+from binary import crc32
+from binary import u32_at
+from checkpoint import read_state
+from checkpoint import state_body
+from faults import Fault
+from faults import stored
+from records import CHECKPOINT
+from records import Record
+from records import read_record
+from records import record_body
+from state import State
+from state import apply
+from state import named_files
+from state import new_state
+
+OPENING: str = "FSJOURN1"
+FRAME: int64 = 8
+DIRECTORIES: list[str] = ["events", "offline", "online", "served"]
+
+
+public class Recovery:
+    """The state that a store had, and what was found on the way."""
+    public state: State
+    public records: int64
+    # The bytes behind the last good record.
+    public dropped: int64
+    # The files that no record names.
+    public removed: int64
+
+
+def journal_path(root: str) -> str:
+    return f"{root}/journal"
+
+
+# Writing.
+
+
+def framed(body: list[uint8]) -> list[uint8]:
+    """A record with its length and its checksum in front."""
+    mut data: list[uint8] = []
+    append_u32(data, len(body))
+    append_u32(data, crc32(body, 0) as int64)
+    data.extend(body.copy())
+    return data
+
+
+public def commit(
+    state: mut State,
+    root: str,
+    record: own Record,
+) -> Result[None, Fault]:
+    """Makes a change last, then does it."""
+    data = framed(record_body(record))
+    with file = try stored(fs.append(journal_path(root))):
+        try stored(file.write_bytes(data))
+        try stored(file.flush())
+    return apply(state, record)
+
+
+public def write_checkpoint(state: State, root: str) -> Result[int64, Fault]:
+    """Puts a journal with one record in the place of the old one, and gives its
+    size. The old one is there until the new one is whole."""
+    mut data = OPENING.to_bytes()
+    data.extend(framed(state_body(state)))
+    draft = f"{root}/journal.tmp"
+    with file = try stored(fs.create(draft)):
+        try stored(file.write_bytes(data))
+        try stored(file.flush())
+    try stored(fs.rename(draft, journal_path(root)))
+    return Result.Ok(len(data))
+
+
+# Opening.
+
+
+public def open_store(root: str) -> Result[Recovery, Fault]:
+    """Reads the journal, cuts off what is left of a record that was not
+    finished, and removes the files that no record names."""
+    for directory in DIRECTORIES:
+        try stored(fs.create_dir_all(f"{root}/{directory}"))
+    mut found = try read_journal(journal_path(root))
+    found.removed = try remove_strays(root, found.state)
+    return Result.Ok(found)
+
+
+def read_journal(path: str) -> Result[Recovery, Fault]:
+    mut data: list[uint8] = []
+    if fs.exists(path):
+        data = try stored(fs.read_bytes(path))
+    size = len(data)
+    opening = OPENING.to_bytes()
+    if size < FRAME and data == opening[0:size]:
+        try stored(fs.write_bytes(path, opening))
+        return Result.Ok(
+            Recovery(state=new_state(), records=0, dropped=size, removed=0)
+        )
+    if size < FRAME or data[0:8] != opening:
+        return Result.Err(corrupt())
+    mut state = new_state()
+    mut records = 0
+    mut at: int64 = 8
+    while at + FRAME <= size:
+        invariant 8 <= at
+        length = u32_at(data, at)
+        start = at + FRAME
+        if length == 0 or length > size - start:
+            break
+        body = data[start:start + length]
+        if (crc32(body, 0) as int64) != u32_at(data, at + 4):
+            break
+        try replay(state, body, records == 0)
+        records += 1
+        at = start + length
+    if at < size:
+        try stored(fs.truncate(path, at))
+    return Result.Ok(
+        Recovery(state=state, records=records, dropped=size - at, removed=0)
+    )
+
+
+def replay(
+    state: mut State,
+    body: own list[uint8],
+    is_first: bool,
+) -> Result[None, Fault]:
+    """Does what a record says. One with the whole state comes first or
+    never."""
+    mut cursor = Cursor(data=body, at=0)
+    kind = try cursor.byte()
+    if kind == CHECKPOINT:
+        if not is_first:
+            return Result.Err(corrupt())
+        state = try read_state(cursor)
+        return cursor.finish()
+    record = try read_record(cursor, kind)
+    try cursor.finish()
+    return apply(state, record)
+
+
+def remove_strays(root: str, state: State) -> Result[int64, Fault]:
+    """Removes files that a change wrote before its record was lost."""
+    mut named = {"journal"}
+    for file in named_files(state):
+        named.add(file.path.clone())
+    mut removed = 0
+    for path in try store_paths(root):
+        if path not in named:
+            try stored(fs.remove_file(f"{root}/{path}"))
+            removed += 1
+    return Result.Ok(removed)
+
+
+public def store_paths(root: str) -> Result[list[str], Fault]:
+    """All files of a store below its directory, in ascending order."""
+    mut found: list[str] = []
+    for entry in try stored(fs.walk(root)):
+        if entry.kind != fs.FileKind.Directory:
+            found.append(entry.path[root.len() + 1:])
+    found.sort()
+    return Result.Ok(found)
+
+
+public def remove_file(root: str, path: str) -> Result[None, Fault]:
+    """Removes a file that is of no use any more. It may be gone already."""
+    full = f"{root}/{path}"
+    if fs.exists(full):
+        try stored(fs.remove_file(full))
+    return Result.Ok(None)

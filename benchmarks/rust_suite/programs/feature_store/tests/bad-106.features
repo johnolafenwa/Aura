@@ -1,0 +1,6 @@
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = -l;
+}

@@ -1,0 +1,138 @@
+# Training sets: for each request the features as they could be seen at its
+# time, SPEC.md section 11.
+import fs
+from colfile import write_table
+from columns import Column
+from columns import Table
+from csv_output import to_csv
+from faults import Fault
+from faults import Trouble
+from faults import fault
+from faults import stored
+from keys import Ordered
+from keys import new_index
+from keys import order_by_key
+from offline import boundaries_of
+from offline import numbers_from
+from offline import read_partitions
+from requests import Finds
+from requests import Found
+from requests import Requests
+from requests import answers
+from requests import beside
+from requests import key_column
+from requests import no_finds
+from requests import read_requests
+from state import State
+from syntax import View
+
+
+public class TrainingSet:
+    """What was written, for the line that the command prints."""
+    public text: str
+    public rows: int64
+
+
+def newest_before(times: list[int64], start: int64, end: int64, limit: int64) -> int64:
+    """Of the ascending times from `start` to `end` the last one that is at most
+    `limit`, or -1."""
+    ensures result == -1 or (start <= result and result < end)
+    ensures result == -1 or times[result] <= limit
+    if start < 0 or end <= start or end > len(times):
+        return -1
+    mut low = start
+    mut high = end
+    while low < high:
+        invariant start <= low and low <= high and high <= end
+        invariant low == start or times[low - 1] <= limit
+        decreases high - low
+        middle = low + (high - low) // 2
+        if times[middle] <= limit:
+            low = middle + 1
+        else:
+            high = middle
+    if low == start:
+        return -1
+    return low - 1
+
+
+def matched(
+    view: View,
+    rows: own Table,
+    keys: Column,
+    times: list[int64],
+    finds: mut Finds,
+) -> Found:
+    """The newest row that each request can see, by the reading rule."""
+    ordered: Ordered = order_by_key(rows.columns[0], boundaries_of(rows))
+    sorted = rows.take(ordered.rows)
+    boundaries = boundaries_of(sorted)
+    mut index = new_index()
+    _ = index.add_column(ordered.keys)
+    entities = index.find_column(keys)
+    mut places = list[int64].with_capacity(len(times))
+    for i in range(len(times)):
+        mut place = -1
+        entity = entities[i]
+        if entity >= 0:
+            start = ordered.starts[entity]
+            end = ordered.starts[entity + 1]
+            place = newest_before(boundaries, start, end, times[i] - view.delay)
+        if place < 0:
+            finds.missing += 1
+        elif times[i] - boundaries[place] > view.ttl:
+            finds.stale += 1
+            place = -1
+        else:
+            finds.hits += 1
+        places.append(place)
+    return Found(rows=sorted, places=places)
+
+
+def ahead_count(state: State, at: int64, requests: Requests) -> int64:
+    """How many requests are so late that rows may be missing."""
+    requires 0 <= at and at < len(state.registry.views)
+    boundary = state.views[at].boundary
+    known_until = boundary + state.registry.views[at].view.every
+    mut count = 0
+    for time in requests.times:
+        if boundary < 0 or time >= known_until:
+            count += 1
+    return count
+
+
+public def make_training_set(
+    state: State,
+    root: str,
+    at: int64,
+    path: str,
+    target: str,
+) -> Result[TrainingSet, Fault]:
+    """Answers the requests in `path` from the rows on disk, and writes them
+    with the answers to `target`, once as CSV and once as columns."""
+    requires 0 <= at and at < len(state.registry.services)
+    view service = state.registry.services[at]
+    requests = try read_requests(state, service, path)
+    mut finds = no_finds()
+    mut ahead = 0
+    mut found: list[Found] = []
+    for used in service.uses:
+        place = state.registry.view_place(used.view, used.version)
+        if place < 0:
+            return Result.Err(fault(Trouble.Unknown))
+        view view = state.registry.views[place].view
+        keys = try key_column(requests, view.entity)
+        parts = numbers_from(state.views[place].parts, 0)
+        rows = try read_partitions(state, root, place, parts)
+        found.append(matched(view, rows, keys, requests.times, finds))
+        ahead += ahead_count(state, place, requests)
+    outputs = try answers(state, service, requests.table.rows, found)
+    table = beside(requests.table.take(all_rows(requests)), outputs)
+    try stored(fs.write_string(f"{target}.csv", to_csv(table)))
+    size = try write_table(f"{target}.col", table)
+    text = f"rows={table.rows} {finds.text()} ahead={ahead} bytes={size}"
+    return Result.Ok(TrainingSet(text=text, rows=table.rows))
+
+
+def all_rows(requests: Requests) -> list[int64]:
+    return [row for row in range(requests.table.rows)]

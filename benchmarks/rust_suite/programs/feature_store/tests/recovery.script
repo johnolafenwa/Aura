@@ -1,0 +1,60 @@
+apply "base.features"
+ingest orders "orders-1.csv"
+ingest clicks "clicks-1.csv"
+compute spend to closed
+compute popular to closed
+materialize spend
+serve shop "requests.csv" to "a.csv" batch 3
+files
+cut "store/journal" 1
+files
+reopen
+list
+files
+serve shop "requests.csv" to "a.csv" batch 3
+materialize popular
+cut "store/journal" 100
+reopen
+check
+list
+checkpoint
+cut "store/journal" 0
+reopen
+ingest orders "orders-2.csv"
+reopen
+ingest orders "orders-1.csv"
+ingest orders "orders-3.csv"
+compute spend to closed
+flip "store/events/orders-000002.col" 30
+check
+compute popular to closed
+flip "store/events/orders-000002.col" 30
+check
+compute popular to closed
+cut "store/events/clicks-000003.col" 7
+check
+compute pages to closed
+flip "store/journal" 20
+reopen
+list
+check
+flip "store/journal" 0
+reopen
+list
+compute spend to closed
+apply "base.features"
+nonsense
+print "store/journal"
+flip "store/journal" 0
+reopen
+list
+cut "store/journal" 1000000
+reopen
+list
+files
+apply "base.features"
+cut "store/journal" 100000
+flip "store/journal" 0
+cut "absent" 1
+flip "absent" 1
+print "absent"

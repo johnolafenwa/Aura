@@ -1,0 +1,36 @@
+# Tables and their CSV form, SPEC.md section 2.
+
+
+public class Table:
+    """Columns with names, and rows. A cell without a text is missing."""
+    public names: list[str]
+    public rows: list[list[str | None]]
+
+
+public def new_table(names: list[str]) -> Table:
+    ensures len(result.names) == len(names)
+    copies = names.copy()
+    return Table(names=copies, rows=[])
+
+
+public def field_text(text: str) -> str:
+    """A field of a CSV record, in quotes when it needs them."""
+    if (
+        text == "" or text.contains(",") or text.contains("\"") or text.contains(
+            "\n"
+        ) or text.contains("\r")
+    ):
+        return f"\"{text.replace("\"", "\"\"")}\""
+    return text.clone()
+
+
+public def csv_text(table: Table) -> str:
+    mut lines: list[str] = []
+    lines.append(",".join([field_text(name) for name in table.names]))
+    for row in table.rows:
+        mut fields: list[str] = []
+        for cell in row:
+            fields.append("" if cell is None else field_text(cell))
+        lines.append(",".join(fields))
+    lines.append("")
+    return "\n".join(lines)

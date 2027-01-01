@@ -1,0 +1,182 @@
+# Whole numbers, decimals and rounded floats, SPEC.md section 2. All of them
+# are kept as 64-bit integers: a `dec` counts ten-thousandths, a `real` counts
+# millionths.
+import math
+
+# The largest size of a stored value.
+public LIMIT: int64 = 1000000000000000000
+# The largest size of a number that is read, and of an `int` as a `real`.
+public INPUT_LIMIT: int64 = 1000000000000
+# The largest size of a `dec` that has a value as a `real`.
+DEC_LIMIT: int64 = 10000000000000000
+
+public DEC_ONE: int64 = 10000
+public REAL_ONE: int64 = 1000000
+
+
+# Conversions.
+
+
+public def fits(value: int64) -> bool:
+    ensures result == (-1000000000000000000 <= value and value <= 1000000000000000000)
+    return value >= -LIMIT and value <= LIMIT
+
+
+public def real_of(value: float64) -> int64 | None:
+    """A float rounded to millionths, or None when it is too large or not a
+    number."""
+    if math.is_nan(value) or value >= 1e12 or value <= -1e12:
+        return None
+    return math.floor(value * 1e6 + 0.5)
+
+
+public def float_of(real: int64) -> float64:
+    return real.to_float() / 1e6
+
+
+public def int_as_real(value: int64) -> int64 | None:
+    ensures match result:
+        case int64 as real: real == value * 1000000
+        case None: value < -1000000000000 or value > 1000000000000
+    if value < -INPUT_LIMIT or value > INPUT_LIMIT:
+        return None
+    return value * REAL_ONE
+
+
+public def dec_as_real(value: int64) -> int64 | None:
+    ensures match result:
+        case int64 as real: real == value * 100
+        case None: value < -10000000000000000 or value > 10000000000000000
+    if value < -DEC_LIMIT or value > DEC_LIMIT:
+        return None
+    return value * 100
+
+
+public def limited(value: int128) -> int64 | None:
+    """A result that may be too large to be kept."""
+    ensures match result:
+        case int64 as small: (small as int128) == value
+        case None: value < -1000000000000000000 or value > 1000000000000000000
+    if value < (-LIMIT as int128) or value > (LIMIT as int128):
+        return None
+    return value as int64
+
+
+# Text.
+
+
+def with_places(value: int64, unit: int64, places: int64) -> str:
+    """A count of `unit`-ths with a point before the last `places` digits."""
+    requires unit > 0
+    mut sign = ""
+    mut size = value as int128
+    if value < 0:
+        sign = "-"
+        size = -size
+    whole = size // (unit as int128)
+    rest = (size % (unit as int128)) as int64
+    return f"{sign}{whole}.{rest:0{places}}"
+
+
+public def dec_text(value: int64) -> str:
+    """`-0.0500` for -500."""
+    return with_places(value, DEC_ONE, 4)
+
+
+public def real_text(value: int64) -> str:
+    """`0.333333` for 333333."""
+    return with_places(value, REAL_ONE, 6)
+
+
+public def optional_real(value: int64 | None) -> str:
+    """The text of a `real`, or `-` when there is none."""
+    if value is None:
+        return "-"
+    return real_text(value)
+
+
+# Input.
+
+
+public def is_digit(byte: uint8) -> bool:
+    ensures result == (48 <= byte and byte <= 57)
+    return byte >= 48 and byte <= 57
+
+
+public def digits_end(data: list[uint8], start: int64, end: int64) -> int64:
+    """The position after the digits that begin at `start`."""
+    requires 0 <= start and start <= end and end <= len(data)
+    ensures start <= result and result <= end
+    mut at = start
+    while at < end and is_digit(data[at]):
+        invariant start <= at and at <= end
+        decreases end - at
+        at += 1
+    return at
+
+
+def digits_value(data: list[uint8], start: int64, end: int64) -> int64 | None:
+    """The number that the digits write, or None when it is above the limit for
+    numbers that are read."""
+    requires 0 <= start and start <= end and end <= len(data)
+    ensures match result:
+        case int64 as value: value <= 1000000000000
+        case None: true
+    mut value = 0
+    for i in range(start, end):
+        invariant value <= 1000000000000
+        value = value * 10 + (data[i] as int64) - 48
+        if value > INPUT_LIMIT:
+            return None
+    return value
+
+
+public def parse_whole(data: list[uint8], start: int64, end: int64) -> int64 | None:
+    """An optional `-` and digits."""
+    requires 0 <= start and start <= end and end <= len(data)
+    mut at = start
+    negative = at < end and data[at] == 45
+    if negative:
+        at += 1
+    if at == end or digits_end(data, at, end) != end:
+        return None
+    value = digits_value(data, at, end)
+    if value is None:
+        return None
+    if negative:
+        return -value
+    return value
+
+
+public def parse_dec(data: list[uint8], start: int64, end: int64) -> int64 | None:
+    """An optional `-`, digits, and an optional point with one to four digits.
+    The result counts ten-thousandths."""
+    requires 0 <= start and start <= end and end <= len(data)
+    mut at = start
+    negative = at < end and data[at] == 45
+    if negative:
+        at += 1
+    whole_end = digits_end(data, at, end)
+    if whole_end == at:
+        return None
+    whole = digits_value(data, at, whole_end)
+    if whole is None:
+        return None
+    mut value = whole
+    mut places = 0
+    if whole_end < end:
+        places = end - whole_end - 1
+        if data[whole_end] != 46 or places < 1 or places > 4:
+            return None
+        if digits_end(data, whole_end + 1, end) != end:
+            return None
+        for i in range(whole_end + 1, end):
+            value = value * 10 + (data[i] as int64) - 48
+    while places < 4:
+        value = value * 10
+        places += 1
+    if value > INPUT_LIMIT:
+        return None
+    if negative:
+        return -value
+    return value

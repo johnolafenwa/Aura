@@ -216,6 +216,7 @@ KEY = NAME | text
 comma may end a list. The second of two equal keys in an object is `syntax` at
 it, and so is an atom, a `not` or a sign `-` inside 50 others: what counts is
 the open `(`, `[`, `{` and calls and the `not`s and signs around it.
+An expression in a template counts them anew.
 
 A text or block with `{{` is a template: it is cut at each `{{` and the next
 `}}` after it. What is between must be one whole expression, and what is not
@@ -441,10 +442,10 @@ A patch is one or more files, each `--- OLD`, `+++ NEW` and one or more hunks.
 A name is all after the 4 bytes; `/dev/null` means no file; else a leading
 `a/` of `OLD` and `b/` of `NEW` is taken off. A hunk is a line `@@ -A[,B]
 +C[,D] @@` with anything after it, `B` and `D` being 1 when left out, and then
-lines that start with a space (in both), `-` (old only) or `+` (new only),
-until there are `B` old and `D` new ones. A line that starts with `\` after a
-hunk's line is skipped, also after its last. The four numbers have at most 9
-digits.
+lines that start with a space (in both), `-` (old only) or `+` (new only), until
+there are `B` old and `D` new ones. A line that starts with `\` is skipped after
+each line of a hunk: its `@@` line, the others and also its last. The four
+numbers have at most 9 digits.
 
 Reading it gives the error `patch` with `line N`, counted from 1, at the first
 line that does not fit: also a line that would be one too many, `B` and `D`
@@ -455,7 +456,8 @@ is the error `path` with the name, found where the `+++` line is read, before
 the second-time check. This happens before the demands are checked.
 
 Then each file in order: `OLD` is `/dev/null`: something has the path:
-`exists PATH`; it starts without lines. Else it is read as for `read_file`.
+`exists PATH`, or no file can be made there: `not_a_file PATH` as for
+`write_file`; it starts without lines. Else it is read as for `read_file`.
 The old lines of hunk `K` (from 1) are searched near the line `A - 1` (or `A`
 if `B` is 0) plus the drift, which starts at 0: at distance 0, 1, 2, up to
 100, each time before and then after. The place must not be before the end of
@@ -463,12 +465,12 @@ the hunk before it, and all old lines must be equal to the file's there. If
 none is: the error `conflict` with `PATH hunk K`. The drift grows by the place
 minus the expected line. A deleted file must have no lines left: else
 `conflict` with `PATH`. New text ends with `\n` after each line, but if a file
-that was read did not end so, its last line does not either. A file that ends
+that was read did not end so, its last line does not either (an empty file
+counts as one that did). A file that ends
 up without lines is empty.
 
 When all are worked out they are written or deleted in order, with folders
-made as by `write_file`; a new file where that cannot be is `not_a_file PATH`,
-and is found before any is written. The result is `{"files", "moved"}`: for
+made as by `write_file`. The result is `{"files", "moved"}`: for
 each `{"added", "path", "removed"}`, counts of lines, and the sum of the
 distances.
 
@@ -504,18 +506,21 @@ JSON with the right `n`. The rest is dropped.
 
 **Replay** runs the plan again by the rules of section 11, but takes what a
 `tool` or `model` record says instead of doing it: `ok`, `out` or `error` and
-`detail`, `cost`, and for a model `reply` and `completion`. The tools
-`table_...` are done again. The count of calls of a tool or model moves only
-after the run was not stopped before it and its record was looked at. Each record that the run would write must be equal
-to the next one of the log. If it is not, the run ends as `diverged` at that
-record, and also when a tool or model is to be taken from it but it is of
-another kind or does not have the entries of section 9 with their types
-(`cost` and `completion` from 0 to 1000000000). In a replay the seed and the answer rules come from the first
-record.
+`detail`, `cost`, and for a model `reply` and `completion`. A `timeout` is
+not looked at again. The built-in tools `table_...` are done again, once their
+record was looked at like the others. The count of calls of a tool or model
+moves only after the run was not stopped before it and its record was looked at.
+The JSON text of each record that the run would write must be equal, byte for
+byte, to that of the next one of the log. If it is not, the run ends as
+`diverged` at that record, and also when a tool or model is about to be done but
+it is of another kind or does not have the entries of section 9 with their types
+(`cost` and `completion` from 0 to 1000000000). In a replay the seed and the
+answer rules come from the first record.
 
 When a run with `stop N` is about to do a tool or model or write a record and
-`N` records are there, it ends as `stopped`, before that. `replay` reads the
-log and stops in this way when its records are used up. It changes no file.
+`N` records are there, it ends as `stopped`, before that. That is so too when
+it needs the answer of a person and has one in the log. `replay` reads the log
+and stops in this way when its records are used up. It changes no file.
 `resume` reads the log, cuts off what was dropped, replays, and when the
 records are used up goes on for real and adds to the log. With `stop N` it
 stops at `N` records in all, also inside the log. An empty log, or a first

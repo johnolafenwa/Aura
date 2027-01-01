@@ -1,0 +1,58 @@
+# The errors that a statement can report, SPEC.md section 4.
+import io
+
+
+public enum Fault:
+    Syntax
+    Range
+    NoProject
+    NoRun
+    NoSweep
+    NoMetric
+    NoField
+    NoFunction
+    NoArtefact
+    Duplicate
+    Conflict
+    State
+    Order
+    Type
+    Empty
+    Done
+    Closed
+    Corrupt
+    Io
+
+
+public def code(fault: Fault) -> str:
+    """The text after `error: `."""
+    ensures len(result) > 0
+    return match fault:
+        case Fault.Syntax: "syntax"
+        case Fault.Range: "range"
+        case Fault.NoProject: "no such project"
+        case Fault.NoRun: "no such run"
+        case Fault.NoSweep: "no such sweep"
+        case Fault.NoMetric: "no such metric"
+        case Fault.NoField: "no such field"
+        case Fault.NoFunction: "no such function"
+        case Fault.NoArtefact: "no such artefact"
+        case Fault.Duplicate: "duplicate"
+        case Fault.Conflict: "conflict"
+        case Fault.State: "state"
+        case Fault.Order: "order"
+        case Fault.Type: "type"
+        case Fault.Empty: "empty"
+        case Fault.Done: "done"
+        case Fault.Closed: "closed"
+        case Fault.Corrupt: "corrupt"
+        case Fault.Io: "io"
+
+
+public def stored[T](result: own Result[T, io.Error]) -> Result[T, Fault]:
+    """A file operation's result with this program's error."""
+    match own result:
+        case Result.Ok(value):
+            return Result.Ok(value)
+        case Result.Err(_):
+            return Result.Err(Fault.Io)

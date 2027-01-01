@@ -1,0 +1,389 @@
+> list
+> files
+journal 8 40426644
+> apply "base.features"
+entity user new
+entity item new
+source orders new
+source clicks new
+view spend@1 new
+view pages@1 new
+view popular@1 new
+service shop new
+> apply "base.features"
+entity user unchanged
+entity item unchanged
+source orders unchanged
+source clicks unchanged
+view spend@1 unchanged
+view pages@1 unchanged
+view popular@1 unchanged
+service shop unchanged
+> list
+entity user int
+entity item str
+source orders batches=0 events=0 late=0 watermark=- closed=-
+source clicks batches=0 events=0 late=0 watermark=- closed=-
+view spend@1 boundary=- epoch=0 files=0 rows=0 online=-
+view pages@1 boundary=- epoch=0 files=0 rows=0 online=-
+view popular@1 boundary=- epoch=0 files=0 rows=0 online=-
+service shop outputs=8 served=0
+> compute spend to closed
+error: open
+> materialize spend
+error: empty
+> backfill spend from @2024-01-01
+error: empty
+> ingest orders "orders-1.csv"
+rows=7 stored=6 rejected=0 duplicate=1 late=0 watermark=2024-01-02T18:30:00
+> ingest orders "orders-1.csv"
+error: duplicate
+> ingest clicks "clicks-1.csv"
+rows=6 stored=6 rejected=0 duplicate=0 late=0 watermark=2024-01-01T09:00:00
+> list
+entity user int
+entity item str
+source orders batches=1 events=6 late=0 watermark=2024-01-02T18:30:00 closed=2024-01-02T17:30:00
+source clicks batches=1 events=6 late=0 watermark=2024-01-01T09:00:00 closed=2024-01-01T09:00:00
+view spend@1 boundary=- epoch=0 files=0 rows=0 online=-
+view pages@1 boundary=- epoch=0 files=0 rows=0 online=-
+view popular@1 boundary=- epoch=0 files=0 rows=0 online=-
+service shop outputs=8 served=0
+> compute spend to @2024-01-02
+rows=4 entities=2 files=2 from=- to=2024-01-02T00:00:00
+> compute spend to @2024-01-01T23:00:00
+rows=0 entities=0 files=0 from=2024-01-02T00:00:00 to=2024-01-02T00:00:00
+> compute spend to @2024-01-02T18:00:00
+error: open
+> compute spend to closed
+rows=2 entities=2 files=1 from=2024-01-02T00:00:00 to=2024-01-02T12:00:00
+> compute pages to closed
+rows=8 entities=2 files=1 from=- to=2024-01-01T09:00:00
+> compute popular to closed
+rows=7 entities=3 files=2 from=- to=2024-01-02T12:00:00
+> show spend 1
+user,time,total,n,average,low,high,median,kinds,channel,gift,share,big
+1,2024-01-01T06:00:00,13.7500,2,6.875000,1.5000,12.2500,2,1,app,true,1.000000,true
+1,2024-01-01T18:00:00,13.7500,0,6.875000,,,2,1,app,true,-1.000000,false
+1,2024-01-02T06:00:00,0.0000,0,,,,,0,none,,-1.000000,false
+> show spend 2
+user,time,total,n,average,low,high,median,kinds,channel,gift,share,big
+2,2024-01-01T12:00:00,3.0000,1,3.000000,3.0000,3.0000,1,1,web,false,1.000000,false
+2,2024-01-02T00:00:00,3.0000,0,3.000000,,,1,1,web,false,-1.000000,false
+2,2024-01-02T12:00:00,0.0000,0,,,,,0,none,,-1.000000,false
+> show spend 3
+user,time,total,n,average,low,high,median,kinds,channel,gift,share,big
+> show spend 77
+user,time,total,n,average,low,high,median,kinds,channel,gift,share,big
+> show pages 1
+user,time,seen,different,ms
+1,2024-01-01T01:00:00,2,2,30
+1,2024-01-01T02:00:00,3,2,30
+1,2024-01-01T03:00:00,3,2,60
+1,2024-01-01T04:00:00,1,1,30
+1,2024-01-01T05:00:00,0,0,30
+1,2024-01-01T06:00:00,0,0,
+> show pages 2
+user,time,seen,different,ms
+2,2024-01-01T04:00:00,1,1,-5
+2,2024-01-01T07:00:00,0,0,
+> show popular "pen"
+item,time,sold,level
+pen,2024-01-01T12:00:00,2,1
+pen,2024-01-02T00:00:00,5,2
+pen,2024-01-02T12:00:00,3,2
+> show popular "ink, blue"
+item,time,sold,level
+"ink, blue",2024-01-01T12:00:00,1,1
+"ink, blue",2024-01-02T12:00:00,,
+> materialize spend
+rows=2 updated=6 expired=0
+> materialize spend
+rows=2 updated=0 expired=0
+> materialize pages
+rows=2 updated=8 expired=0
+> materialize popular
+rows=3 updated=7 expired=0
+> online spend 1
+user,time,total,n,average,low,high,median,kinds,channel,gift,share,big
+1,2024-01-02T06:00:00,0.0000,0,,,,,0,none,,-1.000000,false
+> online spend 9
+absent
+> online popular "pen"
+item,time,sold,level
+pen,2024-01-02T12:00:00,3,2
+> training shop "requests.csv" to "train-1"
+rows=9 hits=13 stale=6 missing=8 ahead=13 bytes=491
+> print "train-1.csv"
+request,user,time,item,note,spend__total,spend__big,spend__channel,pages__seen,pages__different,pages__ms,popular__level,score
+1,1,2024-01-01T06:59:59,pen,before,0.0000,,none,0,0,,,0.000000
+2,1,2024-01-01T07:00:00,pen,"first, seen",13.7500,true,app,0,0,,,13.750000
+3,1,2024-01-01T13:00:00,pad,,13.7500,true,app,,,,2,
+4,1,2024-01-03T00:00:00,"ink, blue","",0.0000,false,none,,,,,
+5,2,2024-01-01T19:00:00,pen,x,3.0000,false,web,,,,1,
+6,9,2024-01-01T19:00:00,none,unknown user,0.0000,,none,,,,,
+7,3,2024-01-05T19:00:01,pen,old,0.0000,,none,,,,,
+8,1,2024-01-02T08:00:00,pad,"say ""hi""",0.0000,false,none,,,,2,
+1,1,2024-01-03T13:00:00,pen,after,0.0000,false,none,,,,2,
+> serve shop "requests.csv" to "served-1.csv" batch 4
+requests=9 batches=3 lookups=19 hits=7 stale=6 missing=14
+> print "served-1.csv"
+request,user,time,item,note,spend__total,spend__big,spend__channel,pages__seen,pages__different,pages__ms,popular__level,score
+1,1,2024-01-01T06:59:59,pen,before,0.0000,,none,0,0,,,0.000000
+2,1,2024-01-01T07:00:00,pen,"first, seen",0.0000,,none,0,0,,,0.000000
+3,1,2024-01-01T13:00:00,pad,,0.0000,,none,,,,,
+4,1,2024-01-03T00:00:00,"ink, blue","",0.0000,false,none,,,,,
+5,2,2024-01-01T19:00:00,pen,x,0.0000,,none,,,,,
+6,9,2024-01-01T19:00:00,none,unknown user,0.0000,,none,,,,,
+7,3,2024-01-05T19:00:01,pen,old,0.0000,,none,,,,,
+8,1,2024-01-02T08:00:00,pad,"say ""hi""",0.0000,false,none,,,,,
+1,1,2024-01-03T13:00:00,pen,after,0.0000,false,none,,,,2,
+> drift shop "train-1"
+spend__total train=9 served=9 null_train=0.000000 null_served=0.000000 mean_train=3.388889 mean_served=0.000000 psi=0.495996 ks=0.333333 status=drift
+spend__big train=6 served=3 null_train=0.333333 null_served=0.666667 mean_train=- mean_served=- psi=0.312975 ks=- status=drift
+spend__channel train=9 served=9 null_train=0.000000 null_served=0.000000 mean_train=- mean_served=- psi=0.495996 ks=- status=drift
+pages__seen train=2 served=2 null_train=0.777778 null_served=0.777778 mean_train=0.000000 mean_served=0.000000 psi=0.000000 ks=0.000000 status=ok
+pages__different train=2 served=2 null_train=0.777778 null_served=0.777778 mean_train=0.000000 mean_served=0.000000 psi=0.000000 ks=0.000000 status=ok
+pages__ms train=0 served=0 null_train=1.000000 null_served=1.000000 mean_train=- mean_served=- psi=- ks=- status=empty
+popular__level train=4 served=1 null_train=0.555556 null_served=0.888889 mean_train=1.750000 mean_served=2.000000 psi=0.110710 ks=0.250000 status=warn
+score train=2 served=2 null_train=0.777778 null_served=0.777778 mean_train=6.875000 mean_served=0.000000 psi=0.459839 ks=0.500000 status=drift
+> ingest orders "orders-2.csv"
+rows=7 stored=6 rejected=0 duplicate=1 late=2 watermark=2024-01-03T07:00:01
+> ingest clicks "clicks-2.csv"
+rows=3 stored=3 rejected=0 duplicate=0 late=1 watermark=2024-01-02T23:00:00
+> compute spend to closed
+rows=3 entities=2 files=2 from=2024-01-02T12:00:00 to=2024-01-03T06:00:00
+> show spend 1
+user,time,total,n,average,low,high,median,kinds,channel,gift,share,big
+1,2024-01-01T06:00:00,13.7500,2,6.875000,1.5000,12.2500,2,1,app,true,1.000000,true
+1,2024-01-01T18:00:00,13.7500,0,6.875000,,,2,1,app,true,-1.000000,false
+1,2024-01-02T06:00:00,0.0000,0,,,,,0,none,,-1.000000,false
+1,2024-01-02T18:00:00,1.0000,1,1.000000,1.0000,1.0000,1,1,web,true,1.000000,false
+1,2024-01-03T06:00:00,1.0000,0,1.000000,,,1,1,web,true,-1.000000,false
+> materialize spend
+rows=2 updated=3 expired=0
+> backfill spend from @2024-01-01T08:00:00
+rows=9 replaced=9 files=3 from=2024-01-01T06:00:00 to=2024-01-03T06:00:00
+> show spend 1
+user,time,total,n,average,low,high,median,kinds,channel,gift,share,big
+1,2024-01-01T06:00:00,18.1944,3,6.064800,1.5000,12.2500,2,2,app,false,1.000000,true
+1,2024-01-01T18:00:00,18.1944,0,6.064800,,,2,2,app,false,-1.000000,false
+1,2024-01-02T06:00:00,0.0000,0,,,,,0,none,,-1.000000,false
+1,2024-01-02T18:00:00,10.0000,2,5.000000,1.0000,9.0000,1,1,web,true,1.000000,false
+1,2024-01-03T06:00:00,10.0000,0,5.000000,,,1,1,web,true,-1.000000,false
+> show spend 4
+user,time,total,n,average,low,high,median,kinds,channel,gift,share,big
+> materialize spend
+rows=2 updated=9 expired=0
+> online spend 1
+user,time,total,n,average,low,high,median,kinds,channel,gift,share,big
+1,2024-01-03T06:00:00,10.0000,0,5.000000,,,1,1,web,true,-1.000000,false
+> compute popular to closed
+rows=1 entities=1 files=1 from=2024-01-02T12:00:00 to=2024-01-03T00:00:00
+> backfill popular from @2024-01-01
+rows=8 replaced=8 files=3 from=2024-01-01T00:00:00 to=2024-01-03T00:00:00
+> backfill popular from @2030-01-01
+error: open
+> backfill pages from @1970-01-01
+rows=9 replaced=8 files=1 from=1970-01-01T00:00:00 to=2024-01-01T09:00:00
+> show pages 1
+user,time,seen,different,ms
+1,2024-01-01T01:00:00,2,2,30
+1,2024-01-01T02:00:00,3,2,30
+1,2024-01-01T03:00:00,3,2,60
+1,2024-01-01T04:00:00,1,1,30
+1,2024-01-01T05:00:00,0,0,30
+1,2024-01-01T06:00:00,0,0,
+1,2024-01-01T09:00:00,1,1,1
+> compact spend
+merged=0 files=0 rows=0
+> compact spend
+merged=0 files=0 rows=0
+> compact popular
+merged=0 files=0 rows=0
+> ingest orders "orders-3.csv"
+rows=2 stored=2 rejected=0 duplicate=0 late=0 watermark=2024-01-05T00:00:00
+> compute spend to closed
+rows=6 entities=2 files=2 from=2024-01-03T06:00:00 to=2024-01-04T18:00:00
+> compute popular to closed
+rows=7 entities=3 files=2 from=2024-01-03T00:00:00 to=2024-01-04T12:00:00
+> compute pages to closed
+rows=5 entities=2 files=1 from=2024-01-01T09:00:00 to=2024-01-02T23:00:00
+> compact spend
+merged=2 files=1 rows=5
+> materialize popular
+rows=4 updated=15 expired=0
+> materialize pages
+rows=0 updated=14 expired=2
+> training shop "requests.csv" to "train-2"
+rows=9 hits=16 stale=3 missing=8 ahead=5 bytes=500
+> print "train-2.csv"
+request,user,time,item,note,spend__total,spend__big,spend__channel,pages__seen,pages__different,pages__ms,popular__level,score
+1,1,2024-01-01T06:59:59,pen,before,0.0000,,none,0,0,,,0.000000
+2,1,2024-01-01T07:00:00,pen,"first, seen",18.1944,true,app,0,0,,,18.194400
+3,1,2024-01-01T13:00:00,pad,,18.1944,true,app,0,0,,2,18.194400
+4,1,2024-01-03T00:00:00,"ink, blue","",10.0000,false,web,,,,,
+5,2,2024-01-01T19:00:00,pen,x,3.0000,false,web,0,0,,1,3.000000
+6,9,2024-01-01T19:00:00,none,unknown user,0.0000,,none,,,,,
+7,3,2024-01-05T19:00:01,pen,old,0.0000,,none,,,,,
+8,1,2024-01-02T08:00:00,pad,"say ""hi""",0.0000,false,none,,,,2,
+1,1,2024-01-03T13:00:00,pen,after,15.0000,false,web,,,,3,
+> serve shop "requests.csv" to "served-2.csv" batch 10000
+requests=9 batches=1 lookups=12 hits=3 stale=0 missing=24
+> serve shop "requests-none.csv" to "served-3.csv" batch 1
+requests=0 batches=0 lookups=0 hits=0 stale=0 missing=0
+> print "served-3.csv"
+user,item,time,spend__total,spend__big,spend__channel,pages__seen,pages__different,pages__ms,popular__level,score
+> training shop "requests-none.csv" to "train-3"
+rows=0 hits=0 stale=0 missing=0 ahead=0 bytes=151
+> print "train-3.csv"
+user,item,time,spend__total,spend__big,spend__channel,pages__seen,pages__different,pages__ms,popular__level,score
+> drift shop "train-2"
+spend__total train=9 served=18 null_train=0.000000 null_served=0.000000 mean_train=7.154311 mean_served=0.555556 psi=1.141791 ks=0.500000 status=drift
+spend__big train=6 served=4 null_train=0.333333 null_served=0.777778 mean_train=- mean_served=- psi=0.390167 ks=- status=drift
+spend__channel train=9 served=18 null_train=0.000000 null_served=0.000000 mean_train=- mean_served=- psi=1.164355 ks=- status=drift
+pages__seen train=4 served=2 null_train=0.555556 null_served=0.888889 mean_train=0.000000 mean_served=0.000000 psi=0.039186 ks=0.000000 status=ok
+pages__different train=4 served=2 null_train=0.555556 null_served=0.888889 mean_train=0.000000 mean_served=0.000000 psi=0.039186 ks=0.000000 status=ok
+pages__ms train=0 served=0 null_train=1.000000 null_served=1.000000 mean_train=- mean_served=- psi=- ks=- status=empty
+popular__level train=4 served=1 null_train=0.555556 null_served=0.944444 mean_train=2.000000 mean_served=2.000000 psi=0.140533 ks=0.250000 status=warn
+score train=4 served=2 null_train=0.555556 null_served=0.888889 mean_train=9.847200 mean_served=0.000000 psi=0.798306 ks=0.750000 status=drift
+> drift shop "train-3"
+spend__total train=0 served=18 null_train=0.000000 null_served=0.000000 mean_train=- mean_served=0.555556 psi=- ks=- status=empty
+spend__big train=0 served=4 null_train=0.000000 null_served=0.777778 mean_train=- mean_served=- psi=- ks=- status=empty
+spend__channel train=0 served=18 null_train=0.000000 null_served=0.000000 mean_train=- mean_served=- psi=- ks=- status=empty
+pages__seen train=0 served=2 null_train=0.000000 null_served=0.888889 mean_train=- mean_served=0.000000 psi=- ks=- status=empty
+pages__different train=0 served=2 null_train=0.000000 null_served=0.888889 mean_train=- mean_served=0.000000 psi=- ks=- status=empty
+pages__ms train=0 served=0 null_train=0.000000 null_served=1.000000 mean_train=- mean_served=- psi=- ks=- status=empty
+popular__level train=0 served=1 null_train=0.000000 null_served=0.944444 mean_train=- mean_served=2.000000 psi=- ks=- status=empty
+score train=0 served=2 null_train=0.000000 null_served=0.888889 mean_train=- mean_served=0.000000 psi=- ks=- status=empty
+> lineage spend.total
+feature spend@1.total dec
+from field orders.amount
+from field orders.channel
+to feature spend@1.share
+to service shop
+> lineage spend@1.share
+feature spend@1.share real
+from feature spend@1.total
+from feature spend@1.n
+from feature spend@1.average
+from field orders.amount
+from field orders.channel
+> lineage popular.level
+feature popular@1.level int
+from feature popular@1.sold
+from field orders.quantity
+to service shop
+> lineage orders.amount
+field orders.amount dec
+to feature spend@1.total
+to feature spend@1.average
+to feature spend@1.low
+to feature spend@1.high
+to feature spend@1.share
+to feature spend@1.big
+to service shop
+> lineage orders.channel
+field orders.channel str
+to feature spend@1.total
+to feature spend@1.n
+to feature spend@1.average
+to feature spend@1.low
+to feature spend@1.high
+to feature spend@1.median
+to feature spend@1.kinds
+to feature spend@1.channel
+to feature spend@1.gift
+to feature spend@1.share
+to feature spend@1.big
+to service shop
+> lineage orders.at
+field orders.at time
+> lineage orders.id
+field orders.id int
+> lineage clicks.ms
+field clicks.ms int
+to feature pages@1.ms
+to service shop
+> describe entity item
+entity item: str;
+> describe source clicks
+source clicks { entity user = who; time at; late 0s; field page: str; field ms: int; }
+> describe view spend
+view spend version 1 { from orders; by user; every 6h; ttl 2d; delay 1h; partition 1d; where (channel != "test"); feature total = sum(amount) over 1d default 0; feature n = count() over 12h; feature average = mean(amount) over 1d; feature low = min(amount) over 12h; feature high = max(amount) over 12h; feature median = percentile(quantity, 50) over 1d; feature kinds = distinct(item) over 1d; feature channel = last(channel) over 1d default "none"; feature gift = last(gift) over 1d; derive share = (total / (average * n)) default -1; derive big = ((high > 10) and (not (low is null))); }
+> describe view spend@1
+view spend version 1 { from orders; by user; every 6h; ttl 2d; delay 1h; partition 1d; where (channel != "test"); feature total = sum(amount) over 1d default 0; feature n = count() over 12h; feature average = mean(amount) over 1d; feature low = min(amount) over 12h; feature high = max(amount) over 12h; feature median = percentile(quantity, 50) over 1d; feature kinds = distinct(item) over 1d; feature channel = last(channel) over 1d default "none"; feature gift = last(gift) over 1d; derive share = (total / (average * n)) default -1; derive big = ((high > 10) and (not (low is null))); }
+> describe service shop
+service shop { use spend@1 (total, big, channel); use pages@1; use popular@1 (level); derive score = (coalesce(spend.total, 0.0000) + (pages.seen / 2)); }
+> list
+entity user int
+entity item str
+source orders batches=3 events=14 late=2 watermark=2024-01-05T00:00:00 closed=2024-01-04T23:00:00
+source clicks batches=2 events=9 late=1 watermark=2024-01-02T23:00:00 closed=2024-01-02T23:00:00
+view spend@1 boundary=2024-01-04T18:00:00 epoch=1 files=4 rows=15 online=2
+view pages@1 boundary=2024-01-02T23:00:00 epoch=1 files=2 rows=14 online=0
+view popular@1 boundary=2024-01-04T12:00:00 epoch=1 files=5 rows=15 online=4
+service shop outputs=8 served=18
+> files
+events/clicks-000003.col 144 e9e370b6
+events/clicks-000013.col 138 3101e80a
+events/orders-000002.col 290 ff2083d5
+events/orders-000012.col 276 7ac97038
+events/orders-000021.col 216 6f55860f
+journal 2874 36385316
+offline/pages@1/19723-000020.col 159 fb1495bd
+offline/pages@1/19723-000024.col 143 f097923a
+offline/popular@1/19723-000019.col 126 3b0974f8
+offline/popular@1/19724-000019.col 135 d9072e73
+offline/popular@1/19725-000019.col 122 860fa7a3
+offline/popular@1/19725-000023.col 136 381519f3
+offline/popular@1/19726-000023.col 133 cfca5d51
+offline/spend@1/19723-000016.col 336 ba3c5309
+offline/spend@1/19724-000016.col 336 41b9f43d
+offline/spend@1/19725-000025.col 397 110ade30
+offline/spend@1/19726-000022.col 301 0f1fc902
+online/pages@1-000027.col 59 376c11ad
+online/popular@1-000026.col 136 da462aa3
+online/spend@1-000017.col 352 fb32c52d
+served/shop-000011.col 284 e39d7b2c
+served/shop-000028.col 293 2a01e6d8
+> check
+files=21 bytes=4512 damaged=0
+> checkpoint
+bytes=2029
+> check
+files=21 bytes=4512 damaged=0
+> files
+events/clicks-000003.col 144 e9e370b6
+events/clicks-000013.col 138 3101e80a
+events/orders-000002.col 290 ff2083d5
+events/orders-000012.col 276 7ac97038
+events/orders-000021.col 216 6f55860f
+journal 2029 0fe4ecd2
+offline/pages@1/19723-000020.col 159 fb1495bd
+offline/pages@1/19723-000024.col 143 f097923a
+offline/popular@1/19723-000019.col 126 3b0974f8
+offline/popular@1/19724-000019.col 135 d9072e73
+offline/popular@1/19725-000019.col 122 860fa7a3
+offline/popular@1/19725-000023.col 136 381519f3
+offline/popular@1/19726-000023.col 133 cfca5d51
+offline/spend@1/19723-000016.col 336 ba3c5309
+offline/spend@1/19724-000016.col 336 41b9f43d
+offline/spend@1/19725-000025.col 397 110ade30
+offline/spend@1/19726-000022.col 301 0f1fc902
+online/pages@1-000027.col 59 376c11ad
+online/popular@1-000026.col 136 da462aa3
+online/spend@1-000017.col 352 fb32c52d
+served/shop-000011.col 284 e39d7b2c
+served/shop-000028.col 293 2a01e6d8
+> reopen
+records=1 dropped=0 removed=0
+> list
+entity user int
+entity item str
+source orders batches=3 events=14 late=2 watermark=2024-01-05T00:00:00 closed=2024-01-04T23:00:00
+source clicks batches=2 events=9 late=1 watermark=2024-01-02T23:00:00 closed=2024-01-02T23:00:00
+view spend@1 boundary=2024-01-04T18:00:00 epoch=1 files=4 rows=15 online=2
+view pages@1 boundary=2024-01-02T23:00:00 epoch=1 files=2 rows=14 online=0
+view popular@1 boundary=2024-01-04T12:00:00 epoch=1 files=5 rows=15 online=4
+service shop outputs=8 served=18

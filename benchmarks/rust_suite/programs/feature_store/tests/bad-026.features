@@ -1,0 +1,2 @@
+entity e: int;
+source s { time t; entity e = e; field f: time; }

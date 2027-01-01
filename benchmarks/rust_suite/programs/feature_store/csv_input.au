@@ -1,0 +1,203 @@
+# Reads CSV files, SPEC.md section 3. The fields of a record are ranges of the
+# file's bytes, and become values when somebody asks for them.
+import fs
+from columns import Type
+from faults import Fault
+from faults import Trouble
+from faults import fault
+from faults import stored
+from quantities import parse_dec
+from quantities import parse_whole
+from times import parse_time
+
+COMMA: uint8 = 44
+QUOTE: uint8 = 34
+NEWLINE: uint8 = 10
+RETURN: uint8 = 13
+
+
+copy class FieldRange:
+    """A field of the current record without the quotes around it."""
+    start: int64
+    end: int64
+    is_quoted: bool
+    # Whether it holds a quote that is written twice.
+    has_pairs: bool
+
+
+public enum Value:
+    """What a field holds, read as some type."""
+    Null
+    Whole(value: int64)
+    Text(value: str)
+    # It does not fit the type.
+    Bad
+
+
+public class CsvReader:
+    """A CSV file that is read record by record. The header is read first."""
+    data: list[uint8]
+    at: int64
+    fields: list[FieldRange]
+    is_good: bool
+    public header: list[str]
+
+    def line_end(self, at: int64) -> int64:
+        """The size of the line ending at a position, or 0."""
+        ensures 0 <= result and result <= 2
+        if self.data[at] == NEWLINE:
+            return 1
+        if self.data[at] == RETURN and at + 1 < len(self.data):
+            if self.data[at + 1] == NEWLINE:
+                return 2
+        return 0
+
+    def is_inside(self, at: int64) -> bool:
+        """Whether a field goes on at a position."""
+        if at >= len(self.data) or self.data[at] == COMMA:
+            return false
+        return self.line_end(at) == 0
+
+    def quoted_end(self, start: int64) -> FieldRange:
+        """The field behind a quote. Its end is the end of the file when no
+        quote closes it."""
+        ensures start <= result.end
+        mut at = start
+        mut has_pairs = false
+        while at < len(self.data):
+            invariant at >= start
+            if self.data[at] != QUOTE:
+                at += 1
+            elif at + 1 < len(self.data) and self.data[at + 1] == QUOTE:
+                has_pairs = true
+                at += 2
+            else:
+                break
+        return FieldRange(start=start, end=at, is_quoted=true, has_pairs=has_pairs)
+
+    def skip_line(mut self):
+        """Moves past the end of the line. What is left of a bad record is not
+        looked at."""
+        while self.at < len(self.data) and self.data[self.at] != NEWLINE:
+            self.at += 1
+        self.at += 1
+
+    public def next(mut self) -> bool:
+        """Reads the next record that is not an empty line. False at the end of
+        the file."""
+        while self.at < len(self.data):
+            size = self.line_end(self.at)
+            if size == 0:
+                self.read_record()
+                return true
+            self.at += size
+        return false
+
+    def read_record(mut self):
+        self.fields.clear()
+        self.is_good = true
+        while true:
+            first = self.at
+            if first < len(self.data) and self.data[first] == QUOTE:
+                field = self.quoted_end(first + 1)
+                self.fields.append(field)
+                self.at = field.end + 1
+                if field.end >= len(self.data) or self.is_inside(self.at):
+                    self.is_good = false
+                    self.skip_line()
+                    return
+            else:
+                while self.is_inside(self.at):
+                    invariant self.at >= first
+                    self.at += 1
+                self.fields.append(
+                    FieldRange(
+                        start=first,
+                        end=self.at,
+                        is_quoted=false,
+                        has_pairs=false,
+                    )
+                )
+            if self.at >= len(self.data):
+                return
+            if self.data[self.at] != COMMA:
+                self.at += self.line_end(self.at)
+                return
+            self.at += 1
+
+    public def is_whole(self) -> bool:
+        """Whether the record is good and has as many fields as the header."""
+        return self.is_good and len(self.fields) == len(self.header)
+
+    def field_text(self, field: FieldRange) -> str:
+        """The contents of a field. The file is good UTF-8, and is only cut
+        beside commas, quotes and line endings."""
+        bytes = self.data[field.start:field.end]
+        match own str.from_bytes(bytes):
+            case Result.Ok(text):
+                return text.replace("\"\"", "\"") if field.has_pairs else text
+            case Result.Err(_):
+                return ""
+
+    public def value(self, place: int64, type: Type) -> Value:
+        """A field as a value of a type."""
+        requires 0 <= place
+        field = self.fields[place]
+        if field.start == field.end:
+            if not field.is_quoted:
+                return Value.Null
+            return Value.Text("") if type == Type.Str else Value.Bad
+        bytes = self.data[field.start:field.end]
+        mut found: int64 | None = None
+        match type:
+            case Type.Str:
+                return Value.Text(self.field_text(field))
+            case Type.Int:
+                found = parse_whole(bytes, 0, len(bytes))
+            case Type.Dec:
+                found = parse_dec(bytes, 0, len(bytes))
+            case Type.Time:
+                found = parse_time(bytes, 0, len(bytes))
+            case Type.Bool:
+                found = truth_value(self.field_text(field))
+            case Type.Real:
+                pass
+        if found is None:
+            return Value.Bad
+        return Value.Whole(found)
+
+    public def places_of(self, names: list[str]) -> Result[list[int64], Fault]:
+        """Where these columns are. All must be there."""
+        mut found: list[int64] = []
+        for name in names:
+            if not self.header.contains(name):
+                return Result.Err(fault(Trouble.Header))
+            found.append(self.header.index(name))
+        return Result.Ok(found)
+
+
+def truth_value(text: str) -> int64 | None:
+    match text:
+        case "true":
+            return 1
+        case "false":
+            return 0
+        case _:
+            return None
+
+
+public def open_csv(path: str) -> Result[CsvReader, Fault]:
+    """Reads a file and its header."""
+    text = try stored(fs.read_to_string(path))
+    data = text.to_bytes()
+    mut reader = CsvReader(data=data, at=0, fields=[], is_good=true, header=[])
+    if not reader.next() or not reader.is_good:
+        return Result.Err(fault(Trouble.Header))
+    mut header: list[str] = []
+    for field in reader.fields:
+        name = reader.field_text(field)
+        if header.contains(name):
+            return Result.Err(fault(Trouble.Header))
+        header.append(name)
+    reader.header = header
+    return Result.Ok(reader)

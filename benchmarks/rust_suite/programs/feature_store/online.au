@@ -1,0 +1,105 @@
+# The newest row of each entity, for answers at once, SPEC.md section 11.
+from colfile import write_table
+from columns import Column
+from columns import Table
+from faults import Fault
+from faults import Trouble
+from faults import fault
+from journal import commit
+from journal import remove_file
+from keys import KeyIndex
+from keys import new_index
+from keys import order_by_key
+from offline import boundaries_of
+from offline import no_rows
+from offline import numbers_from
+from offline import read_partition
+from offline import read_rows
+from records import DataFile
+from records import Record
+from state import State
+from state import view_directory
+
+
+public class OnlineRows:
+    """The online rows of a view, found by their key."""
+    index: KeyIndex
+    public rows: Table
+    public times: list[int64]
+
+    public def find(self, keys: Column) -> list[int64]:
+        """The row of each key, or -1."""
+        return self.index.find_column(keys)
+
+
+public def load_online(state: State, root: str, at: int64) -> Result[OnlineRows, Fault]:
+    """What is online of a view. Nothing when it never was."""
+    requires 0 <= at and at < len(state.registry.views)
+    mut rows = try no_rows(state, at)
+    for online in state.views[at].online:
+        rows = try read_rows(f"{root}/online/{online.file.name}", rows)
+    mut index = new_index()
+    _ = index.add_column(rows.columns[0])
+    times = boundaries_of(rows)
+    return Result.Ok(OnlineRows(index=index, rows=rows, times=times))
+
+
+def newest_rows(rows: Table, last: int64, ttl: int64) -> Newest:
+    """For each entity its newest row, when that is not too old at `last`."""
+    ordered = order_by_key(rows.columns[0], boundaries_of(rows))
+    times = boundaries_of(rows)
+    mut found: list[int64] = []
+    mut expired = 0
+    for entity in range(len(ordered.starts) - 1):
+        row = ordered.rows[ordered.starts[entity + 1] - 1]
+        if last - times[row] <= ttl:
+            found.append(row)
+        else:
+            expired += 1
+    return Newest(rows=found, expired=expired)
+
+
+class Newest:
+    rows: list[int64]
+    expired: int64
+
+
+public def materialize(state: mut State, root: str, at: int64) -> Result[str, Fault]:
+    """Brings what is online up to the boundary of a view."""
+    requires 0 <= at and at < len(state.registry.views)
+    view view = state.registry.views[at].view
+    name = view.name.clone()
+    version = view.version
+    ttl = view.ttl
+    partition = max(view.partition, 1)
+    last = state.views[at].boundary
+    if last < 0:
+        return Result.Err(fault(Trouble.Empty))
+    # The rows from before, when they are of the same history, and then those
+    # that are newer than them.
+    mut rows = try no_rows(state, at)
+    mut before = -1
+    mut old_file = ""
+    for online in state.views[at].online:
+        old_file = online.file.name.clone()
+        if online.epoch == state.views[at].epoch:
+            if online.boundary == last:
+                return Result.Ok(f"rows={online.file.rows} updated=0 expired=0")
+            before = online.boundary
+            rows = try read_rows(f"{root}/online/{old_file}", rows)
+    mut updated = 0
+    for number in numbers_from(state.views[at].parts, max(before + 1, 0) // partition):
+        more = try read_partition(state, root, at, number)
+        times = boundaries_of(more)
+        newer = [row for row in range(len(times)) if times[row] > before]
+        updated += len(newer)
+        rows.append(more.take(newer))
+    newest = newest_rows(rows, last, ttl)
+    table = rows.take(newest.rows)
+    file_name = f"{view_directory(view)}-{state.next_number()}.col"
+    size = try write_table(f"{root}/online/{file_name}", table)
+    file = DataFile(name=file_name, rows=table.rows, size=size)
+    try commit(state, root, Record.Materialize(name, version, last, file))
+    if old_file != "":
+        try remove_file(root, f"online/{old_file}")
+    return Result.Ok(f"rows={table.rows} updated={updated} expired={newest.expired}")

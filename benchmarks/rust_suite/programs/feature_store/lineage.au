@@ -1,0 +1,176 @@
+# What features are made of and who uses them, SPEC.md section 13.
+from columns import type_name
+from events import names_in
+from faults import Fault
+from faults import Trouble
+from faults import fault
+from registry import KnownView
+from registry import Registry
+from registry import output_place
+from syntax import Making
+from syntax import Output
+from syntax import Use
+from syntax import View
+
+
+class Closure:
+    """For each output of a view the names of all outputs that it is made of,
+    directly or not."""
+    sources: list[list[str]]
+
+
+def names_used(output: Output) -> list[str]:
+    """The names in a derived value."""
+    mut names: list[str] = []
+    match output.making:
+        case Making.Derived(value):
+            names_in(value, names)
+        case Making.Feature(_):
+            pass
+    return names
+
+
+def closure_of(view: View) -> Closure:
+    """An output only uses those before it, so one pass is enough."""
+    mut found: list[list[str]] = []
+    for output in view.outputs:
+        mut names: list[str] = []
+        for used in names_used(output):
+            place = output_place(view, used)
+            if not names.contains(used):
+                names.append(used.clone())
+            if place >= 0 and place < len(found):
+                for name in found[place]:
+                    if not names.contains(name):
+                        names.append(name.clone())
+        found.append(names)
+    return Closure(sources=found)
+
+
+def fields_behind(view: View, names: list[str]) -> list[str]:
+    """The fields that some outputs use, and those in `where`."""
+    mut found: list[str] = []
+    for condition in view.filter:
+        names_in(condition, found)
+    for output in view.outputs:
+        match output.making:
+            case Making.Feature(aggregate):
+                if names.contains(output.name) and aggregate.field != "":
+                    found.append(aggregate.field.clone())
+            case Making.Derived(_):
+                pass
+    return found
+
+
+def shown(view: View, name: str) -> str:
+    return f"{view.name}@{view.version}.{name}"
+
+
+def answers_with(used: Use, names: list[str]) -> bool:
+    """Whether a service gives out one of these outputs."""
+    if used.chosen.is_empty():
+        return not names.is_empty()
+    for name in used.chosen:
+        if names.contains(name):
+            return true
+    return false
+
+
+class Reached:
+    """The outputs of one version of a view that something flows into."""
+    view: str
+    version: int64
+    names: list[str]
+
+
+def service_lines(registry: Registry, reached: list[Reached]) -> str:
+    """The services that give out something of what was reached."""
+    mut lines = ""
+    for service in registry.services:
+        mut is_reached = false
+        for used in service.uses:
+            for one in reached:
+                if one.view == used.view and one.version == used.version:
+                    is_reached = is_reached or answers_with(used, one.names)
+        if is_reached:
+            lines += f"to service {service.name}\n"
+    return lines
+
+
+def feature_lines(
+    registry: Registry,
+    known: KnownView,
+    name: str,
+) -> Result[str, Fault]:
+    """The lineage of one output of a view."""
+    view view = known.view
+    place = output_place(view, name)
+    from_place = registry.source_place(view.source)
+    if place < 0 or from_place < 0:
+        return Result.Err(fault(Trouble.Unknown))
+    closure = closure_of(view)
+    behind = closure.sources[place].copy()
+    mut lines = f"feature {shown(view, name)} {type_name(known.types[place])}\n"
+    for output in view.outputs:
+        if behind.contains(output.name):
+            lines += f"from feature {shown(view, output.name)}\n"
+    mut made_of = behind.copy()
+    made_of.append(name.clone())
+    fields = fields_behind(view, made_of)
+    view source = registry.sources[from_place]
+    for column in try registry.source_columns(source):
+        if fields.contains(column.name):
+            lines += f"from field {source.name}.{column.name}\n"
+    mut reached = [name.clone()]
+    for i in range(len(view.outputs)):
+        if closure.sources[i].contains(name):
+            lines += f"to feature {shown(view, view.outputs[i].name)}\n"
+            reached.append(view.outputs[i].name.clone())
+    ends = [Reached(view=view.name.clone(), version=view.version, names=reached)]
+    return Result.Ok(lines + service_lines(registry, ends))
+
+
+def field_lines(registry: Registry, source: str, field: str) -> Result[str, Fault]:
+    """The lineage of a field of a source."""
+    place = registry.source_place(source)
+    if place < 0:
+        return Result.Err(fault(Trouble.Unknown))
+    mut lines = ""
+    for column in try registry.source_columns(registry.sources[place]):
+        if column.name == field:
+            lines = f"field {source}.{field} {type_name(column.type)}\n"
+    if lines == "":
+        return Result.Err(fault(Trouble.Unknown))
+    mut reached: list[Reached] = []
+    for known in registry.views:
+        view view = known.view
+        if view.source != source:
+            continue
+        closure = closure_of(view)
+        mut names: list[str] = []
+        for i in range(len(view.outputs)):
+            name = view.outputs[i].name.clone()
+            mut made_of = closure.sources[i].copy()
+            made_of.append(name.clone())
+            if fields_behind(view, made_of).contains(field):
+                lines += f"to feature {shown(view, name)}\n"
+                names.append(name)
+        reached.append(
+            Reached(view=view.name.clone(), version=view.version, names=names)
+        )
+    return Result.Ok(lines + service_lines(registry, reached))
+
+
+public def lineage(
+    registry: Registry,
+    owner: str,
+    version: int64,
+    name: str,
+) -> Result[str, Fault]:
+    """The lines about an output of a view, or about a field of a source."""
+    place = registry.view_place(owner, version)
+    if place >= 0:
+        return feature_lines(registry, registry.views[place], name)
+    if version != 0:
+        return Result.Err(fault(Trouble.Unknown))
+    return field_lines(registry, owner, name)

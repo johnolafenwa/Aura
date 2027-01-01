@@ -1,0 +1,271 @@
+# The checks of new definitions, SPEC.md section 5. They run in the order that
+# the specification gives, and the first error counts.
+from columns import Type
+from faults import Fault
+from faults import Trouble
+from faults import detailed
+from faults import fault
+from printing import definition_text
+from printing import entity_text
+from printing import service_text
+from printing import source_text
+from printing import view_text
+from registry import Registry
+from registry import answers_of
+from registry import output_place
+from registry import output_type
+from syntax import Definition
+from syntax import Entity
+from syntax import Making
+from syntax import Output
+from syntax import Service
+from syntax import Source
+from syntax import Use
+from syntax import View
+from syntax import is_feature
+from typing import Scope
+from typing import check
+from typing import check_default
+from typing import is_event_function
+from typing import new_scope
+
+
+public enum Change:
+    New
+    Changed
+    Unchanged
+
+
+public class Accepted:
+    """A definition that is right: what to call it, how it stands to the
+    registry, and its canonical text."""
+    public label: str
+    public change: Change
+    public text: str
+
+
+public def accept(
+    registry: mut Registry,
+    given: own Definition,
+) -> Result[Accepted, Fault]:
+    """Checks a definition and puts it in force."""
+    subject = subject_of(given)
+    match own checked(registry, given):
+        case Result.Ok(accepted):
+            return Result.Ok(accepted)
+        case Result.Err(found):
+            return Result.Err(detailed(found.trouble, subject))
+
+
+def subject_of(definition: Definition) -> str:
+    return match definition:
+        case Definition.OfEntity(entity): f"entity {entity.name}"
+        case Definition.OfSource(source): f"source {source.name}"
+        case Definition.OfView(view): f"view {view.name}"
+        case Definition.OfService(service): f"service {service.name}"
+
+
+def checked(registry: mut Registry, given: own Definition) -> Result[Accepted, Fault]:
+    definition = try with_versions(registry, given)
+    change = match definition:
+        case Definition.OfEntity(entity): try check_entity(registry, entity)
+        case Definition.OfSource(source): try check_source(registry, source)
+        case Definition.OfView(view): try check_view(registry, view)
+        case Definition.OfService(service): try check_service(registry, service)
+    mut label = subject_of(definition)
+    match definition:
+        case Definition.OfView(view):
+            label = f"view {view.name}@{view.version}"
+        case _:
+            pass
+    text = definition_text(definition)
+    if change != Change.Unchanged:
+        try registry.install(definition)
+    return Result.Ok(Accepted(label=label, change=change, text=text))
+
+
+def fail_when(condition: bool, trouble: Trouble) -> Result[None, Fault]:
+    if condition:
+        return Result.Err(fault(trouble))
+    return Result.Ok(None)
+
+
+# Entities and sources, which never change.
+
+
+def compared(old: str, new: str) -> Result[Change, Fault]:
+    if old != new:
+        return Result.Err(fault(Trouble.Immutable))
+    return Result.Ok(Change.Unchanged)
+
+
+def check_entity(registry: Registry, entity: Entity) -> Result[Change, Fault]:
+    for known in registry.entities:
+        if known.name == entity.name:
+            return compared(entity_text(known), entity_text(entity))
+    return Result.Ok(Change.New)
+
+
+def check_source(registry: Registry, source: Source) -> Result[Change, Fault]:
+    mut names: list[str] = []
+    for entity in source.entities:
+        _ = try registry.entity_type(entity.entity)
+        try fail_when(names.contains(entity.entity), Trouble.Duplicate)
+        names.append(entity.entity.clone())
+    mut columns = ["late"]
+    for field in try registry.source_columns(source):
+        try fail_when(columns.contains(field.name), Trouble.Duplicate)
+        columns.append(field.name.clone())
+    place = registry.source_place(source.name)
+    if place < 0:
+        return Result.Ok(Change.New)
+    return compared(source_text(registry.sources[place]), source_text(source))
+
+
+# Views, of which a new version may come.
+
+
+def check_view(registry: Registry, view: View) -> Result[Change, Fault]:
+    place = registry.source_place(view.source)
+    if place < 0:
+        return Result.Err(fault(Trouble.Unknown))
+    view source = registry.sources[place]
+    mut has_entity = false
+    for entity in source.entities:
+        has_entity = has_entity or entity.entity == view.entity
+    try fail_when(not has_entity, Trouble.Unknown)
+    if view.every <= 0 or view.ttl == 0 or view.partition == 0:
+        return Result.Err(fault(Trouble.Window))
+    try fail_when(view.partition % view.every != 0, Trouble.Window)
+    fields = try registry.field_scope(source)
+    try check_filter(view, source.time, fields)
+    mut scope = new_scope()
+    mut has_feature = false
+    for output in view.outputs:
+        type = try check_output(output, view, fields, scope)
+        has_feature = has_feature or is_feature(output)
+        scope.add(output.name.clone(), type)
+    try fail_when(not has_feature, Trouble.Empty)
+    return check_version(registry, view)
+
+
+def check_filter(view: View, time: str, fields: Scope) -> Result[None, Fault]:
+    """`where` sees the time of an event too."""
+    mut scope = new_scope()
+    for i in range(len(fields.names)):
+        scope.add(fields.names[i].clone(), fields.types[i])
+    scope.add(time.clone(), Type.Time)
+    for condition in view.filter:
+        try fail_when(try check(condition, scope) != Type.Bool, Trouble.Type)
+    return Result.Ok(None)
+
+
+def check_output(
+    output: Output,
+    view: View,
+    fields: Scope,
+    scope: Scope,
+) -> Result[Type, Fault]:
+    """The type of an output, when nothing is wrong with it. `scope` holds the
+    outputs before it."""
+    requires view.every >= 1
+    taken = scope.place_of(output.name) >= 0
+    reserved = output.name == view.entity or output.name == "time"
+    try fail_when(taken or reserved, Trouble.Duplicate)
+    match output.making:
+        case Making.Feature(aggregate):
+            try fail_when(not is_event_function(aggregate.function), Trouble.Unknown)
+            window = aggregate.window
+            try fail_when(window <= 0 or window % view.every != 0, Trouble.Window)
+        case Making.Derived(_):
+            pass
+    type = try output_type(output, fields, scope)
+    try check_default(output.fallback, type)
+    return Result.Ok(type)
+
+
+def check_version(registry: Registry, view: View) -> Result[Change, Fault]:
+    place = registry.view_place(view.name, view.version)
+    if place >= 0:
+        same = view_text(registry.views[place].view) == view_text(view)
+        try fail_when(not same, Trouble.Version)
+        return Result.Ok(Change.Unchanged)
+    newest = registry.view_place(view.name, 0)
+    if newest >= 0 and registry.views[newest].view.version > view.version:
+        return Result.Err(fault(Trouble.Version))
+    return Result.Ok(Change.New)
+
+
+# Services, which may change.
+
+
+def with_versions(
+    registry: Registry,
+    definition: own Definition,
+) -> Result[Definition, Fault]:
+    """A service with the version of each view that it uses. Anything else stays
+    as it is."""
+    match own definition:
+        case Definition.OfService(service):
+            uses = try checked_uses(registry, service.uses)
+            pinned = Service(name=service.name, uses=uses, derived=service.derived)
+            return Result.Ok(Definition.OfService(pinned))
+        case Definition.OfEntity(entity):
+            return Result.Ok(Definition.OfEntity(entity))
+        case Definition.OfSource(source):
+            return Result.Ok(Definition.OfSource(source))
+        case Definition.OfView(view):
+            return Result.Ok(Definition.OfView(view))
+
+
+def checked_uses(registry: Registry, uses: list[Use]) -> Result[list[Use], Fault]:
+    mut names: list[str] = []
+    mut found: list[Use] = []
+    for used in uses:
+        place = registry.view_place(used.view, used.version)
+        if place < 0:
+            return Result.Err(fault(Trouble.Unknown))
+        try fail_when(names.contains(used.view), Trouble.Duplicate)
+        names.append(used.view.clone())
+        view known = registry.views[place].view
+        mut chosen: list[str] = []
+        for name in used.chosen:
+            try fail_when(output_place(known, name) < 0, Trouble.Unknown)
+            try fail_when(chosen.contains(name), Trouble.Duplicate)
+            chosen.append(name.clone())
+        version = known.version
+        found.append(Use(view=used.view.clone(), version=version, chosen=chosen))
+    try fail_when(found.is_empty(), Trouble.Empty)
+    return Result.Ok(found)
+
+
+def check_service(registry: Registry, service: Service) -> Result[Change, Fault]:
+    """The uses were looked at before."""
+    chosen = Service(name="", uses=copied_uses(service.uses), derived=[])
+    mut scope = new_scope()
+    for answer in try answers_of(registry, chosen):
+        scope.add(answer.name.clone(), answer.type)
+    for output in service.derived:
+        try fail_when(scope.place_of(output.name) >= 0, Trouble.Duplicate)
+        type = try output_type(output, new_scope(), scope)
+        try check_default(output.fallback, type)
+        scope.add(output.name.clone(), type)
+    place = registry.service_place(service.name)
+    if place < 0:
+        return Result.Ok(Change.New)
+    if service_text(registry.services[place]) == service_text(service):
+        return Result.Ok(Change.Unchanged)
+    return Result.Ok(Change.Changed)
+
+
+def copied_uses(uses: list[Use]) -> list[Use]:
+    mut found: list[Use] = []
+    for used in uses:
+        found.append(
+            Use(
+                view=used.view.clone(),
+                version=used.version,
+                chosen=used.chosen.copy(),
+            )
+        )
+    return found

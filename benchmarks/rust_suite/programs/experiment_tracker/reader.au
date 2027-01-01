@@ -1,0 +1,124 @@
+# The tokens of one statement, read from left to right by the parsers.
+from faults import Fault
+from tokens import Kind
+from tokens import Token
+from units import LIMIT
+from units import NAN
+from units import Number
+from values import Parameter
+
+
+public class Reader:
+    found: list[Token]
+    # Always below `len(found)`.
+    at: int64
+
+    public def peek(self) -> Kind:
+        return self.found[self.at].kind
+
+    public def step(mut self):
+        """Moves past a token. The last one, `End`, stays."""
+        if self.at + 1 < len(self.found):
+            self.at += 1
+
+    public def accept(mut self, kind: Kind) -> bool:
+        """Takes the next token if it is of this kind."""
+        if self.peek() != kind:
+            return false
+        self.step()
+        return true
+
+    public def expect(mut self, kind: Kind) -> Result[None, Fault]:
+        if self.accept(kind):
+            return Result.Ok(None)
+        return Result.Err(Fault.Syntax)
+
+    public def is_word(self, word: str) -> bool:
+        """Whether the next token is this name. The words of statements are
+        names like any other."""
+        return self.peek() == Kind.Name and self.found[self.at].text == word
+
+    public def accept_word(mut self, word: str) -> bool:
+        if not self.is_word(word):
+            return false
+        self.step()
+        return true
+
+    public def expect_word(mut self, word: str) -> Result[None, Fault]:
+        if self.accept_word(word):
+            return Result.Ok(None)
+        return Result.Err(Fault.Syntax)
+
+    def taken_text(mut self, kind: Kind) -> Result[str, Fault]:
+        if self.peek() != kind:
+            return Result.Err(Fault.Syntax)
+        found = self.found[self.at].text.clone()
+        self.step()
+        return Result.Ok(found)
+
+    public def name(mut self) -> Result[str, Fault]:
+        return self.taken_text(Kind.Name)
+
+    public def text(mut self) -> Result[str, Fault]:
+        return self.taken_text(Kind.Text)
+
+    # Numbers.
+
+    public def number(mut self) -> Result[Number, Fault]:
+        if self.peek() != Kind.Number:
+            return Result.Err(Fault.Syntax)
+        found = self.found[self.at].number
+        self.step()
+        return Result.Ok(found)
+
+    public def between(mut self, low: int64, high: int64) -> Result[int64, Fault]:
+        """A whole number between two limits."""
+        ensures match result:
+            case Result.Ok(value): low <= value and value <= high
+            case Result.Err(_): true
+        if self.peek() == Kind.Number and self.found[self.at].number.whole < 0:
+            return Result.Err(Fault.Syntax)
+        value = (try self.number()).whole
+        if value < low or value > high:
+            return Result.Err(Fault.Range)
+        return Result.Ok(value)
+
+    public def whole(mut self) -> Result[int64, Fault]:
+        ensures match result:
+            case Result.Ok(value): 0 <= value and value <= 1000000000000000000
+            case Result.Err(_): true
+        return self.between(0, LIMIT)
+
+    public def units(mut self) -> Result[int64, Fault]:
+        """The units of a number that may have a `-` in front."""
+        is_negative = self.accept(Kind.Minus)
+        found = (try self.number()).units
+        if found == NAN:
+            return Result.Err(Fault.Range)
+        return Result.Ok(-found if is_negative else found)
+
+    public def literal(mut self) -> Result[Parameter, Fault]:
+        if self.peek() == Kind.Text:
+            return Result.Ok(Parameter.Text(try self.text()))
+        if self.accept_word("true"):
+            return Result.Ok(Parameter.Flag(true))
+        if self.accept_word("false"):
+            return Result.Ok(Parameter.Flag(false))
+        return Result.Ok(Parameter.Number(try self.units()))
+
+    public def literals(mut self) -> Result[list[Parameter], Fault]:
+        """`(literal, ...)`."""
+        try self.expect(Kind.Open)
+        mut found: list[Parameter] = []
+        while true:
+            found.append(try self.literal())
+            if not self.accept(Kind.Comma):
+                break
+        try self.expect(Kind.Close)
+        return Result.Ok(found)
+
+
+public def new_reader(tokens: own list[Token]) -> Result[Reader, Fault]:
+    if tokens.is_empty():
+        return Result.Err(Fault.Syntax)
+    return Result.Ok(Reader(found=tokens, at=0))

@@ -1,0 +1,3 @@
+entity e: int;
+source s { time t;
+}

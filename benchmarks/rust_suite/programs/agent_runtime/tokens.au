@@ -1,4 +1,5 @@
 # Cuts scripts into tokens, SPEC.md section 3.
+import math
 from letters import NEWLINE
 from letters import continues_name
 from letters import digits_end
@@ -120,7 +121,7 @@ class Scanner:
                 return Result.Err(self.line)
             last = digits_end(self.data, end + 1)
             text = self.take(last)
-            number = rounded(parse_float64(text).unwrap_or(0.0))
+            number = rounded(parse_float64(text).unwrap_or(math.inf))
             if number is None or continues_name(self.byte_at(self.at)):
                 return Result.Err(self.line)
             mut token = self.plain(Kind.Real, "")

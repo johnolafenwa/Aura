@@ -1,0 +1,185 @@
+# The records of the journal, SPEC.md section 8.
+from binary import Cursor
+from binary import append_count
+from binary import append_text
+from binary import append_zigzag
+from binary import corrupt
+from faults import Fault
+
+
+public class DataFile:
+    """A columnar file. The name has no directory, and is empty when there is
+    no file."""
+    public name: str
+    public rows: int64
+    public size: int64
+
+    public def copied(self) -> DataFile:
+        return DataFile(name=self.name.clone(), rows=self.rows, size=self.size)
+
+
+public class Batch:
+    """The events of one ingested file."""
+    public name: str
+    public late: int64
+    public file: DataFile
+
+
+public class Part:
+    """A file with rows of one partition of a view."""
+    public number: int64
+    public file: DataFile
+
+    public def copied(self) -> Part:
+        return Part(number=self.number, file=self.file.copied())
+
+
+public class OnlineFile:
+    """The newest rows of a view at a boundary."""
+    public boundary: int64
+    public epoch: int64
+    public file: DataFile
+
+
+public enum Record:
+    Define(texts: list[str])
+    Ingest(source: str, batch: Batch, watermark: int64)
+    Compute(view: str, version: int64, boundary: int64, parts: list[Part])
+    Backfill(view: str, version: int64, first: int64, parts: list[Part])
+    Compact(view: str, version: int64, parts: list[Part])
+    Materialize(view: str, version: int64, boundary: int64, file: DataFile)
+    Serve(service: str, file: DataFile)
+
+
+# The kind of a record with the whole state, which `checkpoint` writes.
+public CHECKPOINT: int64 = 8
+
+
+# Writing.
+
+
+def add_count(data: mut list[uint8], value: int64):
+    """Counts are never negative. The verifier does not see that for those in
+    lists of objects."""
+    append_count(data, max(value, 0))
+
+
+public def append_file(data: mut list[uint8], file: DataFile):
+    append_text(data, file.name)
+    add_count(data, file.rows)
+    add_count(data, file.size)
+
+
+public def append_parts(data: mut list[uint8], parts: list[Part]):
+    add_count(data, len(parts))
+    for part in parts:
+        add_count(data, part.number)
+        append_file(data, part.file)
+
+
+public def append_batch(data: mut list[uint8], batch: Batch):
+    append_text(data, batch.name)
+    add_count(data, batch.file.rows)
+    add_count(data, batch.late)
+
+
+def append_view(data: mut list[uint8], kind: uint8, name: str, version: int64):
+    data.append(kind)
+    append_text(data, name)
+    add_count(data, version)
+
+
+public def record_body(record: Record) -> list[uint8]:
+    mut data: list[uint8] = []
+    match record:
+        case Record.Define(texts):
+            data.append(1)
+            add_count(data, len(texts))
+            for text in texts:
+                append_text(data, text)
+        case Record.Ingest(source, batch, watermark):
+            data.append(2)
+            append_text(data, source)
+            append_batch(data, batch)
+            append_zigzag(data, watermark)
+            append_text(data, batch.file.name)
+            add_count(data, batch.file.size)
+        case Record.Compute(view_name, version, boundary, parts):
+            append_view(data, 3, view_name, version)
+            add_count(data, boundary)
+            append_parts(data, parts)
+        case Record.Backfill(view_name, version, first, parts):
+            append_view(data, 4, view_name, version)
+            add_count(data, first)
+            append_parts(data, parts)
+        case Record.Compact(view_name, version, parts):
+            append_view(data, 5, view_name, version)
+            append_parts(data, parts)
+        case Record.Materialize(view_name, version, boundary, file):
+            append_view(data, 6, view_name, version)
+            add_count(data, boundary)
+            append_file(data, file)
+        case Record.Serve(service, file):
+            data.append(7)
+            append_text(data, service)
+            append_file(data, file)
+    return data
+
+
+# Reading.
+
+
+public def read_file(cursor: mut Cursor) -> Result[DataFile, Fault]:
+    name = try cursor.text()
+    rows = try cursor.count()
+    size = try cursor.count()
+    return Result.Ok(DataFile(name=name, rows=rows, size=size))
+
+
+public def read_parts(cursor: mut Cursor) -> Result[list[Part], Fault]:
+    count = try cursor.items()
+    mut found: list[Part] = []
+    for _ in range(count):
+        number = try cursor.count()
+        found.append(Part(number=number, file=try read_file(cursor)))
+    return Result.Ok(found)
+
+
+public def read_texts(cursor: mut Cursor) -> Result[list[str], Fault]:
+    count = try cursor.items()
+    mut found: list[str] = []
+    for _ in range(count):
+        found.append(try cursor.text())
+    return Result.Ok(found)
+
+
+public def read_record(cursor: mut Cursor, kind: int64) -> Result[Record, Fault]:
+    """The fields behind the kind of a record."""
+    if kind == 1:
+        return Result.Ok(Record.Define(try read_texts(cursor)))
+    if kind < 1 or kind > 7:
+        return Result.Err(corrupt())
+    name = try cursor.text()
+    if kind == 2:
+        batch_name = try cursor.text()
+        rows = try cursor.count()
+        late = try cursor.count()
+        watermark = try cursor.zigzag()
+        file_name = try cursor.text()
+        size = try cursor.count()
+        file = DataFile(name=file_name, rows=rows, size=size)
+        batch = Batch(name=batch_name, late=late, file=file)
+        return Result.Ok(Record.Ingest(name, batch, watermark))
+    if kind == 7:
+        return Result.Ok(Record.Serve(name, try read_file(cursor)))
+    version = try cursor.count()
+    if kind == 5:
+        return Result.Ok(Record.Compact(name, version, try read_parts(cursor)))
+    number = try cursor.count()
+    if kind == 6:
+        file = try read_file(cursor)
+        return Result.Ok(Record.Materialize(name, version, number, file))
+    parts = try read_parts(cursor)
+    if kind == 3:
+        return Result.Ok(Record.Compute(name, version, number, parts))
+    return Result.Ok(Record.Backfill(name, version, number, parts))

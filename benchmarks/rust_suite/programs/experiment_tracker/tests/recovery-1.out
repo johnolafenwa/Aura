@@ -1,0 +1,80 @@
+projects=0 runs=0 sweeps=0 points=0 segments=0 stored=0 logged=12
+epoch=1 points=0 bytes=0
+epoch=2 points=0 bytes=0
+objects=0 segments=0 bytes=0
+records=0 dropped=0
+ok
+run=1
+ok
+ok
+ok
+ok
+ok
+ok
+projects=1 runs=1 sweeps=0 points=4 segments=0 stored=0 logged=164
+records=8 dropped=0
+run 1
+project p
+name "one"
+state running
+created 1000
+param a 1
+param f false
+param s "text"
+tag t "x"
+metric m points=4 nans=1 last=3
+epoch=3 points=4 bytes=86
+projects=1 runs=1 sweeps=0 points=4 segments=1 stored=86 logged=12
+records=0 dropped=0
+run 1
+project p
+name "one"
+state running
+created 1000
+param a 1
+param f false
+param s "text"
+tag t "x"
+metric m points=4 nans=1 last=3
+error: order
+ok
+ok
+ok
+version=1 size=4 hash=6ca7ea2feefc
+version=2 size=5 hash=804f51f71254
+run=2
+ok
+epoch=4 points=4 bytes=201
+ok
+ok
+ok
+runs=1
+projects=1 runs=1 sweeps=0 points=8 segments=2 stored=287 logged=76
+run 1
+project p
+name "one"
+state running
+created 1000
+param a 1
+param f false
+param s "text"
+tag t "x"
+metric m points=7 nans=1 last=6
+metric n points=1 nans=0 last=4
+artefact "x" versions=2
+records=4 dropped=0
+id,metric.m.count,metric.m.sum,metric.m.std,metric.m.median,metric.m.at(5),metric.m.first,metric.n
+1,6,25.5,2.231405,4.5,6,1,1
+epoch=5 points=8 bytes=147
+projects=1 runs=1 sweeps=0 points=8 segments=1 stored=147 logged=12
+records=0 dropped=0
+step,value
+0,1
+1,2
+3,4
+4,5
+5,6
+6,7.5
+objects=0 segments=0 bytes=0
+projects=1 runs=1 sweeps=0 points=8 segments=1 stored=147 logged=12
+status 0

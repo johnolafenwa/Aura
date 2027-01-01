@@ -1,0 +1,1 @@
+service s { feature f = count() over 1h; }
