@@ -17787,3 +17787,20 @@ def main():
     .expect("runs");
     assert_eq!(output.stdout, "[3, 7]\n[3]\n");
 }
+
+#[test]
+fn slots_are_apart_only_when_both_places_name_them() {
+    for (left, right, apart) in [
+        ("nodes.[sel:?].maybe.opt", "nodes.[sel:i:1].kind", true),
+        ("nodes.[sel:i:0].maybe", "nodes.[sel:i:1].maybe", true),
+        ("nodes.[sel:?].maybe.opt", "nodes.[sel:i:1].maybe", false),
+        ("nodes.[sel:?].maybe", "nodes.[sel:?].maybe", false),
+        ("nodes.[sel:i:0].maybe", "nodes", false),
+        // One place names no slot, so it may lie in the same one.
+        ("nodes.[sel:i:0].maybe", "nodes.kind", false),
+        ("node.maybe", "node.kind", true),
+    ] {
+        assert_eq!(slots_are_apart(left, right), apart, "{left} and {right}");
+        assert_eq!(slots_are_apart(right, left), apart, "{right} and {left}");
+    }
+}

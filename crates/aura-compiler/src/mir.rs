@@ -4581,6 +4581,8 @@ impl ValidatedCallable {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct ValidatedUnionTagFact {
     sources: std::sync::Arc<[String]>,
+    /// The tested place, spelled through the slots of its element loans.
+    slots: std::sync::Arc<[String]>,
     union_type: Type,
     member_index: usize,
 }
@@ -4588,6 +4590,8 @@ struct ValidatedUnionTagFact {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct ValidatedEnumVariantFact {
     sources: std::sync::Arc<[String]>,
+    /// The tested place, spelled through the slots of its element loans.
+    slots: std::sync::Arc<[String]>,
     enum_type: Type,
     variant_name: String,
 }
@@ -4725,6 +4729,22 @@ fn loan_footprints_overlap(left: &str, right: &str) -> bool {
     })
 }
 
+/// Whether two places spelled through element slots lie in different slots or
+/// different fields. Where only one of them names a slot, the other does not
+/// say which element it is in, and they may be the same.
+fn slots_are_apart(left: &str, right: &str) -> bool {
+    for (left, right) in left.split('.').zip(right.split('.')) {
+        if left == right {
+            continue;
+        }
+        return match (left.starts_with("[sel:"), right.starts_with("[sel:")) {
+            (true, true) if left == ANY_SLOT || right == ANY_SLOT => continue,
+            (left, right) => left == right,
+        };
+    }
+    false
+}
+
 fn validated_sorted_sources_overlap(left: &[String], right: &[String]) -> bool {
     // The merge below needs an order no slot known only at run time keeps.
     if left
@@ -4803,6 +4823,28 @@ fn validated_loan_sources(
     sources.sort();
     sources.dedup();
     Ok(sources)
+}
+
+/// `place` spelled through the slots its loan selects, as the overlap rule
+/// sees it. A place that is no part of an element loan is its `sources`.
+fn validated_slots(
+    place: &str,
+    sources: &[String],
+    state: &ValidatedLoanState,
+) -> std::sync::Arc<[String]> {
+    let (root, suffix) = place.split_once('.').unwrap_or((place, ""));
+    match state
+        .loans
+        .get(root)
+        .and_then(|loan| loan.footprints.as_ref())
+    {
+        Some(footprints) if suffix.is_empty() => footprints.clone(),
+        Some(footprints) => footprints
+            .iter()
+            .map(|footprint| format!("{footprint}.{suffix}"))
+            .collect(),
+        None => sources.into(),
+    }
 }
 
 /// `validated_loan_sources`, spelled through the element steps of any
@@ -6911,6 +6953,7 @@ fn validated_union_tag_fact(
 ) -> std::result::Result<ValidatedUnionTagFact, String> {
     let sources = validated_physical_sources(place, state)?;
     Ok(ValidatedUnionTagFact {
+        slots: validated_slots(place, &sources, state),
         sources: sources.into(),
         union_type: union_type.clone(),
         member_index,
@@ -6925,10 +6968,12 @@ fn validate_active_union_payload_projection(
 ) -> std::result::Result<(), String> {
     for (base, member_index) in union_payload_bases(place) {
         let sources = validated_physical_sources(&base, state)?;
+        let slots = validated_slots(&base, &sources, state);
         let union_type = context.place_type(function, &base)?;
         if !state.active_union_tags.iter().any(|fact| {
             fact.member_index == member_index
                 && fact.sources.as_ref() == sources.as_slice()
+                && fact.slots == slots
                 && union_type.as_ref() == Some(&fact.union_type)
         }) {
             return Err(format!(
@@ -7150,6 +7195,7 @@ fn validated_enum_variant_fact(
 ) -> std::result::Result<ValidatedEnumVariantFact, String> {
     let sources = validated_physical_sources(place, state)?;
     Ok(ValidatedEnumVariantFact {
+        slots: validated_slots(place, &sources, state),
         sources: sources.into(),
         enum_type: enum_type.clone(),
         variant_name: variant_name.to_owned(),
@@ -7164,10 +7210,12 @@ fn validate_active_enum_payload_projection(
 ) -> std::result::Result<(), String> {
     for (base, variant_name, _) in enum_payload_bases(place) {
         let sources = validated_physical_sources(&base, state)?;
+        let slots = validated_slots(&base, &sources, state);
         let enum_type = context.place_type(function, &base)?;
         if !state.active_enum_variants.iter().any(|fact| {
             fact.variant_name == variant_name
                 && fact.sources.as_ref() == sources.as_slice()
+                && fact.slots == slots
                 && enum_type.as_ref() == Some(&fact.enum_type)
         }) {
             return Err(format!(
@@ -7263,36 +7311,54 @@ fn validate_resolved_root_authority(
 }
 
 fn invalidate_union_facts_for_place(place: &str, state: &mut ValidatedLoanState) {
+    invalidate_union_facts_for_write(place, place, state);
+}
+
+/// Ends the facts a write to `place` may change. `written` is the place as the
+/// write spells it, which for a write through an element loan names the slot.
+fn invalidate_union_facts_for_write(place: &str, written: &str, state: &mut ValidatedLoanState) {
     let resolved =
         validated_loan_sources(place, &state.loans).unwrap_or_else(|_| vec![place.to_owned()]);
-    state.active_union_tags.retain(|fact| {
-        !fact.sources.iter().any(|source| {
-            resolved.iter().any(|changed| {
-                // Writing inside the proven payload cannot change the tag:
-                // a narrowed compound assignment keeps its proof.
-                let inside_payload = changed
-                    .strip_prefix(source.as_str())
-                    .and_then(|rest| rest.strip_prefix('.'))
-                    .is_some_and(|rest| {
-                        rest.strip_prefix(UNION_PAYLOAD_PROJECTION_PREFIX)
-                            .and_then(|index| {
-                                index
-                                    .split('.')
-                                    .next()
-                                    .and_then(|index| index.parse::<usize>().ok())
-                            })
-                            == Some(fact.member_index)
-                    });
-                mir_place_paths_overlap(source, changed) && !inside_payload
-            })
+    let changed_slots = validated_slots(written, &resolved, state);
+    // Every element of a collection has the collection as its source. Their
+    // slots tell a write to `nodes[1].kind` from a proof about `nodes[i].maybe`.
+    let apart = |slots: &[String]| {
+        slots.iter().all(|proved| {
+            changed_slots
+                .iter()
+                .all(|changed| slots_are_apart(proved, changed))
         })
+    };
+    state.active_union_tags.retain(|fact| {
+        apart(&fact.slots)
+            || !fact.sources.iter().any(|source| {
+                resolved.iter().any(|changed| {
+                    // Writing inside the proven payload cannot change the tag:
+                    // a narrowed compound assignment keeps its proof.
+                    let inside_payload = changed
+                        .strip_prefix(source.as_str())
+                        .and_then(|rest| rest.strip_prefix('.'))
+                        .is_some_and(|rest| {
+                            rest.strip_prefix(UNION_PAYLOAD_PROJECTION_PREFIX)
+                                .and_then(|index| {
+                                    index
+                                        .split('.')
+                                        .next()
+                                        .and_then(|index| index.parse::<usize>().ok())
+                                })
+                                == Some(fact.member_index)
+                        });
+                    mir_place_paths_overlap(source, changed) && !inside_payload
+                })
+            })
     });
     state.active_enum_variants.retain(|fact| {
-        !fact.sources.iter().any(|source| {
-            resolved
-                .iter()
-                .any(|changed| mir_place_paths_overlap(source, changed))
-        })
+        apart(&fact.slots)
+            || !fact.sources.iter().any(|source| {
+                resolved
+                    .iter()
+                    .any(|changed| mir_place_paths_overlap(source, changed))
+            })
     });
     state.taken_enum_payloads.retain(|taken| {
         !taken.sources.iter().any(|source| {
@@ -9939,7 +10005,7 @@ fn validate_loan_instruction(
                     state,
                 )?;
                 let held = borrowed_origins_held_by(&destination, state)?;
-                invalidate_union_facts_for_place(&destination, state);
+                invalidate_union_facts_for_write(&destination, loan, state);
                 state
                     .authoritative_callables
                     .retain(|place, _| !mir_place_paths_overlap(place, &destination));

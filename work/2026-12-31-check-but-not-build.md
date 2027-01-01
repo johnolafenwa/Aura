@@ -200,6 +200,14 @@ an element written after the call that changes the list. An element passed as
 `mut` failed the same way; it is refused only when what holds it changes, since
 `put(rows[0], rows[0].pop())` works.
 
+## Another Field Written in an Arm of `match mut nodes[i].maybe`
+
+Found by seed 7013 of the program generator. The build's loan check forgot what
+the arm had proved about its payload when the arm wrote `nodes[1].kind`: both
+have the list as their source. Each proof now also records the slot and field it
+is about, and a write through another slot or field leaves it alone. A proof
+about one element no longer serves for another either.
+
 ## The Build That Did Not End
 
 LLVM inlines a function the compiler marked at every call, whatever its size,

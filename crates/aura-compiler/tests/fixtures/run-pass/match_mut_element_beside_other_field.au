@@ -1,0 +1,62 @@
+# An arm of `match mut nodes[i].maybe` may write another field of any element.
+# What the arm proved about its own payload still holds after that.
+class Leaf:
+    opt: int64 | None
+
+
+enum Kind:
+    Held(count: int64, text: str)
+    Empty
+
+
+class Node:
+    total: int64
+    kind: Kind
+    maybe: Leaf | None
+    spare: int64 | None
+
+
+def read(nodes: mut list[Node], n: int64) -> int64:
+    mut sum = n
+    match mut nodes[n % 2].maybe:
+        case Leaf as leaf:
+            if leaf.opt is not None:
+                match nodes[leaf.opt % 2].spare:
+                    case int64 as spare:
+                        nodes[1].total = spare
+                        nodes[1].kind = Kind.Empty
+                        sum += leaf.opt
+                    case None:
+                        nodes[0].spare = 6
+                sum += leaf.opt
+        case None:
+            pass
+    return sum + nodes[0].total
+
+
+def raise_held(nodes: mut list[Node], n: int64) -> int64:
+    mut sum = 0
+    match mut nodes[n].kind:
+        case Held(count, text):
+            nodes[1].total = 3
+            count += 1
+            nodes[0].spare = None
+            sum = count + len(text)
+        case Empty:
+            nodes[0].total += 1
+    return sum + nodes[1].total
+
+
+def main():
+    mut nodes = [
+        Node(total=1, kind=Kind.Held(4, "ab"), maybe=Leaf(opt=4), spare=None),
+        Node(total=2, kind=Kind.Held(5, "c"), maybe=None, spare=7),
+    ]
+    print(read(nodes, 0))
+    print(read(nodes, 0))
+    print(nodes[1].total)
+    print(raise_held(nodes, 0))
+    print(raise_held(nodes, 0))
+    print(raise_held(nodes, 1))
+    print(nodes[0].spare is None)
+    print(read(nodes, 1))
