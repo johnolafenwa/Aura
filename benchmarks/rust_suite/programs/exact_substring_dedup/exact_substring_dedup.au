@@ -54,7 +54,7 @@ class RollingHash:
     top: int64
     value: int64
 
-    def push(mut self, token: int64):
+    def add(mut self, token: int64):
         self.value = (self.value * self.base + token) % PRIME
 
     def roll(mut self, leaving: int64, entering: int64):
@@ -99,8 +99,8 @@ def find_repeats(
     mut first = rolling_hash(FIRST_BASE)
     mut second = rolling_hash(SECOND_BASE)
     for i in range(WINDOW):
-        first.push(tokens[i])
-        second.push(tokens[i])
+        first.add(tokens[i])
+        second.add(tokens[i])
     # Everything before this place is marked already.
     mut marked = 0
     for start in range(tokens.len() - WINDOW + 1):

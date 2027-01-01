@@ -334,7 +334,7 @@ def log_after(
 def attach(tracker: mut Tracker, segment: Segment) -> Result[None, Fault]:
     """Gives the chunks of a segment to their series. Those of deleted runs
     are left out."""
-    for entry in try segment.entries():
+    for entry in try segment.read_entries():
         match mut tracker.runs.lookup(entry.run):
             case Lookup.Found(run):
                 run.attach(entry.metric, entry.part, entry.facts)

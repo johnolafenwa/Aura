@@ -29,7 +29,7 @@ class CartPole:
 
     # Pushes the cart for a fiftieth of a second. Returns false once the pole has fallen
     # or the cart has left the track.
-    def push(mut self, right: bool) -> bool:
+    def step(mut self, right: bool) -> bool:
         force = 10.0 if right else -10.0
         sine = math.sin(self.angle)
         cosine = math.cos(self.angle)
@@ -127,7 +127,7 @@ def play(policy: Policy, rng: mut Rng) -> list[Move]:
     mut standing = true
     while standing and moves.len() < MOST_STEPS:
         move = policy.choose(game.view_state(), rng)
-        standing = game.push(move.right)
+        standing = game.step(move.right)
         moves.append(move)
     return moves
 

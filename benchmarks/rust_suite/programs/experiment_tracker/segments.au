@@ -120,7 +120,7 @@ public class Segment:
         mut cursor = Cursor(data=bytes, at=0)
         return read_chunk(cursor)
 
-    public def entries(self) -> Result[list[Entry], Fault]:
+    public def read_entries(self) -> Result[list[Entry], Fault]:
         """What the footer says, once it is checked."""
         size = self.map.len()
         if size < len(OPENING) + TRAILER:
