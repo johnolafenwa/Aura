@@ -16,7 +16,7 @@ use std::cmp::Ordering;
 
 use crate::list_elements::ListElements;
 use crate::native_runtime::{ClassLayout, OrderField};
-use crate::runtime_value::{InstanceFields, Value};
+use crate::runtime_value::Value;
 
 /// How a field orders, by the letter generated code names it with.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -132,11 +132,10 @@ fn mapped_field<'a>(element: &'a Value, path: &[&str]) -> Option<&'a Value> {
         let Value::Instance(instance) = value else {
             return None;
         };
-        value = match &instance.fields {
-            InstanceFields::Map(fields) => fields.get(*name)?,
-            fields if fields.typed().is_none() => fields.map().get(*name)?,
-            _ => return None,
-        };
+        if instance.fields.typed().is_some() {
+            return None;
+        }
+        value = instance.fields.map().get(*name)?;
     }
     Some(value)
 }
