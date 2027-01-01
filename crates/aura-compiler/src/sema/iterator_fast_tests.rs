@@ -289,7 +289,7 @@ fn an_error_refuses_the_generator_it_is_in_once() {
          def main():\n    for x in made(3):\n        print(x)\n",
     );
     let facts = Facts::default();
-    let mut refuse = |line: Option<usize>| {
+    let refuse = |line: Option<usize>| {
         let error = match line {
             Some(line) => Diagnostic::at(Span::new(line, 1), "a fault"),
             None => Diagnostic::new("no place"),
