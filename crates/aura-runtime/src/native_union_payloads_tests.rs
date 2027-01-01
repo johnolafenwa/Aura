@@ -181,3 +181,31 @@ fn a_lent_union_gives_its_tag_and_one_word() {
         assert_eq!(word, 77);
     }
 }
+
+#[test]
+fn a_lent_union_gives_text_a_box_and_refuses_a_wide_integer() {
+    let mut word = 0i64;
+    unsafe {
+        // SAFETY: each box is new and owned by this thread. Text lies in the
+        // union itself until the first read lends it.
+        let text = held(Value::string("text"));
+        aura_direct_retain_value(text);
+        assert_eq!(aura_direct_union_lend_word(text, &mut word), -1);
+        aura_direct_release_value(text);
+        assert_eq!(aura_direct_union_lend_word(text, &mut word), 0);
+        assert_eq!(value_ref(word as *mut OpaqueValue), Value::string("text"));
+        let first = word;
+        assert_eq!(aura_direct_union_lend_word(text, &mut word), 0);
+        assert_eq!(word, first);
+        aura_direct_release_value(text);
+
+        // A `uint64` travels as its bits, and a wider one fits no word.
+        let bits = held(Value::Int(IntegerValue::from_u64(u64::MAX)));
+        assert_eq!(aura_direct_union_lend_word(bits, &mut word), 0);
+        assert_eq!(word, -1);
+        aura_direct_release_value(bits);
+        let wide = held(Value::Int(IntegerValue::from_literal(1 << 70)));
+        assert_eq!(aura_direct_union_lend_word(wide, &mut word), -1);
+        aura_direct_release_value(wide);
+    }
+}

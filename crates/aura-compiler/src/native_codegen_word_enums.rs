@@ -389,10 +389,7 @@ pub(super) fn register(module: &MirModule, classes: &mut HashMap<String, MirClas
         .collect::<HashMap<_, _>>();
     let mut found = BTreeMap::new();
     for (name, ty) in enum_types(module) {
-        let Type::Named(base, _) = &ty else {
-            continue;
-        };
-        if let Some(words) = enum_words(&env, &ty) {
+        if let (Type::Named(base, _), Some(words)) = (&ty, enum_words(&env, &ty)) {
             let payloads = payload_types(&ty, enums[base.as_str()]);
             found.insert(name, (ty, payloads, words));
         }
@@ -680,10 +677,6 @@ impl FunctionCompiler<'_> {
         self.release_all_temporary_owned();
         for arm in arms {
             let label = self.compiled_block(&arm.label)?;
-            if arm.wildcard {
-                self.builder.jump(label, &[]);
-                return Ok(());
-            }
             let matched =
                 self.word_enum_test(scrutinee, arm.variant_name.as_deref().unwrap_or_default())?;
             let next = self.builder.create_block();

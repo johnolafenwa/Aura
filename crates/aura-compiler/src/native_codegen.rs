@@ -6846,7 +6846,7 @@ impl<'a> FunctionCompiler<'a> {
     ) -> std::result::Result<(), String> {
         let target_ty = self.type_of_place(target)?;
         if let DirectType::Union(union) = &target_ty {
-            return self.compile_lent_union_assign(target, value, &target_ty, union);
+            return self.compile_lent_union_assign(target, value, union);
         }
         self.begin_row_read(target);
         self.lend_element = true;

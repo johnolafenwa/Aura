@@ -1336,6 +1336,20 @@ fn appended_instances_lie_in_the_list_and_read_as_instances() {
         assert_eq!(elements.len(), 3);
         assert_eq!(elements.at(1).into_owned(), expected[1]);
         assert_eq!(elements.get(3), None);
+        // The block of an element is the one in the list, or the one an
+        // instance of its own keeps.
+        let (layout, block) = elements.instance_block(1).expect("a block");
+        assert!(std::ptr::eq(layout, meta));
+        assert_eq!(
+            unsafe { *block.add(layout.field("count").expect("a count").offset) },
+            2
+        );
+        assert!(elements.instance_block(3).is_none());
+        let alone = ListElements::from(vec![elements.at(1).into_owned(), text("none")]);
+        let (layout, copy) = alone.instance_block(0).expect("a block");
+        assert!(std::ptr::eq(layout, meta));
+        assert_ne!(copy, block);
+        assert!(alone.instance_block(1).is_none());
         assert_eq!(elements.to_vec(), expected);
         assert_eq!(
             elements

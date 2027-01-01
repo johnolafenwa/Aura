@@ -1,0 +1,192 @@
+# `match mut` arms that change a payload in place, and the payloads and enums
+# whose variant is built again at the end of the arm.
+
+import json
+
+
+enum Column:
+    Whole(list[int64])
+    Named(str, list[int64])
+    Maybe(list[int64] | None, list[int64])
+    Scaled(list[int64], float64)
+    Count(int64)
+
+
+class Inner:
+    column: Column
+
+
+class Holder:
+    inner: Inner
+    columns: list[Column]
+    by_name: dict[str, Column]
+
+    def put(mut self, number: int64) -> None:
+        match mut self.inner.column:
+            case Column.Whole(values):
+                values.append(number)
+            case _:
+                pass
+        for index in range(self.columns.len()):
+            match mut self.columns[index]:
+                case Column.Whole(values):
+                    values.append(number)
+                case Column.Named(name, values):
+                    name = f"{name}{number}"
+                    values.append(number)
+                case _:
+                    pass
+        match mut self.by_name["a"]:
+            case Column.Whole(values):
+                values.append(number)
+            case _:
+                pass
+
+
+def add(column: mut Column, number: int64) -> None:
+    match mut column:
+        case Column.Whole(values):
+            values.append(number)
+        case Column.Named(name, values):
+            name = name + "!"
+            values.append(number)
+        case Column.Maybe(first, second):
+            first = None
+            second.append(number)
+        case Column.Scaled(values, scale):
+            values.append(number)
+            scale *= 2.0
+        case Column.Count(total):
+            total += number
+
+
+def add_all(columns: mut list[Column], number: int64) -> None:
+    for column in mut columns:
+        match mut column:
+            case Column.Whole(values):
+                values.append(number)
+            case Column.Scaled(values, scale):
+                values.append(number)
+                scale += 1.0
+            case _:
+                pass
+
+
+def add_either(column: mut Column | int64, number: int64) -> None:
+    match mut column:
+        case Column as held:
+            add(held, number)
+        case int64 as total:
+            total += number
+
+
+enum Job:
+    Run(def(int64) -> int64, list[int64])
+    Idle
+
+
+enum Slot[T]:
+    Full(list[T], T)
+    Empty
+
+
+class Keeper[T]:
+    slot: Slot[T]
+
+
+def grow(value: mut json.Value) -> None:
+    match mut value:
+        case json.Value.Array(items):
+            items.append(json.Value.Null)
+        case _:
+            pass
+
+
+def note(job: mut Job, number: int64) -> None:
+    match mut job:
+        case Job.Run(action, seen):
+            seen.append(action(number))
+        case Job.Idle:
+            pass
+
+
+def fill[T](slot: mut Slot[T], value: own T) -> None:
+    match mut slot:
+        case Slot.Full(values, _):
+            values.append(value)
+        case Slot.Empty:
+            pass
+
+
+def replaced(slot: mut Slot[int64]) -> None:
+    match mut slot:
+        case Slot.Full(values, last):
+            values = [1, 2, 3]
+            last = 3
+        case Slot.Empty:
+            pass
+
+
+def doubled(slot: mut Slot[int64]) -> None:
+    match mut slot:
+        case Slot.Full(values, last):
+            for value in mut values:
+                value *= 2
+            last = values[0]
+        case Slot.Empty:
+            pass
+
+
+def first(slots: mut dict[str, Slot[int64]]) -> None:
+    match mut slots["a"]:
+        case Slot.Full(values, last):
+            values.append(last)
+        case Slot.Empty:
+            pass
+
+
+def main() -> None:
+    mut columns = [
+        Column.Whole([1]),
+        Column.Named("n", [2]),
+        Column.Maybe([3], [4]),
+        Column.Scaled([5], 1.5),
+        Column.Count(6),
+    ]
+    for index in range(columns.len()):
+        add(columns[index], 9)
+    add_all(columns, 10)
+    for column in columns:
+        print(column)
+    mut holder = Holder(
+        inner=Inner(column=Column.Whole([1])),
+        columns=[Column.Whole([2]), Column.Named("x", [3])],
+        by_name={"a": Column.Whole([4])},
+    )
+    holder.put(5)
+    print(holder.inner.column)
+    print(holder.columns)
+    print(holder.by_name["a"])
+    mut either: Column | int64 = Column.Whole([1])
+    add_either(either, 4)
+    print(either)
+    mut value = json.Value.Array([])
+    grow(value)
+    print(json.dumps(value))
+    mut job = Job.Run(lambda x: x + 1, [])
+    note(job, 2)
+    match job:
+        case Job.Run(_, seen):
+            print(seen)
+        case Job.Idle:
+            pass
+    mut slot = Slot[int64].Full([5], 6)
+    fill(slot, 7)
+    print(slot)
+    doubled(slot)
+    print(slot)
+    replaced(slot)
+    print(slot)
+    mut slots = {"a": Slot[int64].Full([5], 6)}
+    first(slots)
+    print(slots)

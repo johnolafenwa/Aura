@@ -377,3 +377,35 @@ fn closing_an_entry_that_is_not_open_fails() {
     .expect_err("the call should fail");
     assert!(failure.message.contains("not open"), "{}", failure.message);
 }
+
+#[test]
+fn a_plain_key_equals_the_scalars_of_a_union() {
+    let in_union = |payload: Value| {
+        let members = vec![Type::named("int64"), Type::named("str")];
+        let ty = Type::normalize_union(members, "main", &BTreeMap::new()).expect("a valid union");
+        crate::runtime_value::union_value(ty, 0, payload)
+    };
+    let words = [7, 1];
+    let kinds = kinds(&[DirectScalarKind::Int64, DirectScalarKind::Bool]);
+    // SAFETY: the words outlive the key.
+    let key = unsafe { PlainKey::read(words.as_ptr(), words.len(), kinds) };
+    let same = tuple(vec![int(7), Value::Bool(true)]);
+    assert!(key.matches(&same));
+    assert!(key.matches(&in_union(same)));
+    assert!(key.matches(&tuple(vec![in_union(int(7)), Value::Bool(true)])));
+    for other in [
+        int(7),
+        in_union(int(7)),
+        tuple(vec![int(7)]),
+        tuple(vec![in_union(int(8)), Value::Bool(true)]),
+        tuple(vec![Value::string("7"), Value::Bool(true)]),
+    ] {
+        assert!(!key.matches(&other), "{}", other.render());
+    }
+}
+
+#[test]
+fn closing_open_entries_outside_a_task_does_nothing() {
+    assert!(current_direct_frame_stack().is_none());
+    close_open_entries();
+}
