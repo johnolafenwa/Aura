@@ -1,0 +1,35 @@
+def f(x: float32) -> float32:
+    return (1.0 - 0.75) + x
+
+def g(x: float32) -> float32:
+    return x * (1.5 / (2.0 + 1.0))
+
+def h(x: int32) -> int32:
+    return (2 + 1) * x
+
+def j(x: uint8) -> uint8:
+    return x + (-(1 - 2))
+
+def k(x: float32) -> float32:
+    return -(1.0 + 0.5) * x
+
+def l(x: float32) -> float32:
+    return (2 + 1) * x
+
+def m(x: float32) -> float32:
+    return (1.0 - 0.75) + (0.5 + 0.1) * x
+
+def main():
+    print(f(1.0))
+    print(g(1.0))
+    print(h(4))
+    print(j(4))
+    print(k(2.0))
+    print(l(2.0))
+    print(m(2.0))
+    whole: float64 = 7.0 // (1 + 1)
+    print(whole)
+    small: float32 = 0.1 + 0.2
+    print(small)
+    count: int32 = 7 // 2 + 1
+    print(count)

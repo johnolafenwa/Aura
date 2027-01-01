@@ -1,0 +1,160 @@
+use crate::mir::Instruction;
+
+/// The instructions of `name` in `source`, as the emitter gets them.
+pub(in super::super) fn emitted(source: &str, name: &str) -> Vec<Instruction> {
+    let module = crate::lower_source_to_mir(source).expect("the program should lower");
+    let module = super::super::validated_for_emission(&module).expect("the module should validate");
+    module
+        .functions
+        .iter()
+        .find(|function| function.name == name)
+        .expect("the function should be there")
+        .blocks
+        .iter()
+        .flat_map(|block| block.instructions.clone())
+        .collect()
+}
+
+/// The places `name` lends, a `mut` one marked.
+pub(in super::super) fn lends(source: &str, name: &str) -> Vec<String> {
+    emitted(source, name)
+        .into_iter()
+        .filter_map(|instruction| match instruction {
+            Instruction::Lend { place, mutable, .. } => {
+                Some(format!("{}{place}", if mutable { "mut " } else { "" }))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn copies(source: &str, name: &str) -> usize {
+    emitted(source, name)
+        .iter()
+        .filter(|instruction| matches!(instruction, Instruction::Release { .. }))
+        .count()
+}
+
+const CLASSES: &str = "\
+copy class Point:
+    x: int64
+
+class Inner:
+    marks: list[int64]
+
+class Contact:
+    points: list[Point]
+    inner: Inner
+    rows: list[Inner]
+    seen: dict[str, int64]
+
+class World:
+    contacts: list[Contact]
+    order: list[int64]
+    data: Array[float64]
+
+def next(items: mut list[int64]) -> int64:
+    items.append(1)
+    return 0
+
+def bump(contact: mut Contact):
+    contact.points[0].x += 1
+
+def renew(contact: mut Contact):
+    contact = Contact(points=[], inner=Inner(marks=[]), rows=[], seen={})
+
+";
+
+fn world(body: &str) -> String {
+    format!("{CLASSES}{body}\n\ndef main():\n    print(1)\n")
+}
+
+#[test]
+fn a_read_through_an_element_lends_the_field() {
+    for body in [
+        "def read(cs: list[Contact], i: int64) -> int64:\n    return cs[i].points[i].x",
+        "def read(cs: list[Contact], i: int64) -> int64:\n    return len(cs[i].points)",
+        "def read(cs: list[Contact], i: int64) -> int64:\n    return cs[i].inner.marks[i]",
+        "def read(cs: list[Contact], i: int64) -> bool:\n    return \"a\" in cs[i].seen",
+        "def read(cs: list[Contact], i: int64) -> int64:\n    view row = cs[i].points\n    return row[i].x",
+        "def read(cs: list[Contact], i: int64) -> int64:\n    view row = cs[i].points\n    return row.len()",
+    ] {
+        let source = world(body);
+        assert_eq!(lends(&source, "read").len(), 1, "{body}");
+        assert_eq!(copies(&source, "read"), 0, "{body}");
+    }
+}
+
+#[test]
+fn a_read_through_a_field_of_self_borrows_the_list_there() {
+    let source = world(
+        "class Holder:\n    world: list[Contact]\n    order: list[int64]\n\n    def read(self, i: int64) -> int64:\n        return self.world[i].points[self.order[i]].x",
+    );
+    let begun = emitted(&source, "Holder.read")
+        .into_iter()
+        .filter_map(|instruction| match instruction {
+            Instruction::BeginElementLoan {
+                source, mutable, ..
+            } => Some((source, mutable)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(begun, [("self.world".to_string(), false)]);
+    assert_eq!(copies(&source, "Holder.read"), 0);
+}
+
+#[test]
+fn a_deeper_read_nests_its_loans() {
+    let source =
+        world("def read(cs: list[Contact], i: int64) -> int64:\n    return cs[i].rows[i].marks[i]");
+    let nested = emitted(&source, "read")
+        .iter()
+        .filter(|instruction| {
+            matches!(
+                instruction,
+                Instruction::Reborrow { .. } | Instruction::ReborrowElement { .. }
+            )
+        })
+        .count();
+    assert_eq!(nested, 2);
+    assert_eq!(lends(&source, "read").len(), 1);
+    assert_eq!(copies(&source, "read"), 0);
+}
+
+#[test]
+fn a_selector_that_may_change_the_list_keeps_the_copy() {
+    for body in [
+        // A call could reach the list.
+        "def read(cs: mut list[Contact], order: mut list[int64], i: int64) -> int64:\n    return cs[i].points[next(order)].x",
+        // The list is named again while its element would be borrowed.
+        "def read(cs: list[Contact], i: int64) -> int64:\n    return cs[i].points[cs[0].inner.marks[0]].x",
+    ] {
+        let source = world(body);
+        assert!(copies(&source, "read") > 0, "{body}");
+    }
+}
+
+#[test]
+fn a_call_that_keeps_an_element_takes_it_where_it_lies() {
+    let kept = world("def run(cs: mut list[Contact], i: int64):\n    bump(cs[i])");
+    assert_eq!(lends(&kept, "run").len(), 1);
+    // `renew` releases the box it was given.
+    let replaced = world("def run(cs: mut list[Contact], i: int64):\n    renew(cs[i])");
+    assert_eq!(lends(&replaced, "run").len(), 0);
+}
+
+#[test]
+fn an_array_in_a_field_is_lent_to_each_access() {
+    let source = world(
+        "def run(world: mut World, i: int64) -> float64:\n    world.data[i] = 1.0\n    return world.data[i]",
+    );
+    assert_eq!(lends(&source, "run"), ["mut world.data", "world.data"]);
+}
+
+#[test]
+fn a_row_of_a_list_of_lists_is_left_alone() {
+    let source = world(
+        "def run(rows: list[list[int64]], i: int64) -> int64:\n    view row = rows[i]\n    return row.len()",
+    );
+    assert_eq!(lends(&source, "run").len(), 0);
+}

@@ -1,0 +1,22 @@
+class Leaf:
+    id: int64
+    either: int64 | str
+
+enum Pick:
+    Nil
+    One(v: Leaf)
+
+def walk(top: list[Pick]):
+    for i in range(len(top)):
+        match top[i]:
+            case Pick.Nil:
+                print("nil")
+            case Pick.One(v):
+                match v.either:
+                    case int64 as n:
+                        print(n)
+                    case str as s:
+                        print(s)
+
+def main():
+    walk([Pick.One(Leaf(id=3, either=4)), Pick.Nil, Pick.One(Leaf(id=3, either="a"))])

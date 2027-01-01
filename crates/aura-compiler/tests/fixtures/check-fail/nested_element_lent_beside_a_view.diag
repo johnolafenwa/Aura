@@ -1,0 +1,8 @@
+error[AU3002]: cannot mutate `rows[0].cells[0]` while shared view `cell` remains live
+ --> crates/aura-compiler/tests/fixtures/check-fail/nested_element_lent_beside_a_view.au:14:22
+   |
+14 |     rows[0].cells[0].add(1)
+   |                      ^
+  = related crates/aura-compiler/tests/fixtures/check-fail/nested_element_lent_beside_a_view.au:13:5: view `cell` starts here
+  = related crates/aura-compiler/tests/fixtures/check-fail/nested_element_lent_beside_a_view.au:15:11: last use of view `cell` keeps this loan live
+  = help: changing an element inside another element takes all of `rows[0].cells`; end the view first

@@ -147,7 +147,7 @@ fn field(limits: &Value, name: &str) -> Option<Value> {
         return None;
     };
     match instance.fields.get(name)?.into_owned() {
-        Value::Union(union) => Some(union.payload),
+        Value::Union(union) => Some(union.payload.into_value()),
         value => Some(value),
     }
     .filter(|value| !matches!(value, Value::Unit))

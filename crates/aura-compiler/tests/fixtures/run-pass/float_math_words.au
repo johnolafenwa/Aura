@@ -1,0 +1,58 @@
+# `math` functions of floats, `**`, and Complex run on plain words. The
+# results are the interpreter's to the last bit.
+import math
+from numbers import Complex
+
+
+def table(x: float64, y: float64):
+    print(math.sqrt(x))
+    print(math.sin(x))
+    print(math.cos(x))
+    print(math.tan(x))
+    print(math.exp(x))
+    print(math.log(x))
+    print(math.log2(x))
+    print(math.log10(x))
+    print(math.cbrt(x))
+    print(math.atan(x))
+    print(math.sinh(x))
+    print(math.cosh(x))
+    print(math.tanh(x))
+    print(math.asinh(x))
+    print(math.expm1(x))
+    print(math.log1p(x))
+    print(math.degrees(x))
+    print(math.radians(x))
+    print(math.atan2(x, y))
+    print(math.hypot(x, y))
+    print(math.pow(x, y))
+    print(math.copysign(x, y))
+    print(math.floor(y))
+    print(math.ceil(y))
+    print(math.trunc(y))
+    print(math.is_nan(x))
+    print(math.is_inf(y))
+    print(math.is_finite(x))
+    print(x ** y)
+
+
+def powers(base: int64, exponent: int64, small: int8, narrow: float32):
+    print(base ** exponent)
+    print(small ** 2)
+    print(narrow ** 1.5)
+
+
+def main():
+    table(0.75, -1.5)
+    table(123.456, 2.0)
+    print(math.asin(0.5))
+    print(math.acos(0.5))
+    print(math.acosh(2.0))
+    print(math.atanh(0.5))
+    powers(-3, 5, -11, 2.0)
+    powers(2, 62, 0, 0.5)
+    mut z = Complex(3.0, -4.0)
+    for _ in range(3):
+        z = z.sqrt() + z.exp() * Complex(0.01, 0.0)
+        print(z)
+        print(z.abs())

@@ -77,6 +77,44 @@ What the numbers say:
   the memory does. `min` and `max` show the width most clearly.
 - Plain Python is 5 to 400 times slower than Aura on every row.
 
+## `float32` products
+
+`float32_products.au` multiplies the shapes a language model uses.
+`float32_products.py` runs them with NumPy, or with MKL, the library
+PyTorch calls on x86-64. Install it with `pip install mkl`.
+
+Linux x86-64 cloud container with AVX-512, four cores, 2026-12-31.
+Milliseconds for all the repetitions of a row, on one thread and on four:
+
+| Shape | Repetitions | Aura | Aura 0.19 | NumPy | MKL |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4 by 4 by 4, one thread | 500,000 | 113 | 97 | 505 | 4,285 |
+| 64 by 64 by 64, one thread | 10,000 | 57 | 799 | 42 | 131 |
+| 256 by 256 by 256, one thread | 500 | 111 | 2,612 | 114 | 113 |
+| 1024 by 1024 by 1024, one thread | 8 | 110 | 2,911 | 105 | 106 |
+| 128 by 768 by 3072, one thread | 40 | 190 | 3,836 | 170 | 172 |
+| 8 by 2048 by 2048, one thread | 100 | 112 | 1,232 | 191 | 106 |
+| 1 by 4096 by 4096, one thread | 100 | 246 | 586 | 235 | 240 |
+| 4096 by 4096 by 1, one thread | 50 | 225 | 2,640 | 117 | 119 |
+| 64 by 64 by 64 | 10,000 | 64 | 873 | 42 | 152 |
+| 256 by 256 by 256 | 500 | 64 | 754 | 102 | 39 |
+| 1024 by 1024 by 1024 | 8 | 41 | 748 | 37 | 31 |
+| 128 by 768 by 3072 | 40 | 60 | 1,065 | 46 | 47 |
+| 8 by 2048 by 2048 | 100 | 65 | 390 | 57 | 38 |
+| 1 by 4096 by 4096 | 100 | 70 | 758 | 69 | 65 |
+| 4096 by 4096 by 1 | 50 | 69 | 420 | 33 | 34 |
+
+- On one thread Aura is within about a tenth of MKL on every large shape
+  but the last. That one is a matrix times a vector. Adding each row's
+  products in order means turning the matrix first, which the libraries do
+  not do.
+- On four threads MKL is up to 1.7 times ahead on matrices.
+- Python's times for small products include its call through `ctypes` or
+  NumPy.
+- Every Aura kernel and thread count prints the same checksum.
+  `AURA_ARRAY_KERNELS=baseline`, which stands for a CPU without FMA, takes
+  2,171 ms on four threads for the 1024 by 1024 row.
+
 ## List loops
 
 `loops.au`, `loops.rs`, and `loops.py` run the same five indexed loops

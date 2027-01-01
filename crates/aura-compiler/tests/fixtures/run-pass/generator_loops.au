@@ -1,0 +1,18 @@
+def long(words: list[str], limit: int64) -> list[str]:
+    return list(w for w in words if w.len() > limit)
+
+def main():
+    words = ["pear", "fig", "banana", "kiwi"]
+    print(list(w for w in words))
+    print(long(words, 3))
+    print(list(f"{w}!" for w in words if w != "fig"))
+    print(sorted(w.len() for w in words))
+    print(sorted(w for w in words))
+    print(sorted((w for w in words), reverse=true))
+    print(reversed(list(w for w in words)))
+    print(sum(w.len() for w in words if w.len() > 3))
+    print(sum(w.len() as float64 * 0.5 for w in words))
+    print(min(w for w in words))
+    print(max(f"{w}{w.len()}" for w in words))
+    print(any(w == "fig" for w in words))
+    print(all(w.len() > 3 for w in words))

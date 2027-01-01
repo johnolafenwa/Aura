@@ -1,0 +1,5 @@
+from constant_import_support.limits import LARGEST
+
+
+public def is_largest(n: int64) -> bool:
+    return n == LARGEST

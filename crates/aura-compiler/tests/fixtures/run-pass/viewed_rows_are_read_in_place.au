@@ -1,0 +1,110 @@
+# Views of parts of a list's rows. A row that only views read is read where
+# the list keeps it, and one whose list changes under it keeps its own copy.
+class Order:
+    name: str
+    tags: list[str]
+    amounts: list[int64]
+
+
+def grouped(rows: list[list[str]]) -> dict[str, int64]:
+    mut totals: dict[str, int64] = {}
+    for row in rows:
+        view name = row[0]
+        match mut totals.lookup(name):
+            case Lookup.Found(total):
+                total += row[1].byte_len()
+            case Lookup.Missing:
+                totals[name.clone()] = row[1].byte_len()
+    return totals
+
+
+def grouped_pairs(rows: list[list[str]]) -> dict[str, (int64, int64)]:
+    mut totals: dict[str, (int64, int64)] = {}
+    for row in rows[1:]:
+        view name = row[0]
+        match mut totals.lookup(name):
+            case Lookup.Found(entry):
+                entry = (entry[0] + 1, entry[1] + row.len())
+            case Lookup.Missing:
+                totals[name.clone()] = (1, row.len())
+    return totals
+
+
+def grouped_lists(rows: list[list[str]]) -> dict[str, list[str]]:
+    mut groups: dict[str, list[str]] = {}
+    for row in rows:
+        view name = row[0]
+        match mut groups.lookup(name):
+            case Lookup.Found(group):
+                group.append(row[1].clone())
+            case Lookup.Missing:
+                groups[name.clone()] = [row[1].clone()]
+    return groups
+
+
+def changed_under_view(source: list[list[str]]) -> str:
+    mut rows = source.copy()
+    row = rows[0].copy()
+    view first = row[0]
+    rows.clear()
+    rows.append(["new", "row"])
+    return first + row[1] + rows[0][0]
+
+
+def replaced_while_viewed(source: list[list[str]]) -> int64:
+    mut rows = source.copy()
+    mut total = 0
+    for at in range(rows.len()):
+        row = rows[at].copy()
+        view text = row[1]
+        rows[at] = ["x", "a much longer text than the one before it"]
+        total = total * 100 + text.byte_len()
+    return total
+
+
+def nested(orders: list[Order]) -> int64:
+    mut total = 0
+    for order in orders:
+        view tags = order.tags
+        view amounts = order.amounts
+        for at in range(tags.len()):
+            total += tags[at].byte_len() * amounts[at]
+    return total
+
+
+def deepest(cube: list[list[list[int64]]]) -> int64:
+    mut total = 0
+    for plane in cube:
+        view line = plane[1]
+        view cell = line[0]
+        total += cell * line.len()
+    return total
+
+
+def early(rows: list[list[str]], wanted: str) -> int64:
+    mut at = 0
+    for row in rows:
+        view name = row[0]
+        if name == wanted:
+            return at
+        if name.byte_len() == 0:
+            break
+        at += 1
+    return -1
+
+
+def main():
+    rows = [["b", "xx"], ["a", "y"], ["b", "zzz"], ["a key too long to keep inline", "w"], ["a", ""]]
+    for name, total in grouped(rows).items():
+        print(f"{name}: {total}")
+    for name, entry in grouped_pairs(rows).items():
+        print(f"{name}: {entry}")
+    for name, group in grouped_lists(rows).items():
+        print(f"{name}: {group}")
+    print(changed_under_view(rows))
+    print(replaced_while_viewed(rows))
+    print(f"{rows}")
+    orders = [Order(name="n", tags=["one", "three"], amounts=[2, 10]), Order(name="m", tags=[], amounts=[])]
+    print(nested(orders))
+    print(deepest([[[1], [2, 3]], [[4], [5, 6, 7]]]))
+    print(f"{early(rows, "a")} {early(rows, "none")}")

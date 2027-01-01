@@ -47,7 +47,7 @@ fn tree_conversion_keeps_namespaces_attributes_and_mixed_content() {
         let Value::Union(result) = result else {
             panic!("expected an optional element");
         };
-        result.payload
+        result.payload.into_value()
     };
     assert!(matches!(find(&[]), Value::Instance(_)));
     assert!(matches!(find(&["n:item", "n:leaf"]), Value::Instance(_)));
@@ -67,8 +67,8 @@ fn path_lookup_shares_the_canonical_optional_type() {
     };
     let present = lookup("child");
     let absent = lookup("missing");
-    assert!(matches!(present.payload, Value::Instance(_)));
-    assert!(matches!(absent.payload, Value::Unit));
+    assert!(matches!(*present.payload, Value::Instance(_)));
+    assert!(matches!(*absent.payload, Value::Unit));
     assert!(std::sync::Arc::ptr_eq(
         &present.union_type,
         &absent.union_type

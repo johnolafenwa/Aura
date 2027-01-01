@@ -797,6 +797,11 @@ fn exact_integral_i64(lexeme: &str) -> Option<i64> {
         .split_once('.')
         .map_or((mantissa, ""), |(integer, fraction)| (integer, fraction));
 
+    // The usual decimal ends in a digit that is not zero.
+    if exponent_text.is_none() && fraction.bytes().last().is_some_and(|digit| digit != b'0') {
+        return None;
+    }
+
     let digits = || integer.bytes().chain(fraction.bytes());
     if digits().all(|digit| digit == b'0') {
         return Some(0);

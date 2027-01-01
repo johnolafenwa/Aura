@@ -323,7 +323,7 @@ mod tests {
         let choice = Value::Union(Box::new(UnionValue {
             union_type: Arc::new(ty.clone()),
             member_index: 0,
-            payload: erased,
+            payload: erased.into(),
         }));
         let tagged = Value::EnumVariant(EnumVariantValue {
             enum_name: "Choice".into(),

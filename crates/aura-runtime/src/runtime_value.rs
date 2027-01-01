@@ -26,9 +26,11 @@ use std::time::{Duration as StdDuration, Instant};
 
 use crate::array_elementwise;
 use crate::array_layout::{self, ArrayBuf, Strides};
+use crate::array_matmul::float32_matmul;
 use crate::array_simd;
 pub use crate::collection_index::{DictEntries, SetElements, SharedVec};
 pub use crate::list_elements::ListElements;
+use crate::native_runtime::UnionPayload;
 use base64::Engine as _;
 use corosensei::stack::{DefaultStack, Stack};
 use corosensei::{Coroutine, CoroutineResult, Yielder};
@@ -646,12 +648,16 @@ pub fn union_value(union_type: Type, member_index: usize, payload: Value) -> Val
 
 /// A union value whose type other values share, so building and dropping
 /// it neither copies nor frees the type.
-pub fn shared_union_value(union_type: Arc<Type>, member_index: usize, payload: Value) -> Value {
+pub fn shared_union_value(
+    union_type: Arc<Type>,
+    member_index: usize,
+    payload: impl Into<UnionPayload>,
+) -> Value {
     representation_stats::note_union_payload_box();
     Value::Union(Box::new(UnionValue {
         union_type,
         member_index,
-        payload,
+        payload: payload.into(),
     }))
 }
 
@@ -659,7 +665,7 @@ pub fn shared_union_value(union_type: Arc<Type>, member_index: usize, payload: V
 pub struct UnionValue {
     pub union_type: Arc<Type>,
     pub member_index: usize,
-    pub payload: Value,
+    pub payload: UnionPayload,
 }
 
 /// A non-null foreign-owned opaque address tagged with its Aura nominal
@@ -3255,7 +3261,9 @@ impl ArrayValue {
     /// operand is one row on the left or one column on the right. Leading
     /// dimensions are a batch: they broadcast against each other, and the
     /// result holds one product per batch position. Each result element
-    /// adds its products in ascending order of the inner index. An integer
+    /// adds its products in ascending order of the inner index. A `float64`
+    /// product is rounded before it is added, and a `float32` product and
+    /// its addition are rounded once together (ADR-0370). An integer
     /// product is checked and reports `AU4002`.
     pub fn matmul(&self, other: &Self) -> Result<Self> {
         if !self.dtype().is_numeric() {
@@ -3308,11 +3316,7 @@ impl ArrayValue {
             (ArrayStorage::Float32(left), ArrayStorage::Float32(right)) => {
                 let mut output = try_filled_array_storage(len, 0.0_f32, "array matmul result")?;
                 let _ = plan.each_product(left, right, &mut output, |left, right, output| {
-                    if matrix_vector {
-                        array_simd::float_matrix_vector(left, right, output, rows, inner);
-                    } else {
-                        array_simd::float_matmul(left, right, output, rows, inner, columns);
-                    }
+                    float32_matmul(left, right, output, rows, inner, columns);
                     Ok(())
                 });
                 ArrayStorage::Float32(output.into())
@@ -4990,7 +4994,7 @@ fn drop_array_containing_value_iteratively(value: Value, frames: &mut Vec<ArrayC
                 Value::Union(union) => {
                     let union = *union;
                     Some(ArrayCloneCleanupFrame::Values(
-                        vec![union.payload].into_iter(),
+                        vec![union.payload.into_value()].into_iter(),
                     ))
                 }
                 _ => None,
@@ -5017,41 +5021,13 @@ fn drop_array_containing_value_iteratively(value: Value, frames: &mut Vec<ArrayC
     }
 }
 
-/// Whether no value of `ty` can contain an `Array`. Unknown and generic
-/// types answer `false`.
-fn type_cannot_hold_array(ty: &Type) -> bool {
-    match ty {
-        Type::Named(name, args) => match name.as_str() {
-            "str" | "bool" | "float32" | "float64" | "Duration" | "None" | "json.Value" => {
-                args.is_empty()
-            }
-            "list" | "set" | "dict" | "Lookup" => args.iter().all(type_cannot_hold_array),
-            other => args.is_empty() && IntegerKind::from_runtime_type_name(other).is_some(),
-        },
-        Type::Tuple(elements) => elements.iter().all(type_cannot_hold_array),
-        Type::Union(union) => union.members.iter().all(type_cannot_hold_array),
-        Type::Unit => true,
-        _ => false,
-    }
-}
-
-/// A `list`, `dict`, or `set` shares its storage on clone. Only an `Array` buffer
-/// must be copied, so a collection whose types cannot hold one is shared
-/// instead of walked. The clone is constant time and never recurses.
-fn shared_collection_clone(value: &Value) -> Option<Value> {
-    shares_collection_storage(value).then(|| value.clone())
-}
-
-/// Whether `value` is a collection that [`shared_collection_clone`] shares.
+/// Whether `value` is a `list`, `dict`, or `set`, which shares its storage on
+/// clone, whatever it holds: the first write through either copies it. The
+/// clone takes constant time, allocates nothing for the elements, and never
+/// recurses. An `Array` in a shared collection takes storage of its own when
+/// it is first written, and reports a failure to allocate it then.
 fn shares_collection_storage(value: &Value) -> bool {
-    match value {
-        Value::Map(map) => {
-            type_cannot_hold_array(&map.key_type) && type_cannot_hold_array(&map.value_type)
-        }
-        Value::Set(set) => type_cannot_hold_array(&set.element_type),
-        Value::Vec(vector) => type_cannot_hold_array(&vector.element_type),
-        _ => false,
-    }
+    matches!(value, Value::Map(_) | Value::Set(_) | Value::Vec(_))
 }
 
 pub(crate) fn is_clone_leaf(value: &Value) -> bool {
@@ -5155,8 +5131,8 @@ pub fn try_clone_array_containing_value(value: &Value) -> Result<Value> {
         }
         _ => {}
     }
-    if let Some(shared) = shared_collection_clone(value) {
-        return Ok(shared);
+    if shares_collection_storage(value) {
+        return Ok(value.clone());
     }
     enum CloneFrame<'a> {
         Tuple {
@@ -5164,28 +5140,6 @@ pub fn try_clone_array_containing_value(value: &Value) -> Result<Value> {
             next_index: usize,
             element_types: Vec<Type>,
             elements: Vec<Value>,
-        },
-        Vec {
-            vector: &'a VecValue,
-            next_index: usize,
-            elements: Vec<Value>,
-        },
-        Set {
-            set: &'a SetValue,
-            remaining: crate::collection_index::Iter<'a, Value>,
-            elements: Vec<Value>,
-        },
-        MapKey {
-            map: &'a MapValue,
-            remaining: crate::collection_index::Iter<'a, (Value, Value)>,
-            entries: Vec<(Value, Value)>,
-            pending_value: &'a Value,
-        },
-        MapValue {
-            map: &'a MapValue,
-            remaining: crate::collection_index::Iter<'a, (Value, Value)>,
-            entries: Vec<(Value, Value)>,
-            pending_key: Value,
         },
         Instance {
             instance: &'a InstanceValue,
@@ -5214,8 +5168,6 @@ pub fn try_clone_array_containing_value(value: &Value) -> Result<Value> {
     fn drop_frame_values(frame: CloneFrame<'_>, cleanup_frames: &mut Vec<ArrayCloneCleanupFrame>) {
         match frame {
             CloneFrame::Tuple { elements, .. }
-            | CloneFrame::Vec { elements, .. }
-            | CloneFrame::Set { elements, .. }
             | CloneFrame::EnumVariant {
                 payloads: elements, ..
             }
@@ -5223,23 +5175,6 @@ pub fn try_clone_array_containing_value(value: &Value) -> Result<Value> {
                 boxes: elements, ..
             } => {
                 for value in elements {
-                    drop_array_containing_value_iteratively(value, cleanup_frames);
-                }
-            }
-            CloneFrame::MapKey { entries, .. } => {
-                for (key, value) in entries {
-                    drop_array_containing_value_iteratively(key, cleanup_frames);
-                    drop_array_containing_value_iteratively(value, cleanup_frames);
-                }
-            }
-            CloneFrame::MapValue {
-                entries,
-                pending_key,
-                ..
-            } => {
-                drop_array_containing_value_iteratively(pending_key, cleanup_frames);
-                for (key, value) in entries {
-                    drop_array_containing_value_iteratively(key, cleanup_frames);
                     drop_array_containing_value_iteratively(value, cleanup_frames);
                 }
             }
@@ -5314,11 +5249,8 @@ pub fn try_clone_array_containing_value(value: &Value) -> Result<Value> {
     loop {
         if let Some(value) = next.take() {
             state.completed = match value {
-                Value::Vec(_) | Value::Map(_) | Value::Set(_)
-                    if shared_collection_clone(value).is_some() =>
-                {
-                    shared_collection_clone(value)
-                }
+                // A collection shares its storage, whatever it holds.
+                Value::Vec(_) | Value::Map(_) | Value::Set(_) => Some(value.clone()),
                 Value::Array(array) => Some(Value::Array(array.try_clone()?)),
                 Value::Tuple(tuple) => {
                     let mut element_types = try_array_buffer(
@@ -5342,73 +5274,6 @@ pub fn try_clone_array_containing_value(value: &Value) -> Result<Value> {
                         })?;
                         next = Some(&tuple.elements[0]);
                         None
-                    }
-                }
-                // Scalar elements hold no `Array`, so the copy can share
-                // their storage.
-                Value::Vec(vector) if vector.elements.value_refs().is_none() => {
-                    representation_stats::note_cloned_elements(vector.elements.len());
-                    Some(Value::Vec(vector.clone()))
-                }
-                Value::Vec(vector) => {
-                    representation_stats::note_cloned_elements(vector.elements.len());
-                    let elements =
-                        try_array_buffer(vector.elements.len(), "Array-containing Vec copy")?;
-                    if vector.elements.is_empty() {
-                        Some(Value::Vec(VecValue {
-                            element_type: vector.element_type.clone(),
-                            elements: elements.into(),
-                            str_view: Default::default(),
-                        }))
-                    } else {
-                        state.push_frame(CloneFrame::Vec {
-                            vector,
-                            next_index: 1,
-                            elements,
-                        })?;
-                        next = vector.elements.value_at(0);
-                        None
-                    }
-                }
-                Value::Set(set) => {
-                    representation_stats::note_cloned_elements(set.elements.len());
-                    let elements =
-                        try_array_buffer(set.elements.len(), "Array-containing Set copy")?;
-                    let mut remaining = set.elements.iter();
-                    if let Some(first) = remaining.next() {
-                        state.push_frame(CloneFrame::Set {
-                            set,
-                            remaining,
-                            elements,
-                        })?;
-                        next = Some(first);
-                        None
-                    } else {
-                        Some(Value::Set(SetValue {
-                            element_type: set.element_type.clone(),
-                            elements: elements.into(),
-                        }))
-                    }
-                }
-                Value::Map(map) => {
-                    representation_stats::note_cloned_elements(map.entries.len());
-                    let entries = try_array_buffer(map.entries.len(), "Array-containing Map copy")?;
-                    let mut remaining = map.entries.iter();
-                    if let Some((key, pending_value)) = remaining.next() {
-                        state.push_frame(CloneFrame::MapKey {
-                            map,
-                            remaining,
-                            entries,
-                            pending_value,
-                        })?;
-                        next = Some(key);
-                        None
-                    } else {
-                        Some(Value::Map(MapValue {
-                            key_type: map.key_type.clone(),
-                            value_type: map.value_type.clone(),
-                            entries: entries.into(),
-                        }))
                     }
                 }
                 Value::Instance(instance)
@@ -5530,85 +5395,6 @@ pub fn try_clone_array_containing_value(value: &Value) -> Result<Value> {
                         state.completed = Some(Value::Tuple(TupleValue {
                             element_types,
                             elements,
-                        }));
-                    }
-                }
-                CloneFrame::Vec {
-                    vector,
-                    mut next_index,
-                    mut elements,
-                } => {
-                    elements.push(cloned);
-                    if let Some(element) = vector.elements.value_at(next_index) {
-                        next_index += 1;
-                        state.push_frame(CloneFrame::Vec {
-                            vector,
-                            next_index,
-                            elements,
-                        })?;
-                        next = Some(element);
-                    } else {
-                        state.completed = Some(Value::Vec(VecValue {
-                            element_type: vector.element_type.clone(),
-                            elements: elements.into(),
-                            str_view: Default::default(),
-                        }));
-                    }
-                }
-                CloneFrame::Set {
-                    set,
-                    mut remaining,
-                    mut elements,
-                } => {
-                    elements.push(cloned);
-                    if let Some(element) = remaining.next() {
-                        state.push_frame(CloneFrame::Set {
-                            set,
-                            remaining,
-                            elements,
-                        })?;
-                        next = Some(element);
-                    } else {
-                        state.completed = Some(Value::Set(SetValue {
-                            element_type: set.element_type.clone(),
-                            elements: SetElements::cloned_from(elements, &set.elements),
-                        }));
-                    }
-                }
-                CloneFrame::MapKey {
-                    map,
-                    remaining,
-                    entries,
-                    pending_value,
-                } => {
-                    state.push_frame(CloneFrame::MapValue {
-                        map,
-                        remaining,
-                        entries,
-                        pending_key: cloned,
-                    })?;
-                    next = Some(pending_value);
-                }
-                CloneFrame::MapValue {
-                    map,
-                    mut remaining,
-                    mut entries,
-                    pending_key,
-                } => {
-                    entries.push((pending_key, cloned));
-                    if let Some((key, pending_value)) = remaining.next() {
-                        state.push_frame(CloneFrame::MapKey {
-                            map,
-                            remaining,
-                            entries,
-                            pending_value,
-                        })?;
-                        next = Some(key);
-                    } else {
-                        state.completed = Some(Value::Map(MapValue {
-                            key_type: map.key_type.clone(),
-                            value_type: map.value_type.clone(),
-                            entries: DictEntries::cloned_from(entries, &map.entries),
                         }));
                     }
                 }
@@ -22393,7 +22179,7 @@ fn host_json_into_exact_payload(
 fn host_json_indent_arg(value: &Value) -> Result<Option<i64>> {
     let payload = match value {
         Value::Unit => return Ok(None),
-        Value::Union(union) => match &union.payload {
+        Value::Union(union) => match &*union.payload {
             Value::Unit => return Ok(None),
             payload => payload,
         },

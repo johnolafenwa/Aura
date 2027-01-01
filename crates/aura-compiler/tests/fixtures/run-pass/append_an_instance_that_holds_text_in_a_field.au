@@ -1,0 +1,21 @@
+# `Line` keeps the `str` of `label` inside its own block, so the append makes
+# the instance first instead of writing its fields into the list.
+class Label:
+    id: int64
+    text: str
+
+
+class Line:
+    label: Label
+    pair: (int64, str)
+    count: int64
+
+
+def main():
+    mut lines: list[Line] = []
+    for j in range(3):
+        lines.append(
+            Line(label=Label(id=j, text=f"line {j}"), pair=(j, f"p{j}"), count=j * 2)
+        )
+    for line in lines:
+        print(f"{line.label.text} {line.label.id} {line.pair[0]} {line.count}")

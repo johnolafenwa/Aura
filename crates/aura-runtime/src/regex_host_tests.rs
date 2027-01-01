@@ -54,7 +54,7 @@ fn int_values(values: &[i64]) -> Vec<Value> {
 
 fn payload(value: Value) -> Option<Value> {
     match value {
-        Value::Union(union) => match union.payload {
+        Value::Union(union) => match union.payload.into_value() {
             Value::Unit => None,
             payload => Some(payload),
         },

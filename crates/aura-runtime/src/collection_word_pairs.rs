@@ -152,12 +152,21 @@ impl PackedPairs {
     }
 }
 
+/// A keyed entry: where its pair is in insertion order, and the value
+/// again, so a read of a large dict touches this table and nothing else.
+#[derive(Debug, Clone, Copy)]
+struct KeyedWord {
+    key: i64,
+    slot: usize,
+    value: i64,
+}
+
 #[derive(Debug, Clone)]
 enum WordIndex {
     Dense,
     Packed(PackedPairs),
     Hashed {
-        table: HashTable<(i64, usize)>,
+        table: HashTable<KeyedWord>,
         hints: Option<WordHints>,
     },
 }
@@ -166,8 +175,13 @@ impl WordIndex {
     fn hashed(slots: &[Slot], len: usize) -> Self {
         let mut table = HashTable::with_capacity(len);
         for (pos, slot) in slots.iter().enumerate() {
-            if let Some((key, _)) = slot {
-                table.insert_unique(hash_i64(*key), (*key, pos), |&(k, _)| hash_i64(k));
+            if let &Some((key, value)) = slot {
+                let entry = KeyedWord {
+                    key,
+                    slot: pos,
+                    value,
+                };
+                table.insert_unique(hash_i64(key), entry, |entry| hash_i64(entry.key));
             }
         }
         Self::Hashed {
@@ -269,11 +283,11 @@ impl<T> Words<T> {
                     return result;
                 }
                 let hash = hash_i64(key);
-                let Some(&(_, slot)) = table.find(hash, |&(k, _)| k == key) else {
+                let Some(entry) = table.find(hash, |entry| entry.key == key) else {
                     remember_missed_i64(key, hash);
                     return None;
                 };
-                slot
+                return Some(entry.value);
             }
         };
         self.slots.get(slot)?.map(|(_, value)| value)
@@ -330,8 +344,15 @@ impl<T> Words<T> {
             unreachable!("the sparse pairs have a keyed index")
         };
         let hash = hash_i64_after_miss(key);
-        let entry = table.entry(hash, |&(k, _)| k == key, |&(k, _)| hash_i64(k));
-        let slot = entry.or_insert((key, end)).get().1;
+        let entry = table.entry(hash, |entry| entry.key == key, |entry| hash_i64(entry.key));
+        let new = KeyedWord {
+            key,
+            slot: end,
+            value,
+        };
+        let mut entry = entry.or_insert(new);
+        entry.get_mut().value = value;
+        let slot = entry.get().slot;
         store(slot, &mut self.slots, &mut self.len);
         if end >= u16::MAX as usize && slot == end {
             *hints = None;
@@ -355,11 +376,10 @@ impl<T> Words<T> {
             self.index = WordIndex::hashed(&self.slots, self.len);
         }
         let pos = if let WordIndex::Hashed { table, .. } = &mut self.index {
-            let Ok(entry) = table.find_entry(hash_i64(key), |&(k, _)| k == key) else {
+            let Ok(entry) = table.find_entry(hash_i64(key), |entry| entry.key == key) else {
                 return;
             };
-            let ((_, slot), _) = entry.remove();
-            slot
+            entry.remove().0.slot
         } else if let Ok(pos) = usize::try_from(key.wrapping_sub(self.first)) {
             pos
         } else {

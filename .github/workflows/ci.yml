@@ -635,6 +635,13 @@ jobs:
       - name: Check first builds and rebuilds after an edit
         run: npm run check:build-times
 
+      # Programs the checker accepts and the build refuses are bugs no
+      # hand-written test looks for. The seeds are fixed, so a change that
+      # breaks one of these programs fails here and repeats locally.
+      - name: Build generated programs
+        if: matrix.os == 'ubuntu-24.04'
+        run: npm run check:generated-programs
+
   # The x86-64 CLI builds for every Linux target it has no runtime library
   # for, with the packs both Linux runners made, and the arm64 programs run
   # under emulation.

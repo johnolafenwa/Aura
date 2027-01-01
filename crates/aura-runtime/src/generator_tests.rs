@@ -374,3 +374,42 @@ fn dropping_a_suspended_generator_whose_close_fails_does_not_unwind() {
         "the drop ran the body's close path once"
     );
 }
+
+#[test]
+fn a_trap_in_the_cleanup_of_a_dropped_generator_reaches_the_caller() {
+    let failing = || {
+        GeneratorValue::new(
+            || {
+                generator_yield(int(1))?;
+                Err(Diagnostic::coded("AU4001", "the cleanup broke"))
+            },
+            DIRECT_GENERATOR_STACK_BYTES,
+            true,
+            None,
+        )
+    };
+    let suspended = failing();
+    // Only the last handle of a generator that waits at a `yield` closes it.
+    assert!(!suspended.should_close_on_release());
+    assert!(suspended.resume().expect("resume"));
+    assert!(suspended.should_close_on_release());
+    let other = suspended.clone();
+    assert!(!suspended.should_close_on_release());
+    drop(other);
+    let ((), trap) = super::capture_generator_drop_trap(|| drop(suspended));
+    assert_eq!(trap.expect("the drop traps").message, "the cleanup broke");
+
+    // The first of two failures is the one the caller sees.
+    let (first, second) = (failing(), counting(5, Default::default()));
+    assert!(first.resume().expect("resume") && second.resume().expect("resume"));
+    let (value, trap) = super::capture_generator_drop_trap(|| {
+        drop(first);
+        drop(second);
+        7
+    });
+    assert_eq!((value, trap.is_some()), (7, true));
+
+    // An unfinished body with a clean end, or none at all, traps nothing.
+    let (_, trap) = super::capture_generator_drop_trap(|| drop(failing()));
+    assert!(trap.is_none());
+}

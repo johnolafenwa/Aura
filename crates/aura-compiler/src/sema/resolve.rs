@@ -244,7 +244,27 @@ impl<'a> FunctionChecker<'a> {
         }
     }
 
+    /// Whether the module at hand declares an enum called `name` itself. A
+    /// name of its own comes before a class an imported module declares.
+    fn declares_enum(&self, name: &str) -> bool {
+        match self.current_module_namespace() {
+            Some(namespace) => namespace.all_enums.contains_key(name),
+            None => self.enums.contains_key(name),
+        }
+    }
+
+    /// [`Self::declares_enum`] for a class.
+    fn declares_class(&self, name: &str) -> bool {
+        match self.current_module_namespace() {
+            Some(namespace) => namespace.all_classes.contains_key(name),
+            None => self.classes.contains_key(name),
+        }
+    }
+
     pub(super) fn imported_class_info(&self, name: &str) -> Option<&ClassInfo> {
+        if self.declares_enum(name) {
+            return None;
+        }
         let modules = self
             .current_module_namespace()
             .map(|namespace| &namespace.imported_modules)
@@ -260,6 +280,9 @@ impl<'a> FunctionChecker<'a> {
     }
 
     pub(super) fn imported_enum_info(&self, name: &str) -> Option<&EnumInfo> {
+        if self.declares_class(name) {
+            return None;
+        }
         let modules = self
             .current_module_namespace()
             .map(|namespace| &namespace.imported_modules)

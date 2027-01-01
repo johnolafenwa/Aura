@@ -1,0 +1,203 @@
+# A derived codec reads a document that fits its type in one pass, and
+# reports the first error of one that does not. Every shape goes both ways.
+import json
+
+
+enum Level:
+    Low
+    High
+
+
+enum Event:
+    Started
+    Moved(x: int64, y: float64)
+    Named(name: str, tags: list[str])
+
+
+class Leaf:
+    label: str
+    level: Level
+
+
+class Tree:
+    value: int64
+    children: indirect list[Tree]
+
+
+class Everything:
+    flag: bool
+    tiny: int8
+    small: uint16
+    wide: uint32
+    whole: int64
+    ratio: float64
+    half: float32
+    text: str
+    raw: json.Value
+    leaf: Leaf
+    leaves: list[Leaf]
+    named: dict[str, int64]
+    nested: dict[str, list[Leaf]]
+    pair: (int64, str)
+    one: (float64,)
+    maybe: int64 | None
+    maybe_leaf: Leaf | None
+    either: int64 | str | None
+    measure: float64 | list[int64]
+    event: Event
+    extra: int64 = 7
+    note: str = "none"
+    last: list[int64] = []
+
+
+impl json.Codec for Level
+
+
+impl json.Codec for Event
+
+
+impl json.Codec for Leaf
+
+
+impl json.Codec for Tree
+
+
+impl json.Codec for Everything
+
+
+def show(name: str, text: str):
+    match json.decode_text[Everything](text):
+        case Result.Ok(found):
+            print(f"{name}: {json.dumps(json.encode(found))}")
+        case Result.Err(error):
+            print(f"{name}: {error}")
+
+
+def show_event(text: str):
+    match json.decode_text[Event](text):
+        case Result.Ok(found):
+            print(json.dumps(json.encode(found)))
+        case Result.Err(error):
+            print(error)
+
+
+def main():
+    parts: list[(str, str)] = [
+        ("flag", "true"),
+        ("tiny", "-128"),
+        ("small", "65535"),
+        ("wide", "4294967295"),
+        ("whole", "-9223372036854775808"),
+        ("ratio", "2.5"),
+        ("half", "0.5"),
+        ("text", "\"caf\\u00e9 \\\"x\\\" and a text that is longer than thirty bytes\""),
+        ("raw", "{\"a\":[1,null,2.5],\"b\":{}}"),
+        ("leaf", "{\"level\":\"High\",\"label\":\"l\"}"),
+        ("leaves", "[{\"label\":\"m\",\"level\":\"Low\"},{\"label\":\"n\",\"level\":\"High\"}]"),
+        ("named", "{\"z\":1,\"a\":2}"),
+        ("nested", "{\"k\":[{\"label\":\"o\",\"level\":\"Low\"}],\"e\":[]}"),
+        ("pair", "[4,\"four\"]"),
+        ("one", "[3]"),
+        ("maybe", "null"),
+        ("maybe_leaf", "{\"label\":\"p\",\"level\":\"Low\"}"),
+        ("either", "\"s\""),
+        ("measure", "8"),
+        ("event", "{\"type\":\"Moved\",\"y\":1,\"x\":2}"),
+    ]
+    whole = "{" + ",".join([f"\"{key}\":{text}" for key, text in parts]) + "}"
+    show("whole", whole)
+    backwards = [f"\"{key}\":{text}" for key, text in reversed(parts)]
+    show("backwards", "{" + ", ".join(backwards) + "}")
+
+    # Each change replaces one field, or adds it.
+    changes: list[(str, str)] = [
+        ("flag", "1"),
+        ("tiny", "-129"),
+        ("tiny", "127"),
+        ("small", "-1"),
+        ("wide", "4294967296"),
+        ("whole", "1.0"),
+        ("ratio", "9007199254740993"),
+        ("ratio", "9007199254740992"),
+        ("ratio", "-9223372036854775808"),
+        ("ratio", "\"1\""),
+        ("half", "16777217"),
+        ("half", "33554432"),
+        ("half", "0"),
+        ("text", "null"),
+        ("raw", "null"),
+        ("raw", "\"r\""),
+        ("leaf", "{\"label\":\"l\"}"),
+        ("leaf", "{\"label\":\"l\",\"level\":\"Mid\"}"),
+        ("leaf", "{\"label\":\"l\",\"level\":\"Low\",\"more\":1}"),
+        ("leaf", "{\"label\":\"l\",\"label\":\"again\",\"level\":\"Low\"}"),
+        ("leaf", "[]"),
+        ("leaves", "[]"),
+        ("leaves", "[{\"label\":\"m\",\"level\":\"Low\"},{\"label\":3,\"level\":\"High\"}]"),
+        ("leaves", "{}"),
+        ("named", "{}"),
+        ("named", "{\"z\":1,\"z\":3}"),
+        ("named", "{\"z\":\"1\"}"),
+        ("named", "[]"),
+        ("nested", "{\"k\":[{\"label\":\"o\",\"level\":\"Up\"}]}"),
+        ("pair", "[4]"),
+        ("pair", "[4,\"four\",5]"),
+        ("pair", "[\"four\",4]"),
+        ("pair", "4"),
+        ("maybe", "5"),
+        ("maybe", "\"5\""),
+        ("maybe_leaf", "null"),
+        ("maybe_leaf", "3"),
+        ("either", "6"),
+        ("either", "null"),
+        ("either", "true"),
+        ("measure", "[1,2]"),
+        ("measure", "1.5"),
+        ("measure", "null"),
+        ("event", "{\"type\":\"Started\"}"),
+        ("event", "{\"type\":\"Started\",\"x\":1}"),
+        ("event", "{\"name\":\"n\",\"tags\":[\"t\",\"u\"],\"type\":\"Named\"}"),
+        ("event", "{\"type\":\"Named\",\"name\":\"n\"}"),
+        ("event", "{\"type\":\"Gone\"}"),
+        ("event", "{\"type\":3}"),
+        ("event", "{\"x\":1}"),
+        ("event", "\"Started\""),
+        ("extra", "8"),
+        ("extra", "\"8\""),
+        ("note", "\"kept\""),
+        ("last", "[1,2,3]"),
+        ("unknown", "1"),
+    ]
+    for name, text in changes:
+        mut fields: list[str] = []
+        mut found = false
+        for key, usual in parts:
+            if key == name:
+                found = true
+                fields.append(f"\"{key}\":{text}")
+            else:
+                fields.append(f"\"{key}\":{usual}")
+        if not found:
+            fields.append(f"\"{name}\":{text}")
+        show(f"{name} {text}", "{" + ",".join(fields) + "}")
+
+    # The first error in the document wins, not the first field's.
+    show("two errors", "{\"text\":1,\"flag\":2}")
+    show("empty", "{}")
+    show("not an object", "[1]")
+    show("not JSON", "{\"flag\":tru}")
+
+    show_event("{\"type\":\"Moved\",\"x\":1,\"y\":2.5}")
+    show_event("{\"type\":\"Moved\",\"x\":1}")
+    match json.decode_text[Tree](
+        "{\"value\":1,\"children\":[{\"value\":2,\"children\":[]},{\"children\":[{\"value\":4,\"children\":[]}],\"value\":3}]}"
+    ):
+        case Result.Ok(tree):
+            print(json.dumps(json.encode(tree)))
+        case Result.Err(error):
+            print(error)
+    match json.decode_text[Tree]("{\"value\":1,\"children\":[{\"value\":2,\"children\":[{}]}]}"):
+        case Result.Ok(_):
+            print("unexpected")
+        case Result.Err(error):
+            print(error)

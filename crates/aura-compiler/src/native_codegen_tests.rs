@@ -527,11 +527,16 @@ fn adr0038_direct_tuple_place_errors_reach_codegen_after_constructor_setup() {
         }],
     };
 
-    for (projection, expected) in [
-        ("not_an_index", "is not a fixed position"),
-        ("9", "has no element at index 9"),
+    // A tuple of numbers is a record and a tuple with a `str` is a box. Both
+    // refuse a bad position in the same words.
+    for (second, projection, expected) in [
+        ("bool", "not_an_index", "is not a fixed position"),
+        ("bool", "9", "has no element at index 9"),
+        ("str", "not_an_index", "is not a fixed position"),
+        ("str", "9", "has no element at index 9"),
     ] {
         let mut function = base.clone();
+        function.params[0].ty = Type::Tuple(vec![Type::named("int64"), Type::named(second)]);
         function.blocks[0].instructions = vec![Instruction::Assign {
             target: "result".to_string(),
             value: Rvalue::Use(Operand::Place(format!("pair.{projection}"))),
@@ -1174,7 +1179,7 @@ def main():
 }
 
 #[test]
-fn direct_fixed_width_integer_methods_relocate_to_the_width_arithmetic_kernel() {
+fn only_the_widest_integer_methods_call_the_width_arithmetic_kernel() {
     let source = r#"
 def main():
     signed: int32 = 2147483647
@@ -1195,15 +1200,29 @@ def main():
     print(signed.saturating_shr(signed_rhs))
 "#;
     let mir = lower_source_to_mir(source).expect("fixed-width methods should lower to MIR");
-    let object =
-        emit_host_object(&mir).expect("fixed-width methods should emit direct native code");
-    let referenced = object_referenced_symbols(&object);
-
-    assert!(
-        referenced
+    let kernel = |mir: &crate::mir::MirModule| {
+        let object =
+            emit_host_object(mir).expect("fixed-width methods should emit direct native code");
+        object_referenced_symbols(&object)
             .iter()
-            .any(|symbol| symbol.contains("aura_direct_integer_width_binary")),
-        "fixed-width methods should reference the typed width-arithmetic kernel: {referenced:?}"
+            .any(|symbol| symbol.contains("aura_direct_integer_width_binary"))
+    };
+    assert!(
+        !kernel(&mir),
+        "widths up to 64 bits should compute in generated code"
+    );
+    let wide = lower_source_to_mir(
+        "\
+def main():
+    left: uint128 = 7
+    right: uint128 = 9
+    print(left.wrapping_sub(right))
+",
+    )
+    .expect("a 128-bit method should lower to MIR");
+    assert!(
+        kernel(&wide),
+        "a 128-bit method should reference the width-arithmetic kernel"
     );
 }
 
@@ -2396,6 +2415,84 @@ def main() -> None:
             .iter()
             .all(|name| !name.contains("aura_host_math_") && !name.contains("arg_buffer")),
         "integer math should keep its inputs and outputs in words: {symbols:?}"
+    );
+}
+
+#[test]
+fn float_math_passes_words_to_the_runtime() {
+    let source = r#"
+import math
+
+def float_math(x: float64, y: float64) -> float64:
+    return math.sin(x) + math.exp(x) + math.log(y) + math.hypot(x, y) + math.atan2(x, y) + x ** y
+
+def in_line(x: float64) -> float64:
+    if math.is_nan(x) or not math.is_finite(x):
+        return 0.0
+    return math.sqrt(x) + math.copysign(x, 1.0) + math.floor(x).to_float()
+
+def main() -> None:
+    print(float_math(2.0, 3.0) + in_line(2.0))
+"#;
+    let mir = lower_source_to_mir(source).expect("float math lowers");
+    let object = emit_unoptimized_object(&mir).expect("float math compiles");
+    let symbols = object_function_referenced_symbols(&object, "aura_fn_float_math");
+    for expected in ["sin", "exp", "log", "hypot", "atan2"] {
+        assert!(
+            symbols
+                .iter()
+                .any(|name| name.ends_with(&format!("aura_direct_math_{expected}"))),
+            "{expected}: {symbols:?}"
+        );
+    }
+    assert!(symbols
+        .iter()
+        .any(|name| name.ends_with("aura_direct_float_power")));
+    for function in ["aura_fn_float_math", "aura_fn_in_line"] {
+        let symbols = object_function_referenced_symbols(&object, function);
+        assert!(
+            symbols
+                .iter()
+                .all(|name| !name.contains("aura_host_math_") && !name.contains("box_f64")),
+            "{function} should keep its floats in registers: {symbols:?}"
+        );
+    }
+}
+
+#[test]
+fn wide_integers_stay_in_words() {
+    let source = r#"
+def mix(a: uint128, b: uint128, n: int64) -> uint128:
+    mut total = a
+    for i in range(n):
+        total = ((total * 3 + b) ^ (i as uint128)) >> 1
+        if total > b:
+            total = total % b + total // 7 - 1
+    return total
+
+def signed(a: int128, b: int128) -> int128:
+    return max(a, b) + min(a, -b) * abs(a)
+
+def main() -> None:
+    print(mix(5, 9, 3))
+    print(signed(-5, 9))
+"#;
+    let mir = lower_source_to_mir(source).expect("wide integers lower");
+    let ir = {
+        let validated = super::validated_for_emission(&mir).expect("MIR validates");
+        super::NativeCodegen::with_validated_loans(&validated, "<test>", source)
+            .expect("codegen initializes")
+            .emit_ir()
+            .expect("LLVM IR emits")
+    };
+    assert!(ir.contains("i128"), "arithmetic should use 128-bit words");
+    let object = emit_unoptimized_object(&mir).expect("wide integers compile");
+    let symbols = object_function_referenced_symbols(&object, "aura_fn_mix");
+    assert!(
+        symbols
+            .iter()
+            .any(|name| name.ends_with("aura_direct_wide_divide")),
+        "{symbols:?}"
     );
 }
 
@@ -13003,7 +13100,10 @@ fn native_codegen_constructor_initializes_runtime_function_surface() {
 
     assert_eq!(codegen.program_path, "/tmp/direct_constructor.au");
     assert!(codegen.program_source.contains("return 0"));
-    assert!(codegen.classes.is_empty());
+    // Only the records of the 128-bit integers, which no program declares.
+    let mut classes: Vec<_> = codegen.classes.keys().map(String::as_str).collect();
+    classes.sort_unstable();
+    assert_eq!(classes, ["int128", "uint128"]);
     assert!(codegen.method_receivers.is_empty());
     assert!(codegen.string_data.is_empty());
     assert!(codegen.functions.contains_key("main"));
@@ -14841,7 +14941,7 @@ def main():
         .find(|function| function.name == "bump")
         .expect("bump should lower");
     let (uses, lend_temps) =
-        super::element_loans::native_element_loans(bump, |_| Vec::new(), |_| true);
+        super::element_loans::native_element_loans(bump, |_| Vec::new(), |_| true, |_| false);
     // Each loan named by the list it selects from (a nested selection
     // begins on another loan) and the place inside the element.
     let mut followed = BTreeSet::new();
@@ -14987,6 +15087,7 @@ def main():
         work,
         |_| Vec::new(),
         |method| keepers.contains(method),
+        |_| false,
     );
     // Every loan here is of a whole element, used by one method call or
     // by a read and a write of a field by name.
@@ -15006,7 +15107,8 @@ def main():
     assert_eq!(lend_temps.len(), 4);
     // No method keeps its receiver: the loans are still followed, and the
     // emitter lends a record's words only.
-    let (strict, _) = super::element_loans::native_element_loans(work, |_| Vec::new(), |_| false);
+    let (strict, _) =
+        super::element_loans::native_element_loans(work, |_| Vec::new(), |_| false, |_| false);
     assert_eq!(strict.len(), uses.len());
     emit_host_object(&mir).expect("element call source should emit directly");
 }
@@ -15242,10 +15344,10 @@ def main():
         r#"
 class Spot:
     name: str
-    pos: (int64, int64)
+    pos: (int64, str)
 
 def spot(name: own str) -> Spot:
-    return Spot(name=name, pos=(4, 5))
+    return Spot(name=name, pos=(4, "n"))
 
 def main():
     print(spot("s"))
@@ -15314,9 +15416,9 @@ def main():
 "#,
     );
     assert!(calls(&named, "aura_direct_vec_empty_tagged"), "{named:?}");
-    // A class literal built some other way makes the list where the
-    // literal reads it, as the literal would have.
-    for other in [
+    // A generic class has a layout too, so its literal makes the list in
+    // the same call.
+    let generic = referenced(
         r#"
 class Holder[T]:
     label: str
@@ -15328,22 +15430,29 @@ def holder(label: own str) -> Holder[int64]:
 def main():
     print(holder("h").label)
 "#,
+    );
+    assert!(
+        calls(&generic, "aura_direct_instance_new_typed_boxes")
+            && !calls(&generic, "aura_direct_vec_empty_tagged"),
+        "{generic:?}"
+    );
+    // A class literal built some other way makes the list where the
+    // literal reads it, as the literal would have.
+    let other = referenced(
         r#"
 class Spot:
     name: str
-    pos: (int64, int64)
+    pos: (int64, str)
     tags: list[str]
 
 def spot(name: own str) -> Spot:
-    return Spot(name=name, pos=(1, 2), tags=[])
+    return Spot(name=name, pos=(1, "n"), tags=[])
 
 def main():
     print(spot("s").name)
 "#,
-    ] {
-        let other = referenced(other);
-        assert!(calls(&other, "aura_direct_vec_empty_tagged"), "{other:?}");
-    }
+    );
+    assert!(calls(&other, "aura_direct_vec_empty_tagged"), "{other:?}");
 }
 
 #[test]
@@ -17858,7 +17967,7 @@ def main():
     let mir = lower_source_to_mir(source).expect("class layout source should lower");
     let records = super::plain::PlainRecords::new(&mir);
     let (table, root) = records
-        .class_layout("Condition")
+        .class_layout(&Type::named("Condition"))
         .expect("the class is kept in place");
     let LayoutKind::Struct { fields, .. } = &table.get(root).kind else {
         panic!("a class lays out as a struct");
@@ -17876,7 +17985,7 @@ def main():
     assert!(matches!(kinds[4], ("at", LayoutKind::Struct { .. })));
     // A Copy class keeps its own layout.
     let (table, root) = records
-        .class_layout("Pair")
+        .class_layout(&Type::named("Pair"))
         .expect("the Copy class is kept in place");
     let LayoutKind::Struct { fields, .. } = &table.get(root).kind else {
         panic!("a class lays out as a struct");
@@ -18264,8 +18373,12 @@ fn direct_element_views_and_field_lists_read_in_place() {
             .iter()
             .find(|function| function.name == name)
             .expect("the function should lower");
-        let (uses, _) =
-            super::element_loans::native_element_loans(function, |_| Vec::new(), |_| true);
+        let (uses, _) = super::element_loans::native_element_loans(
+            function,
+            |_| Vec::new(),
+            |_| true,
+            |_| false,
+        );
         uses.len()
     };
     // A read-only view of a class element whose fields are read, lent, and
@@ -19436,12 +19549,14 @@ def main():
         total,
         |instruction| dispatched(instruction).into_iter().collect(),
         |_| true,
+        |_| false,
     );
     assert_eq!(lent.len(), 1);
     // A call the analysis is not told borrows its receiver is still a
     // method call on the loan: the loan is followed, and the emitter takes
     // the element out for a method that does not hand its box back.
-    let (unlent, _) = super::element_loans::native_element_loans(total, |_| Vec::new(), |_| true);
+    let (unlent, _) =
+        super::element_loans::native_element_loans(total, |_| Vec::new(), |_| true, |_| false);
     assert_eq!(unlent.len(), 1);
 
     emit_host_object(&mir).expect("the trait object loop should compile directly");
@@ -20351,7 +20466,7 @@ def main():
             .collect::<Vec<_>>();
         (body, geps, reads)
     };
-    let (tag, geps, reads) = byte_reads("aura_fn_tag");
+    let (tag, geps, reads) = byte_reads("aura_fn_tag__nosinks");
     let literal_geps = tag
         .lines()
         .filter(|line| {
@@ -20367,7 +20482,7 @@ def main():
         "{tag}"
     );
     assert!(geps.len() > literal_geps.len(), "{tag}");
-    let (put, geps, reads) = byte_reads("aura_view_aura_fn_put");
+    let (put, geps, reads) = byte_reads("aura_view_nosinks_aura_fn_put");
     assert!(
         reads.iter().any(|read| geps
             .iter()
@@ -21392,7 +21507,10 @@ def main() -> None:
 
     // Extract the IR definitions of single_write and loop_write and assert each
     // performs an atomic i64 load of `ArrayOwner.holders`.
-    for fn_name in ["aura_fn_single_write", "aura_fn_loop_write"] {
+    for fn_name in [
+        "aura_fn_single_write__nosinks",
+        "aura_fn_loop_write__nosinks",
+    ] {
         let needle = format!("@{fn_name}(");
         let def_start = ir
             .match_indices(&needle)
@@ -23727,5 +23845,87 @@ def main():
         sentinel.replace("data[i] != 47", "data[i] != data[start]"),
     ] {
         assert!(!uses_byte_search(&changed), "{changed}");
+    }
+}
+
+/// Whether function `name` of the program `source`, emitted without
+/// optimization, calls the runtime's `callee`.
+fn calls_runtime(source: &str, name: &str, callee: &str) -> bool {
+    let mir = lower_source_to_mir(source).expect("the program lowers");
+    let object = emit_unoptimized_object(&mir).expect("the program emits");
+    object_function_referenced_symbols(&object, name)
+        .iter()
+        .any(|symbol| symbol.ends_with(callee))
+}
+
+#[test]
+fn a_union_in_a_field_is_read_in_the_box_that_holds_it() {
+    let source = include_str!("../tests/fixtures/run-pass/union_payloads_in_place.au");
+    for name in ["aura_fn_find", "aura_fn_total"] {
+        assert!(
+            calls_runtime(source, name, "aura_direct_union_payload_lend"),
+            "{name}"
+        );
+    }
+    // A program that holds no union in a field borrows none.
+    assert!(!calls_runtime(
+        source,
+        "aura_fn_leaf",
+        "aura_direct_union_payload_lend"
+    ));
+}
+
+#[test]
+fn a_matched_payload_changed_in_place_shares_its_box() {
+    let source = include_str!("../tests/fixtures/run-pass/match_mut_payload_in_place.au");
+    assert!(calls_runtime(
+        source,
+        "aura_fn_push",
+        "aura_direct_share_payload"
+    ));
+    assert!(!calls_runtime(
+        source,
+        "aura_fn_size",
+        "aura_direct_share_payload"
+    ));
+}
+
+#[test]
+fn a_field_beside_an_argument_that_may_reach_its_owner_is_copied() {
+    let source = |changed: &str| {
+        format!(
+            "class Shelf:\n    items: list[int64]\n    count: int64\n\
+             \n\
+             def add(items: list[int64], log: mut {changed}) -> int64:\n    return items.len()\n\
+             \n\
+             def fill(shelf: Shelf, log: mut {changed}) -> int64:\n    return add(shelf.items, log)\n\
+             \n\
+             def main():\n    print(\"ready\")\n"
+        )
+    };
+    // A list of numbers leads back to no shelf, so the call reads the
+    // field's own box. A shelf could be the field's owner.
+    let copies = |changed: &str| {
+        calls_runtime(
+            &source(changed),
+            "aura_fn_fill",
+            "aura_direct_instance_copy_field",
+        )
+    };
+    assert!(!copies("list[int64]"));
+    assert!(copies("Shelf"));
+    assert!(copies("list[Shelf]"));
+}
+
+#[test]
+fn classes_that_hold_themselves_or_are_generic_emit() {
+    for source in [
+        include_str!("../tests/fixtures/run-pass/recursive_class_depth.au"),
+        include_str!("../tests/fixtures/run-pass/generic_and_initialized_classes.au"),
+        include_str!("../tests/fixtures/run-pass/borrowed_elements_across_calls.au"),
+        include_str!("../tests/fixtures/run-pass/enum_named_like_module_class.au"),
+    ] {
+        let mir = lower_source_to_mir(source).expect("the program lowers");
+        emit_unoptimized_object(&mir).expect("the program emits");
     }
 }

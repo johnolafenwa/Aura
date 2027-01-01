@@ -1,0 +1,103 @@
+# Tuples of scalars held in dicts, lists, and locals, updated whole through
+# a `lookup`, a view, and an assignment.
+class Stats:
+    by_day: dict[str, (int64, float64)]
+
+    def add(mut self, day: str, amount: float64):
+        match mut self.by_day.lookup(day):
+            case Lookup.Found(entry):
+                entry = (entry[0] + 1, entry[1] + amount)
+            case Lookup.Missing:
+                self.by_day[day.clone()] = (1, amount)
+
+
+def bump(totals: mut dict[int64, (int64, int64)], key: int64, amount: int64) -> bool:
+    match mut totals.lookup(key):
+        case Lookup.Found(entry):
+            entry = (entry[0] + 1, entry[1] + amount)
+            return true
+        case Lookup.Missing:
+            totals[key] = (1, amount)
+    return false
+
+
+def narrow(table: mut dict[str, (int8, uint64, bool, float32, uint8)], key: str):
+    match mut table.lookup(key):
+        case Lookup.Found(entry):
+            entry = (entry[0] - 1, entry[1] + 1, not entry[2], entry[3] * 0.5, entry[4] + 1)
+        case Lookup.Missing:
+            table[key.clone()] = (-126, 18446744073709551610, false, 1.5, 250)
+
+
+def swap(table: mut dict[int64, (int64, int64)], key: int64):
+    match mut table.lookup(key):
+        case Lookup.Found(pair):
+            pair = (pair[1], pair[0])
+        case _:
+            print(f"no {key}")
+
+
+def fibonacci(steps: int64) -> int64:
+    mut pair = (0, 1)
+    for _ in range(steps):
+        pair = (pair[1], pair[0] + pair[1])
+    return pair[0]
+
+
+def best(values: list[int64]) -> int64:
+    mut top = (values[0], 0)
+    for i in range(values.len()):
+        if values[i] > top[0]:
+            top = (values[i], i)
+    kept = top
+    top = (0, 0)
+    return kept[0] * 100 + kept[1] + top[0]
+
+
+def main():
+    mut totals: dict[int64, (int64, int64)] = {}
+    for i in range(40):
+        bump(totals, i % 13 * 7919, i)
+    print(totals)
+    # A copy shares its entries until one of the two changes.
+    saved = totals.copy()
+    print(bump(totals, 0, 1000))
+    print(f"{totals[0]} {saved[0]}")
+    swap(totals, 0)
+    swap(totals, 5)
+    print(totals[0])
+
+    mut stats = Stats(by_day={})
+    for day in ["mon", "tue", "mon", "a day with a name longer than a word", "mon"]:
+        stats.add(day, 0.25)
+    print(stats.by_day)
+
+    mut table: dict[str, (int8, uint64, bool, float32, uint8)] = {}
+    for _ in range(3):
+        narrow(table, "k")
+    print(table)
+
+    mut points: list[(int64, int64)] = [(1, 2), (3, 4)]
+    match mut points.lookup(1):
+        case Lookup.Found(point):
+            point = (point[1] * 10, point[0])
+        case Lookup.Missing:
+            print("missing")
+    view mut first = points[0]
+    first = (first[0] - 1, first[1] - 1)
+    print(points)
+
+    mut nested: dict[str, dict[int64, (int64, bool)]] = {"x": {1: (5, true)}}
+    match mut nested.lookup("x"):
+        case Lookup.Found(inner):
+            match mut inner.lookup(1):
+                case Lookup.Found(entry):
+                    entry = (entry[0] * 2, not entry[1])
+                case Lookup.Missing:
+                    print("missing")
+        case Lookup.Missing:
+            print("missing")
+    print(nested)
+
+    print(fibonacci(50))
+    print(best([4, 9, 2, 9]))

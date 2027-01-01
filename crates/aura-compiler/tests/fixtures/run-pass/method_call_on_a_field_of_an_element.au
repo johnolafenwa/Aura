@@ -1,0 +1,35 @@
+# `top[i].inner.key()` lends `inner` to the call and puts it back. `inner`
+# lies inside `Mid`'s own block, where nothing may read it meanwhile.
+class Leaf:
+    name: str
+
+    def width(self) -> int64:
+        return len(self.name)
+
+    def rename(mut self, name: str):
+        self.name = name.clone()
+
+class Inner:
+    name: str
+    leaf: Leaf
+
+    def key(self) -> int64:
+        return len(self.name)
+
+class Mid:
+    inner: Inner
+
+def widths(top: list[Mid]) -> int64:
+    mut sum = 0
+    for i in range(len(top)):
+        sum += top[i].inner.key() * 100
+        sum += top[i].inner.leaf.width()
+    return sum
+
+def main():
+    mut top = [Mid(inner=Inner(name="abc", leaf=Leaf(name="x"))), Mid(inner=Inner(name="de", leaf=Leaf(name="yz")))]
+    print(widths(top))
+    top[1].inner.leaf.rename("longer")
+    print(widths(top))
+    print(top[0].inner.name)
+    print(top[1].inner.leaf.name)

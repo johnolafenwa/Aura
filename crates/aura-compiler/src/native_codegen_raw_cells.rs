@@ -194,13 +194,7 @@ impl FunctionCompiler<'_> {
     ) -> std::result::Result<ValueRef, String> {
         let address = self.load_operand(address)?.values[0];
         if matches!(layout.name.as_str(), "#fixed.int128" | "#fixed.uint128") {
-            return self.compile_wide_memory(
-                address,
-                store,
-                layout.name == "#fixed.int128",
-                volatile,
-                target,
-            );
+            return self.compile_wide_memory(address, store, volatile, target);
         }
         // The temporary has the class's target alignment, so a field inside
         // a packed containing class need not be naturally aligned.
@@ -239,29 +233,12 @@ impl FunctionCompiler<'_> {
         &mut self,
         address: Val,
         store: Option<&Operand>,
-        signed: bool,
         volatile: bool,
         target: &DirectType,
     ) -> Result<ValueRef, String> {
         let value = store
             .map(|operand| self.load_operand(operand))
             .transpose()?;
-        if self.freestanding.is_none() {
-            let ordered = self.builder.iconst(types::I64, i64::from(volatile));
-            if let Some(value) = value {
-                self.builder.call(
-                    self.runtime[RuntimeFn::PointerWideWrite],
-                    &[address, value.values[0], ordered],
-                );
-                return Ok(unit_value(self.builder));
-            }
-            let sign = self.builder.iconst(types::I64, i64::from(signed));
-            let call = self.builder.call(
-                self.runtime[RuntimeFn::PointerWideRead],
-                &[address, sign, ordered],
-            );
-            return Ok(self.owned_opaque_result(call.results, direct_type_to_type(target)));
-        }
         let slot = self.builder.create_sized_stack_slot(16, 4);
         let scratch = self.builder.stack_addr(types::I64, slot, 0);
         let flags = MemFlags::trusted();

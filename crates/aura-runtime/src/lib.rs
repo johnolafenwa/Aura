@@ -19,7 +19,11 @@ pub mod array_kernel_corpus;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod array_layout;
 #[cfg(not(target_arch = "wasm32"))]
+mod array_matmul;
+#[cfg(not(target_arch = "wasm32"))]
 mod array_members;
+#[cfg(not(target_arch = "wasm32"))]
+mod array_pool;
 #[cfg(not(target_arch = "wasm32"))]
 mod array_reduce;
 #[cfg(not(target_arch = "wasm32"))]
@@ -63,6 +67,8 @@ pub mod image_codec;
 pub mod json_codec;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod json_tape;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod json_typed_parts;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod list_elements;
 #[cfg(not(target_arch = "wasm32"))]

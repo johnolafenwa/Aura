@@ -1,0 +1,28 @@
+# A loop over a list that a method of an element made does not hold the
+# element, so the body may change it.
+class Item:
+    n: int64
+
+    def add(mut self, k: int64):
+        self.n += k
+
+
+class Shelf:
+    by_key: dict[str, int64]
+    sizes: list[int64]
+    item: Item
+
+
+def main():
+    mut shelves = [
+        Shelf(by_key={"a": 1, "b": 2}, sizes=[3, 4], item=Item(n=0)),
+        Shelf(by_key={"a": 10}, sizes=[30], item=Item(n=0)),
+    ]
+    k = 0
+    for _key, value in shelves[0].by_key.items():
+        shelves[k].item.add(value)
+    for size in shelves[0].sizes.copy():
+        shelves[0].sizes.append(size)
+    for index, size in enumerate(shelves[k].sizes.copy()):
+        shelves[index % 2].item.add(size)
+    print((shelves[0].item.n, shelves[0].sizes.copy(), shelves[1].item.n))

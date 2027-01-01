@@ -245,7 +245,7 @@ impl PlainRecords {
     /// The leaves and size of `class`'s layout, when it is one generated
     /// code reads in place. A layout over 4 GiB keeps the boxed paths.
     fn layout_of(&self, class: &PlainClassType) -> Option<(Vec<PlainLeaf>, u32)> {
-        let ty = Type::named(&class.class_name);
+        let ty = class.ty();
         let mut builder = LayoutBuilder::new(&self.env);
         let id = builder.layout(&ty).ok()?;
         let table = builder.into_table();
@@ -276,7 +276,7 @@ impl PlainRecords {
             return Err("direct backend made too many plain layouts".to_string());
         }
         self.plain_count += 1;
-        let cell = self.declare_cell(&Type::named(&class.class_name), access as u64, object)?;
+        let cell = self.declare_cell(&class.ty(), access as u64, object)?;
         let stride = u64::from(size).div_ceil(8) * 8;
         let partial_words = (0..stride)
             .step_by(8)
@@ -330,12 +330,12 @@ pub(super) fn collect_leaves(
         (
             DirectType::PlainClass(class),
             LayoutKind::Struct {
-                class: Some(_),
+                class: named,
                 fields,
             },
-        ) if fields.len() == class.fields.len() => {
+        ) if fields.len() == class.fields.len() && named.is_none() == class.is_tuple() => {
             class.fields.iter().zip(fields).all(|(direct, field)| {
-                direct.name == field.name
+                (class.is_tuple() || direct.name == field.name)
                     && collect_leaves(table, field.layout, &direct.ty, base + field.offset, leaves)
             })
         }
@@ -499,8 +499,9 @@ impl FunctionCompiler<'_> {
         &mut self,
         record: &PlainRecord,
         value: &ValueRef,
-        class_name: &str,
+        class: &PlainClassType,
     ) -> std::result::Result<ValueRef, String> {
+        let boxed_ty = class.ty();
         if let Some((class, leaves)) = self.record_class_leaves(&value.ty)? {
             let cell = self.builder.import_data(class.cell());
             let cell = self.builder.symbol_value(types::I64, cell);
@@ -515,7 +516,7 @@ impl FunctionCompiler<'_> {
             }
             let boxed = ValueRef {
                 values: vec![object],
-                ty: DirectType::Opaque(Type::named(class_name)),
+                ty: DirectType::Opaque(boxed_ty),
             };
             self.mark_temporary_opaque_owned(&boxed);
             return Ok(boxed);
@@ -528,7 +529,7 @@ impl FunctionCompiler<'_> {
             .call(self.runtime[RuntimeFn::BoxPlain], &[slot, cell]);
         let boxed = ValueRef {
             values: inst.results,
-            ty: DirectType::Opaque(Type::named(class_name)),
+            ty: DirectType::Opaque(boxed_ty),
         };
         self.mark_temporary_opaque_owned(&boxed);
         Ok(boxed)

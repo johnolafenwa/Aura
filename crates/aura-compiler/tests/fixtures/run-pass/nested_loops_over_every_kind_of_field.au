@@ -1,0 +1,121 @@
+# Loops over every kind of field that holds other values, nested in one
+# another: lists, dicts, options, unions, tuples, enum payloads and views.
+enum Shape:
+    None
+    Dot(size: int64)
+    Named(label: str)
+
+
+class Leaf:
+    id: int64
+    shape: Shape
+    maybe: int64 | None
+    pair: (int64, str)
+    either: int64 | str
+    tags: list[str]
+
+    def total(self) -> int64:
+        return self.id + len(self.tags)
+
+    def bump(mut self, by: int64):
+        self.id += by
+
+
+class Mid:
+    leaves: list[Leaf]
+    table: dict[str, Leaf]
+    best: Leaf | None
+    one: Leaf
+    pairs: list[(int64, Leaf)]
+
+
+enum Holder:
+    Empty
+    Full(mid: Mid)
+
+
+def leaf(i: int64) -> Leaf:
+    return Leaf(
+        id=i,
+        shape=Shape.Named(f"s{i}"),
+        maybe=i,
+        pair=(i, f"p{i}"),
+        either=f"e{i}",
+        tags=[f"t{i}", "u"],
+    )
+
+
+def mid(i: int64) -> Mid:
+    return Mid(
+        leaves=[leaf(i), leaf(i + 1)],
+        table={"a": leaf(i), "b": leaf(i + 2)},
+        best=leaf(i),
+        one=leaf(i),
+        pairs=[(i, leaf(i)), (i, leaf(i + 1))],
+    )
+
+
+def show_shape(x: Shape):
+    match x:
+        case Shape.None:
+            print("none")
+        case Shape.Dot(size):
+            print(size)
+        case Shape.Named(label):
+            print(label)
+
+
+def main():
+    mut mids = [mid(1), mid(4)]
+    for m in mids:
+        for l in m.leaves:
+            print(l.id)
+            show_shape(l.shape)
+            match l.shape:
+                case Shape.Named(label):
+                    print(label)
+                case _:
+                    print("other")
+            if l.maybe is not None:
+                print(l.maybe)
+            print(l.pair[0])
+            print(l.pair[0])
+            match l.either:
+                case int64 as n:
+                    print(n)
+                case str as s:
+                    print(s)
+            for t in l.tags:
+                print(t)
+            print(l.total())
+        for i, l in enumerate(m.leaves):
+            print(i + l.id)
+        for k, l in m.table.items():
+            print(f"{k} {l.id}")
+        for l in m.table.values():
+            print(l.pair[0])
+        if m.best is not None:
+            print(m.best.id)
+            for t in m.best.tags:
+                print(t)
+        for t in m.one.tags:
+            print(t)
+        for _, l in m.pairs:
+            print(l.pair[0])
+        xs = [l.pair[0] for l in m.leaves if l.id > 0]
+        print(len(xs))
+    for m in mut mids:
+        for l in mut m.leaves:
+            l.bump(1)
+            l.id += 1
+    view v = mids[0].leaves[1]
+    print(v.id)
+    for t in v.tags:
+        print(t)
+    h = Holder.Full(mid(9))
+    match h:
+        case Holder.Full(m):
+            for l in m.leaves:
+                print(l.pair[0])
+        case Holder.Empty:
+            print("empty")
