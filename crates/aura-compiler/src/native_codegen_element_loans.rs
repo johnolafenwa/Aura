@@ -1053,8 +1053,8 @@ fn passed_loans<'f>(
 }
 
 /// Whether `instruction` calls a method on the loan `loan`, which lends the
-/// element's box to the method. Such a call names the loan as the receiver and
-/// as the receiver's place.
+/// element's box to the method. Such a call names the loan as the receiver
+/// and as the receiver's place.
 fn dispatches_on_loan(instruction: &Instruction, loan: &str) -> bool {
     matches!(
         instruction,

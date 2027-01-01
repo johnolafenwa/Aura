@@ -779,6 +779,7 @@ unsafe fn field_box_mut<'a>(slot: *mut u8) -> &'a mut Option<ElementBox> {
 impl TypedFields {
     /// An instance whose every field is moved out: scalars are zero and
     /// every box is null.
+    #[inline(always)]
     pub fn new(layout: &'static ClassLayout) -> Self {
         let layout = layout.lender.unwrap_or(layout);
         let storage = if layout.inline {
@@ -839,6 +840,7 @@ impl TypedFields {
     ///
     /// `block` holds the bytes of a live block of `layout`, which nothing
     /// else reads or writes while the instance is in use.
+    #[inline(always)]
     pub(super) unsafe fn lent(layout: &'static ClassLayout, block: NonNull<u8>) -> Self {
         Self {
             layout: layout.lent_form(),
@@ -849,6 +851,13 @@ impl TypedFields {
     /// Whether the instance borrows its block.
     pub(super) fn is_lent(&self) -> bool {
         self.layout.lender.is_some()
+    }
+
+    /// Whether the instance borrows a block of `layout`.
+    pub(super) fn borrows(&self, layout: &'static ClassLayout) -> bool {
+        self.layout
+            .lender
+            .is_some_and(|lender| std::ptr::eq(lender, layout))
     }
 
     /// Where an instance that borrows its block keeps the block's address,
@@ -1350,7 +1359,7 @@ impl fmt::Debug for TypedFields {
 
 #[cfg(test)]
 #[path = "native_class_layouts_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(test)]
 #[path = "native_optional_fields_tests.rs"]

@@ -1,0 +1,69 @@
+trait Shape:
+    def area(self, scale: Unit) -> int64
+    def name(self) -> str
+    def grow(mut self, by: int64)
+
+class Unit:
+    label: str
+    size: int64
+
+class Square:
+    side: int64
+    tag: str
+
+class Circle:
+    radius: int64
+
+impl Shape for Square:
+    def area(self, scale: Unit) -> int64:
+        return self.side * self.side * scale.size + scale.label.byte_len()
+
+    def name(self) -> str:
+        return f"square {self.tag}"
+
+    def grow(mut self, by: int64):
+        self.side += by
+        self.tag = f"{self.tag}+"
+
+impl Shape for Circle:
+    def area(self, scale: Unit) -> int64:
+        return self.radius * self.radius * 3 * scale.size
+
+    def name(self) -> str:
+        return "circle"
+
+    def grow(mut self, by: int64):
+        self.radius += by
+
+def show(shape: Square | Circle, scale: Unit) -> None:
+    print(f"{shape.name()} {shape.area(scale)}")
+
+def biggest[T: Shape](shapes: list[T], scale: Unit) -> int64:
+    mut best = 0
+    for shape in shapes:
+        if shape.area(scale) > best:
+            best = shape.area(scale)
+    return best
+
+def make(i: int64) -> Square | Circle:
+    if i % 2 == 0:
+        return Square(side=i, tag=f"s{i}")
+    return Circle(radius=i)
+
+def main() -> None:
+    scale = Unit(label="cm", size=2)
+    mut shapes: list[Square | Circle] = []
+    for i in range(5):
+        shapes.append(make(i))
+    for shape in shapes:
+        show(shape, scale)
+    print(biggest(shapes, scale))
+    print(make(4).area(scale))
+    print(make(3).name())
+    print(make(6).name())
+    mut one = make(2)
+    one.grow(3)
+    print(one.name())
+    show(one, scale)
+    one.grow(1)
+    show(one, scale)

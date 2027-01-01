@@ -1231,18 +1231,30 @@ pub fn type_depth(ty: &Type) -> usize {
     }
 }
 
-/// Whether `ty` names a type parameter anywhere.
+/// Whether `ty` names a type parameter anywhere. The type of a trait object
+/// counts as one.
 pub fn names_type_param(ty: &Type) -> bool {
+    names_param(ty, &|_| true)
+}
+
+/// Whether `ty` names a type parameter that an instance replaces, which the
+/// type of a trait object, such as `dyn Shape`, is not.
+pub fn names_generic_param(ty: &Type) -> bool {
+    names_param(ty, &|name| !name.starts_with("dyn "))
+}
+
+fn names_param(ty: &Type, counts: &impl Fn(&str) -> bool) -> bool {
     match ty {
-        Type::TypeParam(_) => true,
-        Type::Named(_, args) => args.iter().any(names_type_param),
-        Type::Tuple(elements) => elements.iter().any(names_type_param),
-        Type::Union(union) => union.members.iter().any(names_type_param),
+        Type::TypeParam(name) => counts(name),
+        Type::Named(_, args) => args.iter().any(|ty| names_param(ty, counts)),
+        Type::Tuple(elements) => elements.iter().any(|ty| names_param(ty, counts)),
+        Type::Union(union) => union.members.iter().any(|ty| names_param(ty, counts)),
         Type::Function {
             params,
             return_type,
         } => {
-            params.iter().any(|param| names_type_param(&param.ty)) || names_type_param(return_type)
+            params.iter().any(|param| names_param(&param.ty, counts))
+                || names_param(return_type, counts)
         }
         Type::Closure {
             params,
@@ -1250,18 +1262,20 @@ pub fn names_type_param(ty: &Type) -> bool {
             captures,
             ..
         } => {
-            params.iter().any(|param| names_type_param(&param.ty))
-                || names_type_param(return_type)
-                || captures.iter().any(|capture| names_type_param(&capture.ty))
+            params.iter().any(|param| names_param(&param.ty, counts))
+                || names_param(return_type, counts)
+                || captures
+                    .iter()
+                    .any(|capture| names_param(&capture.ty, counts))
         }
         Type::Callable(callable) => {
             callable
                 .params
                 .iter()
-                .any(|param| names_type_param(&param.ty))
-                || names_type_param(&callable.return_type)
+                .any(|param| names_param(&param.ty, counts))
+                || names_param(&callable.return_type, counts)
         }
-        Type::ReturnedView(view) => names_type_param(&view.pointee),
+        Type::ReturnedView(view) => names_param(&view.pointee, counts),
         Type::Unit | Type::Module(_) => false,
     }
 }

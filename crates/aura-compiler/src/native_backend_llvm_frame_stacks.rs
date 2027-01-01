@@ -39,6 +39,7 @@ use crate::runtime_abi::{RuntimeFn, RECOVER_SET_JUMP};
 pub(super) fn switches_frame_stack(name: &str) -> bool {
     name.starts_with("aura_direct_recover_")
         || name.starts_with("aura_host_iter_generator_")
+        || name.starts_with("aura_direct_generator_")
         || name == RECOVER_SET_JUMP
 }
 

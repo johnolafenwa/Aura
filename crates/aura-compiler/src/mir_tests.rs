@@ -364,7 +364,7 @@ def main():
 
 #[test]
 fn adr0038_public_mir_rejects_named_function_signature_forgery() {
-    let mut forged = crate::lower_source_to_mir(
+    let mut forged = lower_source_keeping_calls(
         r#"
 class Pair:
     left: int64
@@ -825,7 +825,7 @@ def main():
     view selected = inspect(origin, scratch)
     print(selected)
 "#;
-    let baseline = crate::lower_source_to_mir(source)
+    let baseline = lower_source_keeping_calls(source)
         .expect("mutable returned-view argument fixture should lower");
     validate_loan_flow(&baseline).expect("source-produced mutable writeback should validate");
 
@@ -913,7 +913,7 @@ def main():
     });
     assert_public_boundaries_reject(&exact_function, "unrelated mutable writeback place");
 
-    let mut member = crate::lower_source_to_mir(
+    let mut member = lower_source_keeping_calls(
         r#"
 class Pair:
     left: int64
@@ -1111,7 +1111,7 @@ def main():
 
 #[test]
 fn adr0038_unreachable_return_loans_cannot_expand_callee_authority() {
-    let mut forged = crate::lower_source_to_mir(
+    let mut forged = lower_source_keeping_calls(
         r#"
 class Pair:
     left: int64
@@ -1403,7 +1403,7 @@ def main():
 
 #[test]
 fn adr0038_returned_loan_handoffs_are_bound_to_the_exact_callee_contract() {
-    let baseline = crate::lower_source_to_mir(
+    let baseline = lower_source_keeping_calls(
         r#"
 class Pair:
     left: int64
@@ -1852,7 +1852,7 @@ def main():
 
 #[test]
 fn adr0038_member_effect_validation_uses_declared_receiver_passing() {
-    let mut user_method = crate::lower_source_to_mir(
+    let mut user_method = lower_source_keeping_calls(
         r#"
 class Counter:
     value: int64
@@ -1896,7 +1896,7 @@ def main():
         .expect_err("an arbitrary user method name cannot hide a mutable receiver effect");
     assert!(error.contains("mutates locked place `counter`"), "{error}");
 
-    let mut trait_method = crate::lower_source_to_mir(
+    let mut trait_method = lower_source_keeping_calls(
         r#"
 trait Observe:
     def inspect(self) -> int64
@@ -1945,7 +1945,7 @@ def main():
         .expect_err("an arbitrary trait method name cannot hide a mutable receiver effect");
     assert!(error.contains("mutates locked place `counter`"), "{error}");
 
-    let mut builtin = crate::lower_source_to_mir(
+    let mut builtin = lower_source_keeping_calls(
         r#"
 def main():
     mut values = [1, 2]
@@ -3843,7 +3843,7 @@ def main():
 
 #[test]
 fn adr0038_returned_method_views_and_immediate_call_reborrows_lower_explicitly() {
-    let module = crate::lower_source_to_mir(
+    let module = lower_source_keeping_calls(
         r#"
 class Box:
     value: int64
@@ -6337,14 +6337,19 @@ def uncloned(pairs: list[(int64, str)], words: list[str]) -> int64:
     )
     .expect("the generators lower");
     validate_loan_flow(&module).expect("the loops satisfy MIR validation");
-    for name in ["lengths", "found", "names", "kept", "unpacked", "nested"] {
+    for name in [
+        "lengths", "found", "names", "kept", "unpacked", "nested", "stepped",
+    ] {
         assert_eq!(adapter_calls(&module, name), 0, "{name}");
     }
-    // A step the checker cannot see is positive keeps the iterator's check,
-    // and an item that has no `clone` keeps its lazy copy. The other
-    // generator in that function still becomes a loop.
-    assert!(adapter_calls(&module, "stepped") > 0);
-    assert_eq!(adapter_calls(&module, "uncloned"), 1);
+    // A step the checker cannot see is positive keeps the iterator, which
+    // checks it, and the loop reads that.
+    let stepped = module.functions.iter().find(|f| f.name == "stepped");
+    assert!(format!("{stepped:?}").contains("range_iter"));
+    // An item that has no `clone` keeps the iterator that copies it.
+    let uncloned = module.functions.iter().find(|f| f.name == "uncloned");
+    assert!(format!("{uncloned:?}").contains("iter.ListIter"));
+    assert_eq!(adapter_calls(&module, "uncloned"), 0);
 }
 
 #[test]
@@ -9795,7 +9800,7 @@ fn lowerer_module_resolution_and_rendering_helpers_cover_imported_paths() {
         value: Operand::Int(1),
     });
     lowerer.with_stack.push("resource".to_string());
-    lowerer.emit_cleanup_range(0, true, 0);
+    lowerer.emit_cleanup_range(0, true, 0, 0);
     lowerer.terminate(Terminator::Return(Operand::Int(0)));
     assert!(lowerer.current_terminated());
     lowerer.switch_to(block);
@@ -15396,7 +15401,7 @@ def main():
 
 #[test]
 fn step8d_class_methods_and_type_param_receivers_keep_member_calls() {
-    let module = crate::lower_source_to_mir(
+    let module = lower_source_keeping_calls(
         r#"
 trait Closer:
     def close(self) -> int64

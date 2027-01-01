@@ -176,6 +176,7 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
     caller_chains::delay_integer_captures(&mut module);
     // These lends need the hosted runtime's boxes.
     if crate::freestanding_mode::freestanding_check_target().is_none() {
+        value_loans::read_plain_loans(&mut module);
         row_loops::hold_rows(&mut module);
         entry_forms::state_entry_reads(&mut module);
         entry_boxes::hold_entries(&mut module);
@@ -192,6 +193,8 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
 mod entry_boxes;
 #[path = "native_codegen_entry_forms.rs"]
 mod entry_forms;
+#[path = "native_codegen_generators.rs"]
+mod generators;
 #[path = "native_codegen_index_choices.rs"]
 mod index_choices;
 
@@ -205,8 +208,12 @@ mod opened_elements;
 mod peeled_loops;
 #[path = "native_codegen_row_loops.rs"]
 mod row_loops;
+#[path = "native_codegen_value_loans.rs"]
+mod value_loans;
 #[path = "native_codegen_view_locals.rs"]
 mod view_locals;
+#[path = "native_codegen_word_enums.rs"]
+mod word_enums;
 
 #[path = "native_codegen_nonnegative.rs"]
 mod nonnegative;
@@ -572,6 +579,11 @@ impl DirectUnionType {
 struct PlainClassType {
     c_layout: Option<std::sync::Arc<crate::c_layout::CStruct>>,
     class_name: String,
+    /// Whether the fields are the words of an enum (see
+    /// `native_codegen_word_enums.rs`).
+    is_enum: bool,
+    /// What a generic class or enum is made with.
+    args: Vec<Type>,
     fields: Vec<PlainClassField>,
 }
 
@@ -598,7 +610,7 @@ impl PlainClassType {
                     .collect(),
             )
         } else {
-            Type::named(&self.class_name)
+            Type::Named(self.class_name.clone(), self.args.clone())
         }
     }
 }
@@ -1209,6 +1221,9 @@ impl<'a> NativeCodegen<'a> {
         // a box.
         for class in wide_numbers::layouts() {
             classes.entry(class.name.clone()).or_insert(class);
+        }
+        if freestanding.is_none() {
+            word_enums::register(module, &mut classes);
         }
         let mut method_receivers: HashMap<_, _> = module
             .classes
@@ -2405,6 +2420,8 @@ impl<'a> NativeCodegen<'a> {
             _ => HashMap::new(),
         };
 
+        // A slot keeps the payload's box, whatever its enum is kept as.
+        let (payload_slots, _) = lookups::lookup_slots(function);
         for local in &function.local_types {
             if variables.contains_key(&local.name) {
                 continue;
@@ -2414,6 +2431,11 @@ impl<'a> NativeCodegen<'a> {
                 &self.classes,
                 &format!("local `{}` on `{}`", local.name, function.name),
             )?;
+            let ty = if ty.is_word_enum() && payload_slots.contains(&local.name) {
+                DirectType::Opaque(local.ty.clone())
+            } else {
+                ty
+            };
             declare_root_variables(
                 builder,
                 &mut variable_index,
@@ -2914,14 +2936,23 @@ impl<'a> NativeCodegen<'a> {
                 )
             },
         );
+        let handed_over = union_elements::handed_over(function, |place| {
+            union_elements::is_word_payload(place, |local| variable_types.get(local))
+        });
         let mut lent_element_reads = elements::lent_element_reads(
             function,
-            |place| {
-                (explicit_locals.tracked.contains(place) || !explicit_locals.loans.contains(place))
-                    && matches!(
-                        variable_types.get(place),
-                        Some(DirectType::Opaque(ty)) if !matches!(ty, Type::Named(name, _) if name == "str")
-                    )
+            |place| match variable_types.get(place) {
+                Some(DirectType::Opaque(ty)) => {
+                    (explicit_locals.tracked.contains(place)
+                        || !explicit_locals.loans.contains(place))
+                        && !matches!(ty, Type::Named(name, _) if name == "str")
+                }
+                Some(ty) => {
+                    explicit_locals.tracked.contains(place)
+                        && union_elements::may_lend(ty)
+                        && !handed_over.contains(place)
+                }
+                None => false,
             },
             // A local the MIR does not release holds a boxed Copy value.
             |place| !explicit_locals.tracked.contains(place),
@@ -3213,6 +3244,10 @@ impl<'a> NativeCodegen<'a> {
                 || inline_lends::is_inline_lend_temp(local)
         });
         let viewed_elements = lent_element_reads.viewed.clone();
+        let lent_union_views = union_elements::payload_views(function, |local| {
+            lent_element_reads.lists.contains_key(local)
+                && matches!(variable_types.get(local), Some(DirectType::Union(_)))
+        });
         let mut lent_elements = HashMap::new();
         let mut lent_names = lent_element_reads
             .lists
@@ -3992,6 +4027,7 @@ impl<'a> NativeCodegen<'a> {
             in_place_callees: HashMap::new(),
             lend_lookup: false,
             lent_elements,
+            lent_union_views,
             viewed_elements,
             lent_from,
             lent_payloads: lent_element_reads.payloads.into_keys().collect(),
@@ -4188,8 +4224,8 @@ impl<'a> NativeCodegen<'a> {
             compiler.plan_private_lists(function);
             compiler.plan_scalar_tuples(function);
             compiler.plan_entry_reads(function);
-            compiler.plan_cut_appends(function);
             compiler.plan_joins(function, &self.join_plan);
+            compiler.plan_cut_appends(function);
             if !self.safepoints_enabled {
                 compiler.plan_map_joins(function);
             }
@@ -5077,6 +5113,7 @@ fn function_op_arg_layout(op: FunctionOp, index: usize) -> FunctionOpArgLayout {
         {
             FunctionOpArgLayout::Int64
         }
+        FunctionOp::CapturedValue if index == 1 => FunctionOpArgLayout::Int64,
         FunctionOp::RngNew
         | FunctionOp::RandomSecureInt
         | FunctionOp::RandomSecureBytes
@@ -5131,6 +5168,7 @@ fn function_op_result_layout(op: FunctionOp) -> FunctionOpResultLayout {
         | FunctionOp::Ord => FunctionOpResultLayout::Scalar(ScalarKind::Int64),
         FunctionOp::FsExists => FunctionOpResultLayout::BoxedBool,
         FunctionOp::Chr => FunctionOpResultLayout::Boxed(Some(Type::named("str"))),
+        FunctionOp::CapturedValue => FunctionOpResultLayout::Boxed(Some(unknown())),
         FunctionOp::Abs
         | FunctionOp::Min
         | FunctionOp::Max
@@ -5950,6 +5988,9 @@ struct FunctionCompiler<'a> {
     /// the variable that is 1 while the box is lent and 0 while the local
     /// owns its box. See `elements::lent_element_reads`.
     lent_elements: HashMap<String, Var>,
+    /// The loans of a payload of a union among `lent_elements` (see
+    /// `union_elements::payload_views`).
+    lent_union_views: HashSet<String>,
     /// The locals of `lent_elements` that never take a box of their own (see
     /// `LentElements::viewed`).
     viewed_elements: HashSet<String>,
@@ -6725,6 +6766,12 @@ impl<'a> FunctionCompiler<'a> {
             return Ok(());
         }
         if let Some(union) = ty.owned_union() {
+            let mut words = words;
+            if let Some(flag) = self.lent_elements.get(name).copied() {
+                let flag = self.builder.use_var(flag);
+                let null = self.builder.iconst(types::I64, 0);
+                words[1] = self.builder.select(flag, null, words[1]);
+            }
             self.release_union_words(union, &words);
             return Ok(());
         }
@@ -6761,6 +6808,15 @@ impl<'a> FunctionCompiler<'a> {
         self.builder.brif(lent, own_block, &[], done_block, &[]);
         self.builder.switch_to_block(own_block);
         self.builder.seal_block(own_block);
+        if let DirectType::Union(union) = self.local_type(name)? {
+            self.own_lent_union(name, &union)?;
+            let zero = self.builder.iconst(types::I64, 0);
+            self.builder.def_var(flag_var, zero);
+            self.builder.jump(done_block, &[]);
+            self.builder.switch_to_block(done_block);
+            self.builder.seal_block(done_block);
+            return Ok(());
+        }
         let word_var = self.local_vars(name)?[0];
         let word = self.builder.use_var(word_var);
         let copy = if self.lent_payloads.contains(name) {
@@ -6789,6 +6845,9 @@ impl<'a> FunctionCompiler<'a> {
         value: &Rvalue,
     ) -> std::result::Result<(), String> {
         let target_ty = self.type_of_place(target)?;
+        if let DirectType::Union(union) = &target_ty {
+            return self.compile_lent_union_assign(target, value, &target_ty, union);
+        }
         self.begin_row_read(target);
         self.lend_element = true;
         self.lend_json_view = self.json_views.contains(target);
@@ -7419,6 +7478,7 @@ impl<'a> FunctionCompiler<'a> {
             self.push_frameless_frame();
         }
 
+        let written = self.begin_variant_write_back(block)?;
         let mut skipped = 0;
         for (instruction_index, instruction) in block.instructions.iter().enumerate() {
             if skipped > 0 {
@@ -7714,6 +7774,11 @@ impl<'a> FunctionCompiler<'a> {
             self.str_append_root = None;
             compiled?;
             self.after_owner_instruction(instruction)?;
+        }
+        if let Some(join_block) = written {
+            self.builder.jump(join_block, &[]);
+            self.builder.switch_to_block(join_block);
+            self.builder.seal_block(join_block);
         }
         // No range proof names the terminator.
         self.current_snapshot_instruction = usize::MAX;
@@ -8891,6 +8956,7 @@ impl<'a> FunctionCompiler<'a> {
                     && !self.read_native_text(target, loan)?
                 {
                     let loaded = self.load_place(loan)?;
+                    let loaded = self.copied_out_of_lent_union(loan, loaded);
                     let target_ty = self.type_of_place(target)?;
                     let loaded = self.coerce_value(loaded, &target_ty)?;
                     self.store_place(target, loaded)?;
@@ -9253,6 +9319,9 @@ impl<'a> FunctionCompiler<'a> {
                 };
                 self.tested_variant = None;
                 let scrutinee = self.load_scrutinee(scrutinee)?;
+                if scrutinee.ty.is_word_enum() {
+                    return self.compile_word_enum_match(block_label, &scrutinee, arms, otherwise);
+                }
                 let DirectType::Opaque(scrutinee_ty) = &scrutinee.ty else {
                     return Err(
                         "direct backend expected enum matches to use opaque scrutinees".to_string(),
@@ -10390,6 +10459,12 @@ impl<'a> FunctionCompiler<'a> {
                     if self.lookup_slots.contains(place.as_str()) {
                         let moved = matches!(scrutinee, Operand::MovePlace(_));
                         return self.compile_lookup_slot_payload(place, moved);
+                    }
+                }
+                if let Operand::Place(place) | Operand::MovePlace(place) = scrutinee {
+                    if self.type_of_place(place)?.is_word_enum() {
+                        let value = self.load_operand(scrutinee)?;
+                        return self.word_enum_payload(&value, variant_name, *index);
                     }
                 }
                 if let Operand::MovePlace(place) = scrutinee {
@@ -11969,6 +12044,16 @@ impl<'a> FunctionCompiler<'a> {
             && left.ty == right.ty
             && left.ty.scalar_kind().is_none()
         {
+            if left.ty.is_word_enum() && !self.word_enum_compares_by_word(&left.ty)? {
+                let mut equal = self.word_enum_equal(&left, &right, span)?;
+                if op == BinaryOp::NotEq {
+                    equal = self.builder.bxor_imm(equal, 1);
+                }
+                return Ok(ValueRef {
+                    values: vec![equal],
+                    ty: DirectType::Scalar(ScalarKind::Bool),
+                });
+            }
             if let DirectType::PlainClass(class) = left.ty.clone() {
                 // A Copy class is equal field by field, each field under
                 // the rule of its own type.
@@ -14354,6 +14439,9 @@ impl<'a> FunctionCompiler<'a> {
         if let Some(value) = self.compile_sync_access(builtin, args, target)? {
             return Ok(value);
         }
+        if let Some(value) = self.compile_generator_access(builtin, args, target)? {
+            return Ok(value);
+        }
         use aura_runtime::text_encodings::Encoding;
         let literal_codec = match (name, args) {
             ("bytes::encode" | "bytes::decode", [source, label]) => {
@@ -14777,11 +14865,12 @@ impl<'a> FunctionCompiler<'a> {
                             && match &argument.value {
                                 Operand::Place(place) => {
                                     self.type_of_place(place).is_ok_and(|ty| {
-                                        holds_only_data(
-                                            &direct_type_to_type(&ty),
-                                            &self.enums,
-                                            &mut Vec::new(),
-                                        )
+                                        !layout_owns_handles(&ty)
+                                            || holds_only_data(
+                                                &direct_type_to_type(&ty),
+                                                &self.enums,
+                                                &mut Vec::new(),
+                                            )
                                     })
                                 }
                                 Operand::MovePlace(_) => false,
@@ -19630,6 +19719,18 @@ impl<'a> FunctionCompiler<'a> {
         payloads: &[Operand],
         target: Option<&DirectType>,
     ) -> std::result::Result<ValueRef, String> {
+        let words = match target {
+            Some(ty @ DirectType::PlainClass(class))
+                if class.is_enum && class.class_name == enum_name =>
+            {
+                Some(ty.clone())
+            }
+            Some(_) => None,
+            None => word_enums::direct_enum(&Type::named(enum_name), &self.classes),
+        };
+        if let Some(ty) = words {
+            return self.word_enum_variant(&ty, variant_name, payloads);
+        }
         let enum_ty = match target {
             Some(DirectType::Opaque(ty @ Type::Named(name, _))) if name == enum_name => {
                 Some(ty.clone())
@@ -19712,6 +19813,9 @@ impl<'a> FunctionCompiler<'a> {
         payloads: Vec<ValueRef>,
         target: Type,
     ) -> std::result::Result<ValueRef, String> {
+        if let Some(ty) = word_enums::direct_enum(&target, &self.classes) {
+            return self.word_enum_from_values(&ty, variant_name, payloads);
+        }
         let (enum_ptr, enum_len) = self.string_constant(enum_name.as_bytes())?;
         let (variant_ptr, variant_len) = self.string_constant(variant_name.as_bytes())?;
         let count = self.builder.iconst(types::I64, payloads.len() as i64);
@@ -19740,7 +19844,7 @@ impl<'a> FunctionCompiler<'a> {
         Ok(self.owned_opaque_result(inst.results, target))
     }
 
-    /// A payload bound to a scalar local, read where it lies instead of
+    /// A payload bound to a local of a scalar or an enum in words, read where it lies instead of
     /// copied into a box and unboxed. `None` for any other assignment.
     fn compile_scalar_variant_payload(
         &mut self,
@@ -19769,6 +19873,9 @@ impl<'a> FunctionCompiler<'a> {
         else {
             return Ok(None);
         };
+        if self.type_of_place(place)?.is_word_enum() {
+            return Ok(None);
+        }
         let target_ty = self.type_of_place(target)?;
         let lent = self.lent_places.contains(place.as_str());
         if self.recovery_slots.contains_key(place.as_str())
@@ -19807,14 +19914,16 @@ impl<'a> FunctionCompiler<'a> {
                 Some(RuntimeFn::LentVariantPayloadU64)
             }
             (DirectType::Scalar(ScalarKind::Bool), true) => Some(RuntimeFn::LentVariantPayloadBool),
+            (ty, true) if ty.is_word_enum() => return Ok(None),
             (_, true) => {
                 return Err(format!(
                     "direct backend cannot read a lent payload into `{target}`"
                 ))
             }
-            // A float payload a variant keeps in place is read where it
-            // lies too.
+            // A float payload, or an enum in words, that a variant keeps in
+            // place is read where it lies too.
             (DirectType::Scalar(_), false) => None,
+            (ty, false) if ty.is_word_enum() => None,
             _ => return Ok(None),
         };
         let scrutinee = if lent {
@@ -20168,6 +20277,36 @@ impl<'a> FunctionCompiler<'a> {
         }
         let loaded = self.load_operand(try_value)?;
         let (source_error_ty, target_error_ty) = self.try_error_types(target, &loaded.ty)?;
+        if loaded.ty.is_word_enum() {
+            let ok = self.word_enum_test(&loaded, "Ok")?;
+            let ok_block = self.builder.create_block();
+            let err_block = self.builder.create_block();
+            let join_block = self.builder.create_block();
+            self.builder.brif(ok, ok_block, &[], err_block, &[]);
+
+            self.builder.switch_to_block(ok_block);
+            self.builder.seal_block(ok_block);
+            let payload = self.word_enum_payload(&loaded, "Ok", 0)?;
+            let coerced = self.coerce_value(payload, &target_ty)?;
+            self.store_place(target, coerced)?;
+            self.release_all_temporary_owned();
+            self.builder.jump(join_block, &[]);
+
+            self.builder.switch_to_block(err_block);
+            self.builder.seal_block(err_block);
+            let error = self.word_enum_payload(&loaded, "Err", 0)?;
+            self.compile_result_error_return(
+                error,
+                &source_error_ty,
+                &target_error_ty,
+                releases_on_error,
+                from,
+            )?;
+
+            self.builder.switch_to_block(join_block);
+            self.builder.seal_block(join_block);
+            return Ok(());
+        }
         let value = self.ensure_opaque(loaded)?;
         let source_is_owned = self.temporary_owns_opaque(&value);
         if source_is_owned {
@@ -20226,9 +20365,9 @@ impl<'a> FunctionCompiler<'a> {
         target: &str,
         source: &DirectType,
     ) -> std::result::Result<(Type, Type), String> {
-        match (source, &self.return_type) {
+        match (direct_type_to_type(source), &self.return_type) {
             (
-                DirectType::Opaque(Type::Named(source_name, source_args)),
+                Type::Named(source_name, source_args),
                 Type::Named(target_name, target_args),
             ) if source_name == "Result"
                 && source_args.len() == 2
@@ -20269,7 +20408,8 @@ impl<'a> FunctionCompiler<'a> {
         if source_is_owned {
             self.mark_temporary_opaque_owned(value);
         }
-        let error_result = if source_error_ty == target_error_ty {
+        let words = word_enums::direct_enum(&self.return_type, &self.classes).is_some();
+        let error_result = if source_error_ty == target_error_ty && !words {
             value.clone()
         } else {
             let source_error = direct_type(source_error_ty, &self.classes)
@@ -20279,12 +20419,16 @@ impl<'a> FunctionCompiler<'a> {
                 self.clear_temporary_opaque_owned(value);
                 self.release_opaque_handle(value.values[0]);
             }
-            let from = from.ok_or_else(|| {
-                format!(
-                    "direct backend `try` names no `From[{source_error_ty}] for {target_error_ty}` conversion"
-                )
-            })?;
-            let converted = self.convert_try_error_via_from(payload, from, source_error_ty)?;
+            let converted = if source_error_ty == target_error_ty {
+                self.coerce_value(payload, &source_error)?
+            } else {
+                let from = from.ok_or_else(|| {
+                    format!(
+                        "direct backend `try` names no `From[{source_error_ty}] for {target_error_ty}` conversion"
+                    )
+                })?;
+                self.convert_try_error_via_from(payload, from, source_error_ty)?
+            };
             self.compile_enum_variant_from_values(
                 "Result",
                 "Err",
@@ -22782,6 +22926,12 @@ impl<'a> FunctionCompiler<'a> {
                         return Ok(value);
                     }
                 }
+                if let Some(value) =
+                    self.emit_unboxed_list_remove(list, index, &element_ty, &element_direct_ty)?
+                {
+                    self.store_receiver_back(receiver_place, &object)?;
+                    return Ok(value);
+                }
                 let result = self.emit_collection_operation(call, list, None, Some(index));
                 self.store_receiver_back(receiver_place, &object)?;
                 Ok(self.owned_opaque_result(vec![result], element_ty))
@@ -22789,6 +22939,11 @@ impl<'a> FunctionCompiler<'a> {
             ListOp::Get | ListOp::IndexOption => {
                 let index = self.load_word(args[0], int64, false)?;
                 if op == ListOp::Get {
+                    if let Some(found) =
+                        self.compile_list_get_enum(list, index, &element_ty, &element_direct_ty)?
+                    {
+                        return Ok(found);
+                    }
                     if let Some(null) =
                         self.compile_list_get_words(list, index, &element_ty, &element_direct_ty)?
                     {
@@ -22875,14 +23030,15 @@ impl<'a> FunctionCompiler<'a> {
                     ));
                 }
                 if self.lend_element
-                    && matches!(element_direct_ty, DirectType::Opaque(_))
+                    && (matches!(element_direct_ty, DirectType::Opaque(_))
+                        || union_elements::may_lend(&element_direct_ty))
                     && !self.temporary_owns_opaque(&object)
                 {
                     let (word, flag) = self.emit_list_lend(list, index, proven, line, column)?;
                     self.lent_element_flag = Some(flag);
                     return Ok(ValueRef {
                         values: vec![word],
-                        ty: element_direct_ty,
+                        ty: DirectType::Opaque(direct_type_to_type(&element_direct_ty)),
                     });
                 }
                 let index = if proven {
@@ -22903,6 +23059,18 @@ impl<'a> FunctionCompiler<'a> {
             }
             ListOp::Set | ListOp::Insert => {
                 let index = self.load_word(args[0], int64, false)?;
+                if op == ListOp::Insert
+                    && self.emit_unboxed_list_insert(
+                        list,
+                        index,
+                        &args[1].value,
+                        &element_ty,
+                        &element_direct_ty,
+                    )?
+                {
+                    self.store_receiver_back(receiver_place, &object)?;
+                    return Ok(unit_value(&mut *self.builder));
+                }
                 let value =
                     self.load_operand_as_opaque_direct(&args[1].value, &element_direct_ty)?;
                 let value = self.transfer_owned_opaque_value(&value);
@@ -23003,7 +23171,7 @@ impl<'a> FunctionCompiler<'a> {
                 } else if let Some(record) = self.plain_record(&element_direct_ty)? {
                     self.emit_plain_list_swap(&record, list, first, second, function);
                 } else {
-                    self.builder.call(function, &[list, first, second]);
+                    self.emit_box_list_swap(list, first, second, function);
                 }
                 self.store_receiver_back(receiver_place, &object)?;
                 Ok(unit_value(&mut *self.builder))
@@ -23756,6 +23924,13 @@ impl<'a> FunctionCompiler<'a> {
                     }
                 };
                 let index = self.load_word(args[0], ScalarKind::Int64, false)?;
+                if take_place.is_none() {
+                    if let Some(next) =
+                        self.compile_set_index_enum(set, index, &element_ty, &element_direct_ty)?
+                    {
+                        return Ok(next);
+                    }
+                }
                 let results = self.runtime_call_results(function, &[set, index]);
                 if let Some(place) = take_place {
                     self.store_place(place, object.clone())?;
@@ -25793,6 +25968,9 @@ fn total_leaves(module: &MirModule, classes: &HashMap<String, MirClass>) -> Hash
                             Rvalue::Use(_)
                             | Rvalue::Member { .. }
                             | Rvalue::Construct { .. }
+                            | Rvalue::EnumVariant { .. }
+                            | Rvalue::VariantPayload { .. }
+                            | Rvalue::Try { .. }
                             | Rvalue::Call { .. } => true,
                             _ => false,
                         },
@@ -26065,6 +26243,18 @@ fn leaf_body_calling(
             }),
         _ => false,
     };
+    // An enum kept in words is built and read in words.
+    let word_enum = |operand: &Operand| match operand {
+        Operand::Place(place) | Operand::MovePlace(place) => function
+            .local_types
+            .iter()
+            .map(|local| (&local.name, &local.ty))
+            .chain(function.params.iter().map(|param| (&param.name, &param.ty)))
+            .any(|(name, ty)| {
+                name == place && direct_type(ty, classes).is_some_and(|ty| ty.is_word_enum())
+            }),
+        _ => false,
+    };
     function.blocks.iter().all(|block| {
         let instructions = block
             .instructions
@@ -26130,6 +26320,14 @@ fn leaf_body_calling(
                     Rvalue::Construct { fields, .. } => {
                         fields.iter().all(|field| plain_operand(&field.value))
                     }
+                    Rvalue::EnumVariant { payloads, .. } => payloads.iter().all(plain_operand),
+                    Rvalue::VariantPayload { scrutinee, .. } => word_enum(scrutinee),
+                    Rvalue::Try { value, from, .. } => {
+                        word_enum(value)
+                            && from.is_none()
+                            && direct_type(&function.return_type, classes)
+                                .is_some_and(|ty| ty.is_word_enum())
+                    }
                     _ => false,
                 },
                 _ => false,
@@ -26161,6 +26359,7 @@ fn leaf_body_calling(
                         })
                 }
                 Terminator::Goto(_) | Terminator::Branch { .. } => true,
+                Terminator::Match { scrutinee, .. } => word_enum(scrutinee),
                 _ => false,
             }
     })
@@ -26477,7 +26676,7 @@ fn keep_boxed_copy_params(
 }
 
 /// Whether a call to a function whose parameters `kept` names only borrows
-/// its arguments: each is a scalar or goes to a borrowed parameter, none
+/// its arguments: each is words that own nothing or goes to a borrowed parameter, none
 /// is written back, and none can be a callable, whose captures could reach
 /// a place another argument names.
 fn reads_arguments_only(
@@ -26496,7 +26695,8 @@ fn reads_argument_only(
     kept: Option<&MirReceiverKind>,
     expected: Option<&DirectType>,
 ) -> bool {
-    (kept == Some(&MirReceiverKind::Borrow) || matches!(expected, Some(DirectType::Scalar(_))))
+    let words = expected.is_some_and(|ty| !layout_owns_handles(ty));
+    (kept == Some(&MirReceiverKind::Borrow) || words)
         && argument.writeback_place.is_none()
         && expected.is_some_and(|ty| cannot_be_callable(&direct_type_to_type(ty)))
 }
@@ -28175,48 +28375,121 @@ fn direct_type_inner(
         }
         Type::Named(name, args) if args.is_empty() => {
             if let Some(class) = classes.get(name) {
-                if class
-                    .methods
-                    .iter()
-                    .any(|method| method.name == crate::sema::DROP_HOOK)
-                {
-                    return Some(DirectType::Opaque(ty.clone()));
-                }
-                if !visiting.insert(name.clone()) {
-                    return Some(DirectType::Opaque(Type::Named(name.clone(), vec![])));
-                }
-                let mut fields = Vec::new();
-                for field in &class.fields {
-                    let Some(field_ty) = direct_type_inner(&field.ty, classes, visiting) else {
-                        visiting.remove(name);
-                        return Some(DirectType::Opaque(Type::Named(name.clone(), vec![])));
-                    };
-                    let numeric_storage =
-                        matches!(name.as_str(), "numbers.BigInt" | "numbers.Decimal")
-                            && class.fields.len() == 1
-                            && field.name == "storage"
-                            && matches!(field_ty, DirectType::Union(_));
-                    if layout_owns_handles(&field_ty) && !numeric_storage {
-                        visiting.remove(name);
-                        return Some(DirectType::Opaque(Type::Named(name.clone(), vec![])));
-                    }
-                    fields.push(PlainClassField {
-                        name: field.name.clone(),
-                        ty: field_ty,
-                    });
-                }
-                visiting.remove(name);
-                return Some(DirectType::PlainClass(PlainClassType {
-                    c_layout: class.c_layout.clone().map(std::sync::Arc::new),
-                    class_name: name.clone(),
-                    fields,
-                }));
+                return Some(
+                    direct_class(ty, class, classes, visiting)
+                        .unwrap_or_else(|| DirectType::Opaque(ty.clone())),
+                );
             }
-            Some(DirectType::Opaque(Type::Named(name.clone(), vec![])))
+            Some(
+                word_enums::direct_enum(ty, classes)
+                    .unwrap_or_else(|| DirectType::Opaque(ty.clone())),
+            )
         }
         Type::Named(name, args) => {
-            Some(DirectType::Opaque(Type::Named(name.clone(), args.clone())))
+            let words = match classes.get(name) {
+                Some(class) if generic_class_in_words(name, class, args) => {
+                    direct_class(ty, class, classes, visiting).filter(holds_no_union)
+                }
+                Some(_) => None,
+                None => word_enums::direct_enum(ty, classes),
+            };
+            Some(words.unwrap_or_else(|| DirectType::Opaque(ty.clone())))
         }
+    }
+}
+
+/// How deep classes made with other classes are followed. A class may hold
+/// itself made with a type that grows without end.
+const MAX_CLASS_DEPTH: usize = 16;
+
+/// The words of an instance of `class`, whose type is `ty`, or `None` for a
+/// class whose instances live in boxes.
+fn direct_class(
+    ty: &Type,
+    class: &MirClass,
+    classes: &HashMap<String, MirClass>,
+    visiting: &mut BTreeSet<String>,
+) -> Option<DirectType> {
+    let Type::Named(name, args) = ty else {
+        return None;
+    };
+    if class
+        .methods
+        .iter()
+        .any(|method| method.name == crate::sema::DROP_HOOK)
+    {
+        return None;
+    }
+    let key = if args.is_empty() {
+        name.clone()
+    } else {
+        ty.to_string()
+    };
+    if visiting.len() > MAX_CLASS_DEPTH || !visiting.insert(key.clone()) {
+        return None;
+    }
+    let substitutions = class
+        .type_params
+        .iter()
+        .cloned()
+        .zip(args.iter().cloned())
+        .collect::<HashMap<_, _>>();
+    let mut fields = Vec::new();
+    for field in &class.fields {
+        let field_ty = if args.is_empty() {
+            direct_type_inner(&field.ty, classes, visiting)
+        } else {
+            direct_type_inner(
+                &substitute_type(&field.ty, &substitutions),
+                classes,
+                visiting,
+            )
+        };
+        let numeric_storage = |ty: &DirectType| {
+            matches!(name.as_str(), "numbers.BigInt" | "numbers.Decimal")
+                && class.fields.len() == 1
+                && field.name == "storage"
+                && matches!(ty, DirectType::Union(_))
+        };
+        match field_ty.filter(|ty| !layout_owns_handles(ty) || numeric_storage(ty)) {
+            Some(ty) => fields.push(PlainClassField {
+                name: field.name.clone(),
+                ty,
+            }),
+            None => {
+                visiting.remove(&key);
+                return None;
+            }
+        }
+    }
+    visiting.remove(&key);
+    Some(DirectType::PlainClass(PlainClassType {
+        c_layout: class.c_layout.clone().map(std::sync::Arc::new),
+        class_name: name.clone(),
+        is_enum: false,
+        args: args.clone(),
+        fields,
+    }))
+}
+
+/// Whether the generic class `name`, made with `args`, may live in words. The
+/// runtime makes the instances of a class that wraps a handle.
+fn generic_class_in_words(name: &str, class: &MirClass, args: &[Type]) -> bool {
+    class.type_params.len() == args.len()
+        && !class.fields.is_empty()
+        && class.c_layout.is_none()
+        && !args.iter().any(aura_core::layout::names_type_param)
+        && !crate::runtime_value::sync_host::is_handle_class(name)
+}
+
+/// Whether `ty` is numbers with no union among them. The runtime builds a
+/// class whose union has no words of one form, which it cannot do for one
+/// made with type arguments.
+fn holds_no_union(ty: &DirectType) -> bool {
+    match ty {
+        DirectType::Scalar(_) => true,
+        DirectType::PlainClass(class) => class.fields.iter().all(|field| holds_no_union(&field.ty)),
+        _ => false,
     }
 }
 
@@ -28459,7 +28732,8 @@ fn render_direct_type(ty: &DirectType) -> String {
     match ty {
         DirectType::Fixed(layout) => layout.ty.to_string(),
         DirectType::Scalar(kind) => kind.type_name().to_string(),
-        DirectType::PlainClass(class) => class.class_name.clone(),
+        DirectType::PlainClass(class) if class.args.is_empty() => class.class_name.clone(),
+        DirectType::PlainClass(class) => class.ty().to_string(),
         DirectType::Union(union) => union.union_type.to_string(),
         DirectType::Callable(callable) => callable.signature.to_string(),
         DirectType::Opaque(ty) => ty.to_string(),
@@ -28635,6 +28909,9 @@ fn box_thunk_value(
         DirectType::PlainClass(class) if class.is_tuple() => {
             plain_tuples::box_thunk_tuple(codegen, builder, values, class)
         }
+        DirectType::PlainClass(class) if class.is_enum || !class.args.is_empty() => {
+            word_enums::box_thunk_record(codegen, builder, values, class)
+        }
         DirectType::PlainClass(_) if wide_numbers::signed(ty).is_some() => {
             let sign = builder.iconst(
                 types::I64,
@@ -28766,6 +29043,9 @@ fn unbox_thunk_value(
         DirectType::Scalar(ScalarKind::Unit) => Ok(vec![builder.iconst(types::I64, 0)]),
         DirectType::PlainClass(class) if class.is_tuple() => {
             plain_tuples::unbox_thunk_tuple(codegen, builder, raw, class)
+        }
+        DirectType::PlainClass(class) if class.is_enum || !class.args.is_empty() => {
+            word_enums::unbox_thunk_record(codegen, builder, raw, class)
         }
         DirectType::PlainClass(_) if wide_numbers::signed(ty).is_some() => {
             let sign = builder.iconst(
@@ -29361,6 +29641,10 @@ mod module_state;
 mod quiet_sinks;
 #[path = "native_codegen_regex_replacements.rs"]
 mod regex_replacements;
+#[path = "native_codegen_union_elements.rs"]
+mod union_elements;
+#[path = "native_codegen_write_backs.rs"]
+mod write_backs;
 
 #[path = "native_codegen_range_loops.rs"]
 mod range_loops;

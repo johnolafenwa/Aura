@@ -180,6 +180,17 @@ public class Generator[T]:
         returned at its `yield`. Closing an ended generator does nothing."""
         iter.__aura_generator_close(self.handle)
 
+    # What `next` does, without a `Step`, for the loops the compiler writes.
+    # no-contract: the body decides whether there is an item, and only the host knows its state
+    @allow("missing-contract")
+    public def __aura_advance(mut self) -> bool:
+        return iter.__aura_generator_resume(self.handle)
+
+    # no-contract: the item comes from the body, through the host
+    @allow("missing-contract")
+    public def __aura_take(mut self) -> T:
+        return iter.__aura_generator_take[T](self.handle)
+
 
 impl[T] Iterator[T] for Generator[T]:
     def next(mut self) -> Step[T]:

@@ -271,12 +271,16 @@ impl DirectFrameStack {
 
     /// Removes the entries at and above `base`, outermost first, so a
     /// suspended generator body can carry them until it resumes.
-    pub(super) fn take_entries_from(&mut self, base: usize) -> Vec<usize> {
+    ///
+    /// They go into `words`, which is empty and keeps its room from one
+    /// switch to the next.
+    pub(super) fn take_entries_from(&mut self, base: usize, words: &mut Vec<usize>) {
+        debug_assert!(words.is_empty());
         let base = base.max(self.floor);
         if self.len <= base {
-            return Vec::new();
+            return;
         }
-        let words = self.words()[base..].to_vec();
+        words.extend_from_slice(&self.words()[base..]);
         self.len = base;
         let owned = words
             .iter()
@@ -286,13 +290,12 @@ impl DirectFrameStack {
             self.owned_frames -= owned;
             self.update_flags();
         }
-        words
     }
 
     /// Pushes entries [`DirectFrameStack::take_entries_from`] removed.
-    pub(super) fn restore_entries(&mut self, words: Vec<usize>) {
+    pub(super) fn restore_entries(&mut self, words: &mut Vec<usize>) {
         let mut owned = 0;
-        for word in words {
+        for word in words.drain(..) {
             if word & DIRECT_OWNED_FRAME_TAG != 0 {
                 owned += 1;
             }

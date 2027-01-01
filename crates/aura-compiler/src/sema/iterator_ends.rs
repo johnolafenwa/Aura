@@ -21,15 +21,15 @@
 
 use super::generator_loops::{count_names, for_each_block, NameUses};
 use super::iterator_fast::{
-    assign, key_type, name_expr, parse_key, tuple_parts, FRAME_CLASS_PREFIX, FRAME_NEW_PREFIX,
-    SCALARS,
+    assign, key_type, name_expr, parse_key, tuple_parts, FRAME_NEW_PREFIX, SCALARS,
 };
 use super::iterator_frames::{METHODS, READERS};
-use super::iterator_pipelines::{Apply, Function, Pipeline, Stage, Writer};
+use super::iterator_loops::ITERATOR_NEXT;
+use super::iterator_pipelines::{Apply, Function, Pipeline, Protocol, Stage, Writer};
 use super::{BTreeMap, FunctionChecker, Item, LocalBinding, Module, Type};
 use crate::ast::{
-    AssignStmt, AssignTarget, BinaryOp, BindingTarget, BreakStmt, Expr, ExprKind, Stmt, TypeRef,
-    WhileStmt,
+    AssignStmt, AssignTarget, BinaryOp, BindingTarget, BreakStmt, Expr, ExprKind, MatchArm,
+    Pattern, Stmt, TypeRef, WhileStmt,
 };
 use std::collections::HashMap;
 
@@ -88,6 +88,22 @@ pub(super) fn end_receiver(expr: &Expr) -> Option<&Expr> {
     end_call(expr).map(|(_, receiver)| receiver)
 }
 
+/// The iterator whose next item `expr` asks for, when that is a place that
+/// can be read twice.
+pub(super) fn next_receiver(expr: &Expr) -> Option<&Expr> {
+    let ExprKind::Call { callee, args } = &expr.kind else {
+        return None;
+    };
+    match &callee.kind {
+        ExprKind::Member { object, field }
+            if field == ITERATOR_NEXT && args.is_empty() && inert(object) =>
+        {
+            Some(object)
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn end_site(expr: &Expr) -> EndSite {
     let mut depth = 0;
     let mut inner = expr;
@@ -120,16 +136,8 @@ impl FunctionChecker<'_> {
         let ExprKind::Member { field, .. } = &callee.kind else {
             return None;
         };
-        // A class that declares the method itself may give it any meaning.
-        if let Type::Named(class, _) = receiver_ty {
-            if !class.starts_with(FRAME_CLASS_PREFIX)
-                && self
-                    .classes
-                    .get(class)
-                    .is_some_and(|info| info.methods.contains_key(field))
-            {
-                return None;
-            }
+        if !self.keeps_default(receiver_ty, field) {
+            return None;
         }
         let item = self.iterator_item_type(receiver_ty)?;
         let source = self.pipeline_of(receiver, receiver_ty, locals);
@@ -193,7 +201,13 @@ impl FunctionChecker<'_> {
 /// allows it. Returns how many changed.
 pub(super) fn rewrite(module: &mut Module, plans: &BTreeMap<EndSite, EndPlan>) -> usize {
     let mut count = 0;
-    let mut body = |body: &mut Vec<Stmt>| count += block(body, plans);
+    for_each_body(module, &mut |body| count += block(body, plans));
+    count
+}
+
+/// Visits the body of each function and method, and the statements outside
+/// them.
+fn for_each_body(module: &mut Module, body: &mut dyn FnMut(&mut Vec<Stmt>)) {
     for item in &mut module.items {
         match item {
             Item::Function(function) => body(&mut function.body),
@@ -216,7 +230,77 @@ pub(super) fn rewrite(module: &mut Module, plans: &BTreeMap<EndSite, EndPlan>) -
         }
     }
     body(&mut module.top_level_stmts);
+}
+
+/// Writes each `match` on a call of `next` that `sites` holds without the
+/// `Step` between them. Returns how many changed.
+///
+/// ```text
+/// match own self.source.next():      # if self.source.__aura_advance():
+///     case Item(value):              #     match own self.source.__aura_take():
+///         use(value)                 #         case value:
+///     case _:                        #             use(value)
+///         stop()                     # else:
+///                                    #     stop()
+/// ```
+pub(super) fn split_next(module: &mut Module, sites: &BTreeMap<EndSite, Protocol>) -> usize {
+    fn statements(body: &mut Vec<Stmt>, sites: &BTreeMap<EndSite, Protocol>) -> usize {
+        let mut count = 0;
+        let mut index = 0;
+        while index < body.len() {
+            for_each_block(&mut body[index], &mut |inner| {
+                count += statements(inner, sites)
+            });
+            let split = match &body[index] {
+                Stmt::Match(match_stmt) if item_or_end(&match_stmt.arms) => {
+                    let scrutinee = &match_stmt.scrutinee;
+                    sites.get(&end_site(scrutinee)).and_then(|protocol| {
+                        let receiver = next_receiver(scrutinee)?.clone();
+                        let mut writer = Writer::new(match_stmt.span);
+                        Some(writer.split_next(receiver, *protocol, match_stmt.clone()))
+                    })
+                }
+                _ => None,
+            };
+            if let Some(split) = split {
+                let added = split.len();
+                body.splice(index..=index, split);
+                index += added;
+                count += 1;
+            } else {
+                index += 1;
+            }
+        }
+        count
+    }
+    let mut count = 0;
+    for_each_body(module, &mut |body| count += statements(body, sites));
     count
+}
+
+/// Whether one arm takes any item, and the other the end.
+fn item_or_end(arms: &[MatchArm]) -> bool {
+    fn any(pattern: &Pattern) -> bool {
+        match pattern {
+            Pattern::Binding(_) | Pattern::Wildcard(_) | Pattern::Rest(_) => true,
+            Pattern::Tuple(tuple) => tuple.elements.iter().all(any),
+            _ => false,
+        }
+    }
+    let item = |arm: &MatchArm| {
+        matches!(&arm.pattern, Pattern::Variant(variant)
+            if variant.variant_name == "Item" && matches!(&variant.subpatterns[..], [item] if any(item)))
+    };
+    let end = |arm: &MatchArm| {
+        matches!(&arm.pattern, Pattern::Variant(variant)
+            if variant.variant_name == "End" && variant.subpatterns.is_empty())
+    };
+    let [first, second] = arms else {
+        return false;
+    };
+    arms.iter().all(|arm| arm.guard.is_none())
+        && ((item(first) && (end(second) || matches!(second.pattern, Pattern::Wildcard(_))))
+            || (end(first) && item(second)))
 }
 
 fn block(body: &mut Vec<Stmt>, plans: &BTreeMap<EndSite, EndPlan>) -> usize {
@@ -489,7 +573,7 @@ fn lower(call: Expr, plan: &EndPlan, depth: usize) -> (Vec<Stmt>, Expr) {
         },
         contracts: Vec::new(),
         body,
-        span,
+        span: writer.loop_span(),
     }));
     let result = Expr {
         kind: ExprKind::Name(result),

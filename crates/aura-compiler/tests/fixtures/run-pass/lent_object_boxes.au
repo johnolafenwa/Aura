@@ -1,0 +1,109 @@
+# Methods called on an object held in a field, over and over: the box each
+# call lends it in is used again by later calls. Recursion, two objects of a
+# class at once, a failure while an object is lent, a method that puts a new
+# object in place, one that makes a copy, drop hooks, and tasks.
+import control
+from collections import Deque
+
+
+class Meter:
+    total: int64
+    seen: list[int64]
+    label: str
+
+    def add(mut self, value: int64) -> int64:
+        assert value != 13, "unlucky"
+        self.total += value
+        self.seen.append(value)
+        return self.total
+
+    def join(mut self, other: Meter):
+        self.total += other.total
+        self.label = self.label + other.label
+
+    def copied(self) -> Meter:
+        return Meter(self.total, [x for x in self.seen], self.label.clone())
+
+    def reset(mut self, label: str):
+        self = Meter(2000, [1], label.clone())
+
+    def __drop__(mut self):
+        if self.total > 5000:
+            print(f"drop {self.label} {self.total}")
+
+
+class Station:
+    first: Meter
+    second: Meter
+    recent: Deque[int64]
+
+    def record(mut self, value: int64) -> int64:
+        self.recent.push_back(value)
+        if self.recent.len() > 3:
+            self.first.add(self.recent.pop_front())
+        return self.second.add(value)
+
+    def nested(mut self, depth: int64) -> int64:
+        if depth == 0:
+            return self.first.add(1)
+        before = self.first.add(depth)
+        after = self.nested(depth - 1)
+        return self.second.add(before + after)
+
+    def both(mut self):
+        self.first.join(self.second.copied())
+
+    def restart(mut self, label: str):
+        self.first.reset(label)
+
+
+def station(name: str) -> Station:
+    return Station(
+        first=Meter(0, [], name + "1"),
+        second=Meter(0, [], name + "2"),
+        recent=Deque[int64](),
+    )
+
+
+def work(seed: int64) -> int64:
+    mut mine = station(f"t{seed}")
+    mut total = 0
+    for i in range(50):
+        total += mine.record(seed + i % 7)
+        if i % 10 == 0:
+            yield_now()
+    return total
+
+
+def attempt(value: int64) -> int64:
+    mut mine = station("a")
+    for i in range(5):
+        mine.record(i)
+    return mine.record(value)
+
+
+def main():
+    mut main_station = station("m")
+    for i in range(12):
+        main_station.record(i)
+    print(
+        f"{main_station.first.total} {main_station.second.total} {main_station.recent.len()}"
+    )
+    print(main_station.nested(6))
+    main_station.both()
+    print(
+        f"{main_station.first.label} {main_station.first.total} {main_station.first.seen}"
+    )
+    main_station.restart("new")
+    print(f"{main_station.first.label} {main_station.first.total}")
+    print(main_station.record(20))
+    match control.recover(attempt, 13):
+        case Ok(value):
+            print(value)
+        case Err(error):
+            print(error.describe().contains("unlucky"))
+    print(f"{attempt(4)} {main_station.record(1)}")
+    with TaskGroup() as group:
+        tasks = [group.start(work, seed) for seed in range(20, 26)]
+        for task in tasks:
+            print(task.result_or(0, timeout=5s))

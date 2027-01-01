@@ -1,0 +1,30 @@
+from iter import Iterator, Step
+
+public class Up:
+    public at: int64
+
+    public def count(own self) -> int64:
+        return -5
+
+impl Iterator[int64] for Up:
+    def next(mut self) -> Step[int64]:
+        if self.at >= 3:
+            return Step.End
+        self.at += 1
+        return Step.Item(self.at)
+
+public class Over:
+    public at: int64
+
+impl Iterator[int64] for Over:
+    def next(mut self) -> Step[int64]:
+        if self.at >= 3:
+            return Step.End
+        self.at += 1
+        return Step.Item(self.at)
+
+    def count(own self) -> int64:
+        return -7
+
+    def collect(own self) -> list[int64]:
+        return [9]

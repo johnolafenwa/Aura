@@ -1,0 +1,6 @@
+error[AU4003]: list index `7` is out of bounds for length `6`
+ --> crates/aura-compiler/tests/fixtures/run-fail/returned_view_out_of_range.au:11:36
+   |
+11 |         return view mut self.nodes[y * self.width + x]
+   |                                    ^
+  = note: Aura call chain (innermost first): Graph.cell at 9:5 -> fill at 14:1 -> main at 21:1

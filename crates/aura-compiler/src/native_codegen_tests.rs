@@ -1106,8 +1106,12 @@ fn direct_array_surface_relocates_only_to_dedicated_native_array_kernels() {
 def double(value: int32) -> float64:
     return value.to_float() * 2.0
 
+def is_large(value: int32) -> bool:
+    return value > 2
+
 def main():
     mut values = Array[int32].from_list(values=[1, 2, 3, 4], shape=[2, 2])
+    print(values.map(is_large))
     copied = values.clone()
     values.set(index=[0, 1], value=9)
     values.fill(value=2)
@@ -11583,6 +11587,8 @@ fn native_codegen_thunk_helpers_cover_roundtrip_paths() {
         let pair_ty = DirectType::PlainClass(PlainClassType {
             c_layout: None,
             class_name: "Pair".to_string(),
+            is_enum: false,
+            args: Vec::new(),
             fields: vec![
                 PlainClassField {
                     name: "left".to_string(),
@@ -11620,6 +11626,8 @@ fn native_codegen_release_helpers_cover_cleanup_error_paths() {
         let plain_pair = DirectType::PlainClass(PlainClassType {
             c_layout: None,
             class_name: "Pair".to_string(),
+            is_enum: false,
+            args: Vec::new(),
             fields: vec![
                 PlainClassField {
                     name: "text".to_string(),
@@ -11953,6 +11961,8 @@ fn infer_operand_types_track_plain_classes() {
         DirectType::PlainClass(super::PlainClassType {
             c_layout: None,
             class_name: "Point".to_string(),
+            is_enum: false,
+            args: Vec::new(),
             fields: vec![
                 super::PlainClassField {
                     name: "x".to_string(),
@@ -12222,6 +12232,8 @@ fn signature_helpers_flatten_plain_class_abi_types() {
     let point_ty = DirectType::PlainClass(PlainClassType {
         c_layout: None,
         class_name: "Point".to_string(),
+        is_enum: false,
+        args: Vec::new(),
         fields: vec![
             PlainClassField {
                 name: "x".to_string(),
@@ -12666,6 +12678,8 @@ fn native_codegen_helper_utilities_cover_signatures_wildcards_and_metadata() {
         direct_type_to_type(&DirectType::PlainClass(PlainClassType {
             c_layout: None,
             class_name: "Point".to_string(),
+            is_enum: false,
+            args: Vec::new(),
             fields: vec![PlainClassField {
                 name: "x".to_string(),
                 ty: DirectType::Scalar(ScalarKind::Int32),
@@ -12710,6 +12724,8 @@ fn native_codegen_helper_utilities_cover_signatures_wildcards_and_metadata() {
     let flat_class = DirectType::PlainClass(PlainClassType {
         c_layout: None,
         class_name: "Pair".to_string(),
+        is_enum: false,
+        args: Vec::new(),
         fields: vec![
             PlainClassField {
                 name: "left".to_string(),
@@ -12800,7 +12816,7 @@ fn native_codegen_helper_utilities_cover_signatures_wildcards_and_metadata() {
 }
 
 #[test]
-fn native_codegen_direct_types_keep_recursive_and_generic_classes_opaque() {
+fn native_codegen_direct_types_keep_recursive_and_boxed_generic_classes_opaque() {
     let classes = HashMap::from([
         (
             "Node".to_string(),
@@ -12837,16 +12853,18 @@ fn native_codegen_direct_types_keep_recursive_and_generic_classes_opaque() {
         Some(DirectType::Opaque(Type::named("Node"))),
         "recursive plain classes should fall back to opaque values"
     );
+    let boxed_at = |ty: &str| Type::Named("Box".to_string(), vec![Type::named(ty)]);
     assert_eq!(
-        direct_type(
-            &Type::Named("Box".to_string(), vec![Type::named("int32")]),
-            &classes
+        direct_type(&boxed_at("str"), &classes),
+        Some(DirectType::Opaque(boxed_at("str"))),
+        "a generic class that holds a box should stay opaque"
+    );
+    assert!(
+        matches!(
+            direct_type(&boxed_at("int32"), &classes),
+            Some(DirectType::PlainClass(_))
         ),
-        Some(DirectType::Opaque(Type::Named(
-            "Box".to_string(),
-            vec![Type::named("int32")],
-        ))),
-        "generic classes should stay opaque in direct type inference"
+        "a generic class of numbers should be a record"
     );
 }
 
@@ -14008,6 +14026,8 @@ fn native_codegen_retain_and_release_helpers_cover_every_callable_bearing_shape(
         let pair = DirectType::PlainClass(PlainClassType {
             c_layout: None,
             class_name: "Pair".to_string(),
+            is_enum: false,
+            args: Vec::new(),
             fields: vec![
                 PlainClassField {
                     name: "text".to_string(),
@@ -15438,7 +15458,7 @@ def main():
 }
 
 #[test]
-fn native_records_with_union_fields_keep_their_boxes() {
+fn native_records_with_unions_of_numbers_lie_in_their_list() {
     let source = r#"
 copy class Slot:
     value: int64 | None
@@ -15451,18 +15471,10 @@ def main():
     let mir = lower_source_to_mir(source).expect("union field source should lower");
     let object = emit_host_object(&mir).expect("union field source should emit directly");
     let referenced = object_referenced_symbols(&object);
-    for symbol in [
-        "aura_direct_register_plain_layouts",
-        "aura_direct_vec_read_plain",
-    ] {
-        assert!(
-            !referenced.iter().any(|name| name.ends_with(symbol)),
-            "a record with a union field should not call `{symbol}`"
-        );
-    }
-    assert!(referenced
-        .iter()
-        .any(|name| name.ends_with("aura_direct_vec_index")));
+    let calls = |symbol: &str| referenced.iter().any(|name| name.ends_with(symbol));
+    assert!(calls("aura_direct_register_plain_layouts"));
+    assert!(calls("aura_direct_vec_read_plain"));
+    assert!(!calls("aura_direct_vec_index"), "{referenced:?}");
 }
 
 #[test]
@@ -15481,12 +15493,13 @@ def main():
 enum Shape:
     Point
     Circle(radius: float64)
+    Named(name: str)
 
 def area(shape: Shape) -> float64:
     match shape:
         case Shape.Circle(radius):
             return radius * radius
-        case Shape.Point:
+        case _:
             return 0.0
 
 def main():
@@ -16242,6 +16255,7 @@ fn direct_scalar_variant_payloads_read_without_a_box() {
 enum Reading:
     Count(int32)
     Flag(bool)
+    Note(str)
 
 def main() -> int32:
     readings = [Reading.Count(4), Reading.Flag(true)]
@@ -16251,6 +16265,8 @@ def main() -> int32:
                 print(count)
             case Reading.Flag(flag):
                 print(flag)
+            case Reading.Note(note):
+                print(note)
     return 0
 "#;
     let mir = lower_source_to_mir(source).expect("the enum match should lower");
@@ -20907,14 +20923,28 @@ fn integer_dict_index_stores_pass_both_words_without_boxing() {
 
 #[test]
 fn direct_sync_map_lookup_passes_an_integer_key_without_boxing() {
+    let texts = r#"
+import sync
+
+def main():
+    names = sync.Map[int64, str]()
+    names.set(3, "three")
+    print(names.get(3))
+"#;
+    let module = lower_source_to_mir(texts).unwrap();
+    let symbols = exact_referenced_symbols(&emit_host_object(&module).unwrap());
+    assert!(
+        symbols.contains("aura_direct_sync_map_get_int64"),
+        "{symbols:?}"
+    );
     let module = lower_source_to_mir(include_str!(
         "../tests/fixtures/run-pass/sync_public_methods.au"
     ))
     .unwrap();
     let symbols = exact_referenced_symbols(&emit_host_object(&module).unwrap());
     assert!(
-        symbols.contains("aura_direct_sync_map_get_int64"),
-        "{symbols:?}"
+        !symbols.contains("aura_direct_sync_map_get_int64"),
+        "a map of numbers copies the number into the words of its `Lookup`"
     );
     assert!(
         symbols.contains("aura_direct_sync_map_get_word"),
@@ -21876,11 +21906,11 @@ def pick(flag: bool, value: int64) -> int64 | None:
 
 
 def main() -> int32:
-    mut kept: list[int64 | None] = []
+    mut kept: dict[int64, int64 | None] = {}
     for i in range(4):
-        kept.append(pick(i % 2 == 0, i))
+        kept[i] = pick(i % 2 == 0, i)
     mut total = 0
-    for item in kept:
+    for item in kept.values():
         match item:
             case int64 as number:
                 total += number
@@ -22062,8 +22092,14 @@ def main():
 
 #[test]
 fn a_single_int64_payload_can_use_the_immutable_variant_cache() {
-    let program = include_str!("../tests/fixtures/run-pass/enum_small_integer.au");
-    let module = lower_source_to_mir(program).unwrap();
+    // A text variant keeps the enum in a box. Without one it is words.
+    let program = include_str!("../tests/fixtures/run-pass/enum_small_integer.au")
+        .replace("    Pair(a: int64, b: int64)\n", "    Pair(a: int64, b: int64)\n    Note(text: str)\n")
+        .replace(
+            "            return a + b\n",
+            "            return a + b\n        case Cell.Note(text):\n            return text.byte_len()\n",
+        );
+    let module = lower_source_to_mir(&program).unwrap();
     let object = emit_host_object(&module).unwrap();
     let names = exact_referenced_symbols(&object);
     assert!(names.contains("aura_direct_enum_new_int64"), "{names:?}");

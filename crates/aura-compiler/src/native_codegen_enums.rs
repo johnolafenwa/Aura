@@ -49,10 +49,14 @@ pub(super) struct EnumRecord {
     variants: Rc<VariantPayloadPlaces>,
     /// Whether this is `json.Value`, whose variants may also lie in a
     /// parsed document's tape (see `aura_runtime::json_tape`).
-    json: bool,
+    pub(super) json: bool,
 }
 
 impl EnumRecord {
+    pub(super) fn cell(&self) -> DataHandle {
+        self.cell
+    }
+
     /// The index of variant `name`.
     pub(super) fn variant_index(&self, name: &str) -> Option<usize> {
         self.variants
@@ -105,7 +109,7 @@ const OPTIONAL_PAYLOAD: &str = "direct backend found an optional box in a varian
 /// Whether the variants of `enum_name` may keep their payloads in a layout:
 /// an enum the program defines, or `Result`, not one only the runtime
 /// builds or reads.
-fn program_defines_enum(enum_name: &str) -> bool {
+pub(super) fn program_defines(enum_name: &str) -> bool {
     if matches!(
         enum_name,
         "Lookup"
@@ -132,7 +136,8 @@ fn program_defines_enum(enum_name: &str) -> bool {
 }
 
 /// Whether a payload of type `ty` lies in its variant's block rather than
-/// in a box of its own: a scalar, or `None`, which takes no room there.
+/// in a box of its own: a scalar, or `None`, which takes no room there. An
+/// enum kept in words lies there too.
 fn payload_lies_inline(ty: &Type) -> bool {
     matches!(ty, Type::Unit)
         || matches!(
@@ -146,6 +151,19 @@ fn payload_lies_inline(ty: &Type) -> bool {
 }
 
 impl PlainRecords {
+    /// The record of the box of `class`, when that is an enum in words the
+    /// program defines.
+    pub(super) fn boxed_enum_record(
+        &mut self,
+        class: &PlainClassType,
+        object: &mut dyn ModuleBackend,
+    ) -> std::result::Result<Option<EnumRecord>, String> {
+        if !class.is_enum {
+            return Ok(None);
+        }
+        self.enum_record(&class.ty(), object)
+    }
+
     /// The record of the enum type `ty`, made on first use. An enum the
     /// runtime builds, or a type that names a type parameter, has none.
     pub(super) fn enum_record(
@@ -204,11 +222,19 @@ impl PlainRecords {
         let Type::Named(enum_name, _) = ty else {
             return None;
         };
-        if !program_defines_enum(enum_name) {
+        if !program_defines(enum_name) {
             return None;
         }
+        let in_words = |ty: &Type| self.word_enums.contains(&ty.to_string());
+        // The box of an enum in words holds the bytes of its words, so one
+        // copy turns either into the other.
+        let whole = in_words(ty);
         let mut builder = LayoutBuilder::new(&self.env);
-        let root = builder.boxed_enum_layout(ty, payload_lies_inline).ok()??;
+        let root = builder
+            .boxed_enum_layout(ty, |payload| {
+                whole || payload_lies_inline(payload) || in_words(payload)
+            })
+            .ok()??;
         let table = builder.into_table();
         (!table.holds_block(root)).then_some((table, root))
     }
@@ -298,7 +324,7 @@ impl FunctionCompiler<'_> {
     /// payloads in `record`'s layout and is variant `index`, and to
     /// `slow_block` otherwise: `untyped_block` when the box does not keep
     /// its payloads in the layout at all.
-    fn emit_variant_check(
+    pub(super) fn emit_variant_check(
         &mut self,
         variant: Val,
         record: &EnumRecord,

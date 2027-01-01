@@ -1,0 +1,14 @@
+1
+2.5
+Lookup.Missing
+Lookup.Found(0.5)
+Lookup.Missing
+Lookup.Found(false)
+Lookup.Found(Kind.On(3))
+Lookup.Found(Kind.Off)
+Lookup.Missing
+Lookup.Found(None)
+Lookup.Found(9)
+[Lookup.Found(27), Lookup.Missing, Lookup.Found(0)]
+Lookup.Found(0)
+Lookup.Missing

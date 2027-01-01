@@ -1,0 +1,23 @@
+class Node:
+    count: int64
+
+
+class Graph:
+    nodes: list[Node]
+    width: int64
+
+    def cell(mut self, x: int64, y: int64) -> view mut Node from self:
+        assert x < self.width, "x too large"
+        return view mut self.nodes[y * self.width + x]
+
+
+def fill(graph: mut Graph):
+    for y in range(4):
+        view mut node = graph.cell(1, y)
+        node.count += y
+        print(node.count)
+
+
+def main():
+    mut graph = Graph([Node(i) for i in range(6)], 2)
+    fill(graph)

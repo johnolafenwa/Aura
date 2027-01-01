@@ -1,0 +1,8 @@
+def main() -> None:
+    values: list[int64 | str] = [1, "a"]
+    cell = values[0].clone()
+    match cell:
+        case str as text:
+            print(text)
+        case int64 as number:
+            print(number)

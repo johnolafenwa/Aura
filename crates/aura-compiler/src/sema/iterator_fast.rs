@@ -157,6 +157,12 @@ pub(super) fn expand(
             break;
         }
     }
+    // Functions that hand on a generator, before their calls change.
+    let relays = if extended && !framed.is_empty() {
+        super::iterator_frames::relays(&module, &framed, &facts.refused.borrow(), &mut columns)
+    } else {
+        Default::default()
+    };
     let mut fused = 0;
     if !framed.is_empty() {
         for item in &mut module.items {
@@ -193,7 +199,30 @@ pub(super) fn expand(
         }
     }
     if extended && !framed.is_empty() {
-        let placed = super::iterator_frames::place(&mut module, &framed);
+        let mut relayed = BTreeMap::new();
+        for item in &mut module.items {
+            if let Item::Class(class) = item {
+                let builders = relays.methods.get(&class.name);
+                class
+                    .methods
+                    .extend(builders.into_iter().flatten().cloned());
+            }
+        }
+        let mut callable = framed.clone();
+        for (builder, generator) in &relays.functions {
+            scope.used.set(true);
+            let name = &builder.name[FRAME_NEW_PREFIX.len()..];
+            callable.insert(name.to_string(), builder.params.len());
+            relayed.insert(name.to_string(), generator.clone());
+            frames.push(Item::Function(builder.clone()));
+        }
+        if !relays.methods.is_empty() {
+            scope.used.set(true);
+        }
+        let placed = super::iterator_frames::place(&mut module, &callable)
+            .into_iter()
+            .map(|name| relayed.get(&name).cloned().unwrap_or(name))
+            .collect::<BTreeSet<_>>();
         if !placed.is_empty() {
             scope.used.set(true);
             for name in &placed {
@@ -388,7 +417,8 @@ impl Facts {
             .any(|key| !known.contains_key(key))
     }
 
-    /// Refuses a frame to the generator of `module` that `error` is in.
+    /// Refuses a frame to the generator of `module` that `error` is in, or
+    /// to what a function or a class there hands on.
     /// Returns whether another pass can do better.
     pub(super) fn refuse(&self, module: &Module, error: &crate::diag::Diagnostic) -> bool {
         let Some(line) = error.span.map(|span| span.line) else {
@@ -398,17 +428,27 @@ impl Facts {
             .items
             .iter()
             .filter_map(|item| match item {
-                Item::Function(function) => Some((function.span.line, Some(function))),
-                Item::Class(class) => Some((class.span.line, None)),
+                Item::Function(function) => Some((
+                    function.span.line,
+                    (super::generators::body_yields(&function.body)
+                        || super::iterator_frames::hands_on(function))
+                    .then_some(&function.name),
+                )),
+                Item::Class(class) => Some((
+                    class.span.line,
+                    class
+                        .methods
+                        .iter()
+                        .any(super::iterator_frames::hands_on)
+                        .then_some(&class.name),
+                )),
                 Item::Impl(decl) => Some((decl.span.line, None)),
                 _ => None,
             })
             .filter(|(start, _)| *start <= line)
             .max_by_key(|(start, _)| *start);
         match around {
-            Some((_, Some(function))) if super::generators::body_yields(&function.body) => {
-                self.refused.borrow_mut().insert(function.name.clone())
-            }
+            Some((_, Some(name))) => self.refused.borrow_mut().insert(name.clone()),
             _ => false,
         }
     }

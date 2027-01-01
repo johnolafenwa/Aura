@@ -1,0 +1,8 @@
+error[AU4001]: over the limit
+ --> crates/aura-compiler/tests/fixtures/run-fail/decorated_call_fails.au:9:5
+  |
+9 |     assert value < 20, "over the limit"
+  |     ^
+  = note: left = 21
+  = note: right = 20
+  = note: Aura call chain (innermost first): limit at 8:1 -> checked::__lambda_5_17 at 5:17 -> triple at 14:1 -> main at 18:1

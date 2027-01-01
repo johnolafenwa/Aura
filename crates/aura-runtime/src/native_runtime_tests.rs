@@ -33785,6 +33785,84 @@ fn direct_generator_helpers_drive_a_runtime_generator() {
 }
 
 #[test]
+fn direct_generator_calls_pass_items_as_words_and_boxes() {
+    use super::generators::{
+        aura_direct_generator_resume as resume, aura_direct_generator_take as take,
+        aura_direct_generator_take_word as take_word,
+        aura_direct_generator_yield_word as yield_word,
+    };
+    use crate::runtime_value::{GeneratorValue, DIRECT_GENERATOR_STACK_BYTES};
+    let generator = |body: Box<dyn FnOnce()>| {
+        boxed_value(Value::Generator(GeneratorValue::new(
+            move || {
+                body();
+                Ok(())
+            },
+            DIRECT_GENERATOR_STACK_BYTES,
+            true,
+            Some(Box::new(super::DirectGeneratorFrames::default())),
+        )))
+    };
+    let handle = generator(Box::new(|| {
+        assert_eq!(yield_word(-7, 0), 1);
+        assert_eq!(yield_word(1, 1), 1);
+        assert_eq!(yield_word((-0.5f64).to_bits() as i64, 2), 1);
+        assert_eq!(yield_word(9, 0), 1);
+    }));
+    assert_eq!(resume(handle), 1);
+    assert_eq!(take_word(handle, 0), -7);
+    assert_eq!(resume(handle), 1);
+    assert_eq!(take_word(handle, 1), 1);
+    assert_eq!(resume(handle), 1);
+    assert_eq!(f64::from_bits(take_word(handle, 2) as u64), -0.5);
+    assert_eq!(resume(handle), 1);
+    let item = take(handle);
+    assert_eq!(super::aura_direct_unbox_int64(item), 9);
+    assert_eq!(resume(handle), 0);
+    assert_eq!(resume(handle), 0);
+
+    let failure = |handle: *mut super::OpaqueValue, action: fn(*mut super::OpaqueValue)| {
+        let address = handle as usize;
+        run_lightweight_root_task(move || {
+            super::with_task_runtime_error_capture(|| {
+                action(address as *mut super::OpaqueValue);
+                Ok(Value::Unit)
+            })
+        })
+        .expect_err("the call fails")
+        .message
+    };
+    // Nothing is ready once the generator ended.
+    failure(handle, |handle| {
+        take(handle);
+    });
+    // A `yield` needs a running body.
+    let outside = failure(handle, |_| {
+        yield_word(1, 0);
+    });
+    assert!(outside.contains("outside a generator body"), "{outside}");
+    let wrong = failure(boxed_value(Value::Bool(true)), |handle| {
+        resume(handle);
+    });
+    assert!(wrong.contains("expected a generator"), "{wrong}");
+    // An item of another type than the caller asks for.
+    let mixed = failure(handle, |_| {
+        let number = boxed_value(Value::Generator(GeneratorValue::new(
+            || {
+                yield_word(3, 0);
+                Ok(())
+            },
+            DIRECT_GENERATOR_STACK_BYTES,
+            true,
+            Some(Box::new(super::DirectGeneratorFrames::default())),
+        )));
+        resume(number);
+        take_word(number, 1);
+    });
+    assert!(mixed.contains("a generator of `bool`"), "{mixed}");
+}
+
+#[test]
 fn function_signatures_decode_once_per_descriptor_and_the_cache_stays_bounded() {
     use super::{
         decoded_function_signature, FUNCTION_SIGNATURE_CACHE, FUNCTION_SIGNATURE_CACHE_LIMIT,

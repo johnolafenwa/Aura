@@ -6396,6 +6396,18 @@ impl<'a> FunctionChecker<'a> {
                             self.borrowed_iterable_place(&for_stmt.iterable, locals)?
                         {
                             self.ensure_place_not_frozen(&place, for_stmt.iterable.span, locals)?;
+                            // The loop holds the list as a mutable view does.
+                            let written = self.borrow_call_place(&for_stmt.iterable);
+                            let through_view = written.as_ref().and_then(|written| {
+                                let binding = locals.get(&written.root)?;
+                                binding.view.as_ref().map(|_| written.root.as_str())
+                            });
+                            self.ensure_place_not_locked_by_view(
+                                &place,
+                                through_view,
+                                for_stmt.iterable.span,
+                                locals,
+                            )?;
                         }
                     }
                     if matches!(
@@ -18281,6 +18293,11 @@ impl<'a> FunctionChecker<'a> {
                         if let Some(method) = class_info.methods.get(field) {
                             if self.is_external_module(&class_info.module_name)
                                 && !method.decl.public
+                                // Only code the compiler writes names these.
+                                && !class_info
+                                    .decl
+                                    .name
+                                    .starts_with(iterator_fast::FRAME_CLASS_PREFIX)
                             {
                                 return Err(Diagnostic::at(
                                     span,

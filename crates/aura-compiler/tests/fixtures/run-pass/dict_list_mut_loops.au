@@ -1,0 +1,115 @@
+# `for value in mut table[key]` over lists held in dictionaries: every way
+# out of the loop, nested loops, keys read in the loop, and a failure that a
+# cleanup looks at.
+import control
+
+
+class Item:
+    name: str
+    count: int64
+
+
+class Shelf:
+    items: dict[str, list[Item]]
+    rows: dict[int64, list[list[int64]]]
+
+
+def add(table: mut dict[str, list[int64]], key: str, limit: int64) -> int64:
+    mut seen = 0
+    for value in mut table[key]:
+        if value == 0:
+            continue
+        if value > limit:
+            break
+        if value == 7:
+            value = 70
+            return -1
+        value += limit
+        seen += 1
+    table[key].append(seen)
+    return seen
+
+
+def rows(shelf: mut Shelf, key: int64):
+    for row in mut shelf.rows[key]:
+        row.append(key)
+        for value in mut row:
+            value = value * 2 + key
+
+
+def items(shelf: mut Shelf, key: str):
+    for item in mut shelf.items[key]:
+        item.count += 1
+        item.name = item.name + key
+        for other in mut shelf.rows[item.count]:
+            other.append(item.count)
+
+
+def every(table: mut dict[str, list[int64]], keys: list[str]):
+    for key in keys:
+        for value in mut table[key]:
+            value -= 1
+            if value < 0:
+                value = 0
+
+
+def texts(table: mut dict[int64, list[str]], key: int64):
+    for word in mut table[key]:
+        word = f"{word}{key}"
+
+
+class Audit:
+    table: dict[str, list[int64]]
+
+    def __enter__(mut self):
+        print("enter")
+
+    def __exit__(mut self):
+        print(f"exit {self.table}")
+
+    def halve(mut self, key: str):
+        for value in mut self.table[key]:
+            assert value % 2 == 0, "odd"
+            value = value // 2
+
+
+def audit(values: own list[int64]):
+    mut kept = Audit(table={"a": values, "b": []})
+    with kept as audited:
+        audited.halve("b")
+        audited.halve("a")
+
+
+def attempt(values: list[int64]):
+    copy = [value for value in values]
+    match control.recover(audit, copy):
+        case Ok(_):
+            print("fine")
+        case Err(trap):
+            print(trap.describe().contains("odd"))
+
+
+def main():
+    mut table = {"a": [1, 0, 2], "b": [3, 7, 4], "c": [9], "d": []}
+    print(add(table, "a", 5))
+    print(add(table, "b", 8))
+    print(add(table, "c", 2))
+    print(add(table, "d", 2))
+    print(table)
+    every(table, ["a", "b", "a"])
+    print(table)
+    mut shelf = Shelf(
+        items={"x": [Item("i", 0), Item("j", 1)], "y": []},
+        rows={1: [[1, 2], []], 2: [[5]]},
+    )
+    rows(shelf, 1)
+    rows(shelf, 2)
+    items(shelf, "x")
+    items(shelf, "y")
+    print(shelf.rows)
+    print([f"{item.name}{item.count}" for item in shelf.items["x"]])
+    mut words = {4: ["a", "b"]}
+    texts(words, 4)
+    print(words)
+    attempt([2, 4])
+    attempt([2, 3])

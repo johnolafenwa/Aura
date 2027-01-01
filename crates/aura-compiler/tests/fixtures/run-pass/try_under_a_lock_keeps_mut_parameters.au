@@ -1,0 +1,39 @@
+# A `try` that fails under a held lock leaves the function. What the function
+# changed in its `mut` parameters goes back to the caller.
+from sync import Mutex
+
+
+class Bag:
+    items: list[str]
+
+
+def step(k: int64) -> Result[int64, str]:
+    if k == 4:
+        return Result.Err("step")
+    return Result.Ok(k)
+
+
+def add(
+    bag: mut Bag,
+    names: mut list[str],
+    lock: Mutex[int64],
+    k: int64,
+) -> Result[None, str]:
+    with lock.lock() as total:
+        bag.items.append(f"item {k} in the bag")
+        names.append(f"name {k} in the list")
+        total += try step(k)
+        total += 100
+    return Result.Ok(None)
+
+
+def main():
+    mut bag = Bag(items=[])
+    mut names: list[str] = []
+    lock = Mutex(1)
+    for k in [4, 1, 4]:
+        print(add(bag, names, lock, k))
+    print(bag)
+    print(names)
+    with lock.lock() as total:
+        print(total)

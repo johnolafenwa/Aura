@@ -36,7 +36,7 @@
 //! adapter of `iter.Iterator` (see [`FunctionChecker::pipeline_of`]).
 
 use super::generator_exprs::Spans;
-use super::iterator_fast::{ADVANCE, FRAME_CLASS_PREFIX, FRAME_NEW_PREFIX, TAKE};
+use super::iterator_fast::{ADVANCE, FRAME_NEW_PREFIX, TAKE};
 use super::iterator_loops::{ITERATOR_NEXT, ITER_MODULE};
 use super::{FunctionChecker, LocalBinding, Type};
 use crate::ast::{
@@ -97,7 +97,16 @@ pub(super) struct Pipeline {
     protocol: Protocol,
     /// The frame builder that takes the place of the generator the
     /// innermost iterator calls.
-    builder: Option<String>,
+    builder: Option<Builder>,
+}
+
+/// What builds the frame of a generator.
+#[derive(Clone, Debug)]
+enum Builder {
+    /// A function, by its name in this module.
+    Function(String),
+    /// A method of the object whose method the program calls.
+    Method(String),
 }
 
 impl Pipeline {
@@ -113,6 +122,12 @@ impl Pipeline {
     /// Whether the loop is better than one that calls `next()`.
     pub(super) fn is_fast(&self) -> bool {
         !self.stages.is_empty() || self.protocol != Protocol::Step
+    }
+
+    /// How the operand gives its next item without a `Step`, when it is an
+    /// iterator the program can ask for one.
+    pub(super) fn direct(&self) -> Option<Protocol> {
+        (self.is_place() && self.protocol != Protocol::Step).then_some(self.protocol)
     }
 
     /// Whether the operand is an iterator the loop reads as it is.
@@ -160,8 +175,7 @@ impl FunctionChecker<'_> {
         }
         stages.reverse();
         let has = |class: &str, method: &str| {
-            self.classes
-                .get(class)
+            self.resolve_class_info(class)
                 .is_some_and(|info| info.methods.contains_key(method))
         };
         let protocol = |class: &str, args: &[Type]| {
@@ -173,17 +187,12 @@ impl FunctionChecker<'_> {
                 Protocol::Step
             }
         };
-        if let ExprKind::Call { callee, .. } = &source.kind {
-            if let ExprKind::Name(function) = &callee.kind {
-                let builder = format!("{FRAME_NEW_PREFIX}{function}");
-                if !locals.contains_key(function) && self.functions.contains_key(&builder) {
-                    return Pipeline {
-                        stages,
-                        protocol: protocol(&format!("{FRAME_CLASS_PREFIX}{function}"), &[]),
-                        builder: Some(builder),
-                    };
-                }
-            }
+        if let Some((builder, class)) = self.frame_builder(source, locals) {
+            return Pipeline {
+                stages,
+                protocol: protocol(&class, &[]),
+                builder: Some(builder),
+            };
         }
         let protocol = match ty {
             Type::Named(class, args) => protocol(class, args),
@@ -193,6 +202,75 @@ impl FunctionChecker<'_> {
             stages,
             protocol,
             builder: None,
+        }
+    }
+
+    /// The builder of the frame that can take the place of the generator the
+    /// call `source` returns, and the frame's class.
+    fn frame_builder(
+        &self,
+        source: &Expr,
+        locals: &HashMap<String, LocalBinding>,
+    ) -> Option<(Builder, String)> {
+        let ExprKind::Call { callee, .. } = &source.kind else {
+            return None;
+        };
+        let class_of = |result: &Type| match result {
+            Type::Named(class, _) => Some(class.clone()),
+            _ => None,
+        };
+        // The function's module and its name there.
+        let (module, function) = match &callee.kind {
+            ExprKind::Name(name) if !locals.contains_key(name) => {
+                let builder = format!("{FRAME_NEW_PREFIX}{name}");
+                if let Some(info) = self.functions.get(&builder) {
+                    let class = class_of(&info.signature.return_type)?;
+                    return Some((Builder::Function(builder), class));
+                }
+                let info = self.functions.get(name)?;
+                if info.module_name == self.module_name {
+                    return None;
+                }
+                (info.module_name.clone(), info.decl.name.clone())
+            }
+            ExprKind::Member { object, field } => match self.place_type(object, locals) {
+                Some(Type::Named(class, _)) => {
+                    let builder = format!("{FRAME_NEW_PREFIX}{field}");
+                    let info = self.resolve_class_info(&class)?.methods.get(&builder)?;
+                    let class = class_of(&info.signature.return_type)?;
+                    return Some((Builder::Method(builder), class));
+                }
+                Some(Type::Module(_)) | None => self.qualified_module_item(callee)?,
+                Some(_) => return None,
+            },
+            _ => return None,
+        };
+        let namespace = self.module_namespace(&module)?;
+        let builder = namespace
+            .all_functions
+            .get(&format!("{FRAME_NEW_PREFIX}{function}"))?;
+        let class = class_of(&builder.signature.return_type)?;
+        // The space keeps the name apart from any the program can write.
+        let name = format!("{FRAME_NEW_PREFIX}{function} {module}");
+        self.bind_builder(&name, builder);
+        Some((Builder::Function(name), class))
+    }
+
+    /// The type of a local, or of a field reached through one.
+    fn place_type(&self, expr: &Expr, locals: &HashMap<String, LocalBinding>) -> Option<Type> {
+        match &expr.kind {
+            ExprKind::Name(name) => locals.get(name).map(|local| local.ty.clone()),
+            ExprKind::Member { object, field } => {
+                let Type::Named(class, args) = self.place_type(object, locals)? else {
+                    return None;
+                };
+                if !args.is_empty() {
+                    return None;
+                }
+                let info = self.resolve_class_info(&class)?;
+                info.fields.get(field).map(|field| field.ty.clone())
+            }
+            _ => None,
         }
     }
 
@@ -210,15 +288,11 @@ impl FunctionChecker<'_> {
         };
         let adapter = class.strip_prefix(ITER_MODULE)?.strip_prefix('.')?;
         let inner_ty = args.last()?;
-        // A class that declares the method itself may give it any meaning.
-        if let Type::Named(class, _) = inner_ty {
-            if self
-                .classes
-                .get(class)
-                .is_some_and(|info| info.methods.contains_key(method))
-            {
-                return None;
-            }
+        // The class behind a type parameter may declare the method too, but
+        // it cannot return an adapter that reads anything else, because only
+        // `iter.Iterator` makes them.
+        if matches!(inner_ty, Type::Named(..)) && !self.keeps_default(inner_ty, method) {
+            return None;
         }
         let item = self.iterator_item_type(inner_ty)?;
         let apply = || arg.and_then(|arg| self.apply_of(arg, &[&item], locals));
@@ -315,6 +389,9 @@ pub(super) struct Writer {
     span: Span,
     spans: Spans,
     names: usize,
+    /// The position of the loop, which names the iterators it reads.
+    loop_span: Span,
+    iterators: usize,
 }
 
 /// One operand, ready to be read by the loop.
@@ -359,6 +436,8 @@ impl Writer {
             span,
             spans: Spans::new(span),
             names: 0,
+            loop_span: span,
+            iterators: 0,
         }
     }
 
@@ -367,7 +446,13 @@ impl Writer {
         let mut writer = Self::new(span);
         writer.spans.skip(depth * 1000);
         writer.names = depth * 1000;
+        writer.loop_span = writer.spans.fresh();
         writer
+    }
+
+    /// The position of the loop this writes.
+    pub(super) fn loop_span(&self) -> Span {
+        self.loop_span
     }
 
     pub(super) fn fresh_name(&mut self, role: &str) -> String {
@@ -402,12 +487,26 @@ impl Writer {
         }
         arguments.reverse();
         if let (Some(builder), ExprKind::Call { callee, .. }) = (&plan.builder, &mut source.kind) {
-            callee.kind = ExprKind::Name(builder.clone());
+            match builder {
+                Builder::Function(name) => callee.kind = ExprKind::Name(name.clone()),
+                Builder::Method(name) => {
+                    if let ExprKind::Member { field, .. } = &mut callee.kind {
+                        field.clone_from(name);
+                    }
+                }
+            }
         }
         let receiver = if borrowed {
             source
         } else {
-            let name = self.fresh_name("iterator");
+            // Lowering looks for these names after the loop, and keeps the
+            // iterators until then, so an exit from the loop closes them
+            // after the body and not when the last item is out.
+            let name = format!(
+                "iterator {}:{} {}",
+                self.loop_span.line, self.loop_span.column, self.iterators
+            );
+            self.iterators += 1;
             let at = source.span;
             out.push(self.assign(&name, source, true));
             Expr {
@@ -648,6 +747,57 @@ impl Writer {
                 out.push(self.when(more, taken, Some(vec![stop])));
             }
         }
+        out
+    }
+
+    /// `match_stmt`, which reads the next item of `receiver`, with the
+    /// question whether there is one asked before the item is taken.
+    pub(super) fn split_next(
+        &mut self,
+        receiver: Expr,
+        protocol: Protocol,
+        match_stmt: MatchStmt,
+    ) -> Vec<Stmt> {
+        let at = match_stmt.scrutinee.span;
+        let advance = method_call(receiver.clone(), ADVANCE, at);
+        let mut out = Vec::new();
+        let (more, item) = if protocol == Protocol::Pair {
+            let mut again = receiver;
+            again.span = self.spans.fresh();
+            let take_at = self.spans.fresh();
+            (advance, method_call(again, TAKE, take_at))
+        } else {
+            let step = self.fresh_name("step");
+            out.push(self.assign(&step, advance, false));
+            let present = ExprKind::IsNone {
+                value: Box::new(self.read(&step)),
+                negated: true,
+                operator_span: self.span,
+            };
+            (self.expr(present), self.read(&step))
+        };
+        let mut taken = Vec::new();
+        let mut ended = Vec::new();
+        for arm in match_stmt.arms {
+            match arm.pattern {
+                Pattern::Variant(mut variant) if !variant.subpatterns.is_empty() => {
+                    taken.push(MatchArm {
+                        pattern: variant.subpatterns.remove(0),
+                        ..arm
+                    });
+                }
+                _ => ended = arm.body,
+            }
+        }
+        // The item is matched, not assigned, so a name keeps the scope the
+        // pattern gives it.
+        let taken = Stmt::Match(MatchStmt {
+            scrutinee: item,
+            capability: match_stmt.capability,
+            arms: taken,
+            span: match_stmt.span,
+        });
+        out.push(self.when(more, vec![taken], Some(ended)));
         out
     }
 

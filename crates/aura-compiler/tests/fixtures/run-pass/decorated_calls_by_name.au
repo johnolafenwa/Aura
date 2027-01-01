@@ -1,0 +1,68 @@
+# Decorated functions called in loops: the decorators print, take
+# arguments, call the function twice and keep text, and the constant is read
+# by another constant.
+type Rule = Callable[def(value: int64) -> int64]
+type Maker = Callable[def(f: own Rule) -> Rule]
+
+
+def loud(f: own Rule) -> Rule:
+    print("loud")
+    return Rule(lambda [own f] value: f(value) + 1)
+
+
+def bounded(low: own int64, high: own int64) -> Maker:
+    return Maker(lambda [own low, own high] own f: between(f, low, high))
+
+
+def between(f: own Rule, low: own int64, high: own int64) -> Rule:
+    return Rule(lambda [own f, own low, own high] value: min(max(f(value), low), high))
+
+
+def twice(f: own Rule) -> Rule:
+    return Rule(lambda [own f] value: again(f, value))
+
+
+def again(f: Rule, value: int64) -> int64:
+    if value < 2:
+        return value
+    first = f(value)
+    if first > 100:
+        return first
+    return first + f(1)
+
+
+def named(label: own str, f: own Rule) -> Rule:
+    return Rule(lambda [own label, own f] value: f(value) + label.len())
+
+
+def tag(label: own str) -> Maker:
+    return Maker(lambda [own label] own f: named(label.clone(), f))
+
+
+@loud
+@bounded(-5, 50)
+@twice
+def fact(value: int64) -> int64:
+    if value <= 1:
+        return 1
+    return value * fact(value - 1)
+
+
+@tag("abc")
+def labelled(value: int64) -> int64:
+    return value * 3
+
+
+BASE: int64 = fact(4)
+
+
+def main():
+    print(BASE)
+    for i in range(8):
+        print(f"{fact(i)} {labelled(i)}")
+    copy = fact
+    print(copy(3))
+    mut total = 0
+    for i in range(2000):
+        total += labelled(i % 7) + fact(i % 3)
+    print(total)

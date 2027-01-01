@@ -33,7 +33,7 @@ use crate::runtime_value::{
 
 /// The class codes these tests register under, far above the codes the
 /// code generator gives classes.
-const FIRST_TEST_ACCESS: u32 = FIRST_CLASS_ACCESS + 0x1000_0000;
+pub(crate) const FIRST_TEST_ACCESS: u32 = FIRST_CLASS_ACCESS + 0x1000_0000;
 
 pub(super) fn int64(value: i64) -> Value {
     Value::Int(IntegerValue::from_i64(value))
@@ -54,7 +54,7 @@ pub(super) fn ints(values: &[i64]) -> Value {
     })
 }
 
-pub(super) fn text(value: &str) -> Value {
+pub(crate) fn text(value: &str) -> Value {
     Value::String(value.to_string().into())
 }
 
@@ -143,7 +143,7 @@ fn book_fields(prefix: &str) -> BTreeMap<String, Value> {
     ])
 }
 
-fn typed_book(prefix: &str, access: u32) -> TypedFields {
+pub(crate) fn typed_book(prefix: &str, access: u32) -> TypedFields {
     TypedFields::from_map(layout(prefix, access), book_fields(prefix)).expect("every field fits")
 }
 
@@ -169,7 +169,7 @@ pub(super) fn runtime_failure(work: impl FnOnce() + Send + 'static) -> String {
 }
 
 /// Runs `work` in a task, as generated code runs.
-pub(super) fn in_task(work: impl FnOnce() + Send + 'static) {
+pub(crate) fn in_task(work: impl FnOnce() + Send + 'static) {
     run_lightweight_root_task(move || {
         with_direct_task_runtime_scope(|| {
             work();
@@ -998,7 +998,7 @@ fn boxed_book(prefix: &str, access: u32) -> *mut OpaqueValue {
     ))
 }
 
-pub(super) fn field_of(boxed: *mut OpaqueValue, name: &str) -> Value {
+pub(crate) fn field_of(boxed: *mut OpaqueValue, name: &str) -> Value {
     let Value::Instance(book) = (unsafe { value_ref(boxed) }) else {
         panic!("an instance");
     };
@@ -1941,7 +1941,10 @@ fn deep_instances_copy_and_drop_without_recursion() {
 
 /// The fields of a `Book` as an instance that holds one inline has them,
 /// their address, and the cell of the class.
-fn held_book(prefix: &str, access: u32) -> (TypedFields, *mut u8, &'static ClassLayoutCell) {
+pub(crate) fn held_book(
+    prefix: &str,
+    access: u32,
+) -> (TypedFields, *mut u8, &'static ClassLayoutCell) {
     let held = typed_book(prefix, access);
     let block = held.data();
     (held, block, cell_of(layout(prefix, access)))

@@ -378,14 +378,14 @@ impl GeneratorValue {
     }
 
     fn drive(&self, mut input: GeneratorInput, from_drop: bool) -> Result<bool, Diagnostic> {
-        let mut coroutine = {
+        let (mut coroutine, bounds, yielder, mut hooks) = {
             let mut state = lock(&self.inner);
             if state.owner != std::thread::current().id() {
                 return Err(generator_error(
                     "a generator was resumed outside the task that created it",
                 ));
             }
-            match state.status {
+            let coroutine = match state.status {
                 GeneratorStatus::Running => {
                     return Err(generator_error("a generator cannot resume itself"))
                 }
@@ -425,15 +425,17 @@ impl GeneratorValue {
                     .coroutine
                     .take()
                     .expect("a suspended generator holds its stack"),
-            }
-        };
-        let (bounds, yielder) = {
-            let mut state = lock(&self.inner);
+            };
             state.status = GeneratorStatus::Running;
-            (state.bounds, state.yielder.clone())
+            let hooks = state.hooks.take();
+            (coroutine, state.bounds, state.yielder.clone(), hooks)
         };
+        // The body may read this generator, so nothing stays locked while
+        // the hooks and the body run.
         loop {
-            self.with_hooks(|hooks| hooks.before_resume());
+            if let Some(hooks) = &mut hooks {
+                hooks.before_resume();
+            }
             RUNNING_GENERATORS.with(|running| running.borrow_mut().push(yielder.clone()));
             let bounds_guard = bounds.map(enter_task_stack_bounds);
             // The body's calls check the generator's stack, and the
@@ -445,10 +447,13 @@ impl GeneratorValue {
             RUNNING_GENERATORS.with(|running| {
                 running.borrow_mut().pop();
             });
-            self.with_hooks(|hooks| hooks.after_suspend());
+            if let Some(hooks) = &mut hooks {
+                hooks.after_suspend();
+            }
+            let mut state = lock(&self.inner);
+            state.hooks = hooks;
             match outcome {
                 Ok(CoroutineResult::Yield(GeneratorSignal::Item(item))) => {
-                    let mut state = lock(&self.inner);
                     state.item = Some(item);
                     state.coroutine = Some(coroutine);
                     state.status = GeneratorStatus::Suspended;
@@ -461,7 +466,6 @@ impl GeneratorValue {
                     // across active Rust frames or destructors.
                     let exit = super::PendingTaskExit::take();
                     {
-                        let mut state = lock(&self.inner);
                         state.status = GeneratorStatus::Failed;
                         // SAFETY: nothing on the body's stack is used
                         // again, and the task's ledger owns its values.
@@ -491,43 +495,35 @@ impl GeneratorValue {
                             }
                         }
                     }
+                    drop(state);
                     super::yield_current_lightweight_task(TaskYield::Exit);
                     std::process::abort()
                 }
                 Ok(CoroutineResult::Yield(GeneratorSignal::Wait(wait))) => {
+                    drop(state);
                     // Perform the wait in the enclosing context, then hand
                     // the answer back to the body.
                     input = GeneratorInput::Woke(super::yield_current_lightweight_task(wait));
+                    hooks = lock(&self.inner).hooks.take();
                 }
                 Ok(CoroutineResult::Return(Ok(()))) => {
-                    let mut state = lock(&self.inner);
                     state.status = GeneratorStatus::Done;
                     state.retire(coroutine);
                     return Ok(false);
                 }
                 Ok(CoroutineResult::Return(Err(error))) => {
-                    let mut state = lock(&self.inner);
                     state.status = GeneratorStatus::Failed;
                     state.retire(coroutine);
                     state.failure = Some(error.clone());
                     return Err(error);
                 }
                 Err(payload) => {
-                    let mut state = lock(&self.inner);
                     state.status = GeneratorStatus::Failed;
                     state.retire(coroutine);
                     drop(state);
                     panic::resume_unwind(payload);
                 }
             }
-        }
-    }
-
-    fn with_hooks(&self, action: impl FnOnce(&mut dyn GeneratorHooks)) {
-        let hooks = lock(&self.inner).hooks.take();
-        if let Some(mut hooks) = hooks {
-            action(hooks.as_mut());
-            lock(&self.inner).hooks = Some(hooks);
         }
     }
 }
@@ -648,13 +644,10 @@ pub fn run_isolated(
 /// Suspends the running generator body with `item`. Returns true when the
 /// body should continue and false when the generator is being closed.
 pub fn generator_yield(item: Value) -> Result<bool, Diagnostic> {
-    let yielder = RUNNING_GENERATORS
-        .with(|running| running.borrow().last().cloned())
+    let pointer = RUNNING_GENERATORS
+        .with(|running| running.borrow().last().map(|yielder| yielder.0.get()))
+        .filter(|pointer| !pointer.is_null())
         .ok_or_else(|| generator_error("`yield` ran outside a generator body"))?;
-    let pointer = yielder.0.get();
-    if pointer.is_null() {
-        return Err(generator_error("`yield` ran outside a generator body"));
-    }
     // SAFETY: the pointer names the yielder of the body running on this
     // stack, which lives as long as that body.
     let yielder = unsafe { &*pointer };

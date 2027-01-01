@@ -136,12 +136,16 @@ pub mod float_math;
 pub mod foreign_calls;
 #[path = "native_frame_stack.rs"]
 mod frame_stack;
+#[path = "native_generators.rs"]
+pub mod generators;
 #[path = "native_library.rs"]
 pub mod library;
 #[path = "native_nested_boxes.rs"]
 mod nested_boxes;
 #[path = "native_owned_values.rs"]
 mod owned_values;
+#[path = "native_spare_lends.rs"]
+mod spare_lends;
 #[path = "native_str_views.rs"]
 pub mod str_views;
 #[path = "native_union_payloads.rs"]
@@ -840,6 +844,21 @@ impl DirectTaskRuntimeState {
     /// The calls active above the frame stack's floor.
     fn call_depth(&self) -> usize {
         self.frames().depth()
+    }
+
+    /// Whether the running call has nothing registered that a generator's
+    /// body must not see (see [`DirectGeneratorFrames::swap_task_state`]).
+    fn is_quiet(&self) -> bool {
+        self.cleanup_stack.is_empty()
+            && !self.cleanup_draining
+            && self.primary_runtime_diagnostic.is_none()
+            && self.manager_exit_failures.is_empty()
+            && self.returned_views.is_empty()
+            && self.pending_mutable_sinks.is_none()
+            && self.mutable_sinks.is_empty()
+            && self.foreign_callback_cleanup_base.is_none()
+            && self.foreign_callback_failure.is_none()
+            && self.generator_drop_exit.is_none()
     }
 
     /// Sends generated pushes and pops to the runtime while a call hands
@@ -1681,6 +1700,36 @@ impl OpaqueValue {
             runtime_type_name: UnsafeCell::new(runtime_type_name),
             shape_tag: AtomicPtr::new(std::ptr::null_mut()),
             array_holders: std::cell::Cell::new(holders),
+        }
+    }
+
+    /// Writes every field of the new box `boxed` but its value and its type
+    /// name, as [`Self::with_view`] sets them.
+    ///
+    /// # Safety
+    ///
+    /// `boxed` is sized and aligned for a box, and nothing else reads it.
+    #[inline(always)]
+    unsafe fn place_header(
+        boxed: *mut Self,
+        (access, elements, len, _, holders): (u32, usize, usize, u32, usize),
+    ) {
+        use std::cell::Cell;
+        // SAFETY: the caller's contract.
+        unsafe {
+            (&raw mut (*boxed).list_elements).write(Cell::new(elements));
+            (&raw mut (*boxed).list_len).write(Cell::new(len));
+            (&raw mut (*boxed).ref_count).write(AtomicU32::new(1));
+            (&raw mut (*boxed).list_access).write(AtomicU32::new(access));
+            (&raw mut (*boxed).list_capacity).write(AtomicU32::new(0));
+            (&raw mut (*boxed).shared_lock).write(AtomicPtr::new(std::ptr::null_mut()));
+            (&raw mut (*boxed).owner).write(Cell::new(std::ptr::null_mut()));
+            (&raw mut (*boxed).owned).write(Cell::new(0));
+            (&raw mut (*boxed).slot).write(Cell::new(0));
+            (&raw mut (*boxed).shape_tag).write(AtomicPtr::new(std::ptr::null_mut()));
+            (&raw mut (*boxed).array_holders).write(Cell::new(holders));
+            #[cfg(all(debug_assertions, not(test)))]
+            (&raw mut (*boxed).owner_thread).write(direct_value_thread_identity());
         }
     }
 
@@ -8048,6 +8097,23 @@ pub extern "C-unwind" fn aura_direct_closure_value_deferred(
     })
 }
 
+/// The value captured at `path` inside the closure `function` (see
+/// `captured_value`), as a new box.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_captured_value(
+    function: *mut OpaqueValue,
+    path: i64,
+) -> *mut OpaqueValue {
+    task_runtime_boundary(|| {
+        let value = unsafe {
+            with_value(function, |value| {
+                crate::runtime_value::captured_value(value, path)
+            })
+        };
+        boxed_value(value.unwrap_or_else(|error| runtime_diagnostic_error(error)))
+    })
+}
+
 /// The address of the inline callable words inside the boxed function
 /// `function`, for a compiled caller whose contract has the key `abi_key`.
 /// It is 0 when the value holds none for that contract, and the caller
@@ -8712,13 +8778,14 @@ pub unsafe extern "C-unwind" fn aura_direct_release_last_owned_value(value: *mut
     // boxes a program frees most are freed here, outside the task runtime
     // boundary: a `str` with no type name, whose text and block are all
     // there is to free, and a list of unboxed scalars, which is kept as
-    // the thread's spare list. Neither calls generated code, raises a
-    // runtime error, or unwinds, and neither drops a generator, so the
+    // the thread's spare list. So is the box of an object lent from inside
+    // another, which is kept too. None of them calls generated code, raises
+    // a runtime error, or unwinds, and none drops a generator, so the
     // boundary would have nothing to count or to pass on.
     // SAFETY: `unlink_only_reference` left the box confined to this
     // thread, unlinked, and with no reference.
     unsafe {
-        if free_unlinked_str_box(value) || keep_spare_list(value) {
+        if free_unlinked_str_box(value) || keep_spare_list(value) || spare_lends::keep(value) {
             return;
         }
         free_unlinked_value(value);
@@ -8806,7 +8873,10 @@ unsafe fn release_last_owned_value(value: *mut OpaqueValue) {
                 // SAFETY: the ledger held the last reference, and
                 // `remove_last` unlinked the value and found it confined.
                 unsafe {
-                    if !keep_spare_list(value) && !free_unlinked_str_box(value) {
+                    if !keep_spare_list(value)
+                        && !free_unlinked_str_box(value)
+                        && !spare_lends::keep(value)
+                    {
                         free_direct_value(value);
                     }
                 }
@@ -13806,15 +13876,78 @@ pub extern "C-unwind" fn aura_direct_vec_insert_in_place(
     task_runtime_boundary(|| {
         let value = unsafe { consume_owned_value(value) };
         with_vector_mut(vec, |vector| {
-            let len = vector.elements.len();
-            let normalized = if index < 0 {
-                usize::try_from((len as i128 + i128::from(index)).max(0)).unwrap_or(0)
-            } else {
-                usize::try_from(index).unwrap_or(usize::MAX).min(len)
-            };
-            vector.elements.insert(normalized, value);
+            let position = vec_insert_position(index, vector.elements.len());
+            vector.elements.insert(position, value);
         });
         1
+    })
+}
+
+/// Where `list.insert(index, value)` puts the value in a list of `len`
+/// elements: a negative index counts from the end, and one out of range
+/// means the nearest end.
+fn vec_insert_position(index: i64, len: usize) -> usize {
+    if index < 0 {
+        usize::try_from((len as i128 + i128::from(index)).max(0)).unwrap_or(0)
+    } else {
+        usize::try_from(index).unwrap_or(usize::MAX).min(len)
+    }
+}
+
+/// The position `list.pop(index)` takes from a list of `len` elements. An
+/// index out of range stops the program.
+fn vec_pop_position(index: i64, len: usize) -> usize {
+    normalize_vec_index(index, len)
+        .filter(|position| *position < len)
+        .unwrap_or_else(|| {
+            runtime_diagnostic_error(Diagnostic::coded(
+                "AU4003",
+                format!("list pop index `{index}` is out of bounds for length `{len}`"),
+            ))
+        })
+}
+
+/// The kind word that names `None` where a scalar's kind word goes. A list
+/// of `None` has a length and nothing else.
+pub const DIRECT_NONE_KIND: i64 = -1;
+
+/// `list.insert(index, value)` of a scalar as generated code keeps it, or
+/// of `None`, with no box (see [`DirectScalarKind::value`]).
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_vec_insert_scalar(
+    vec: *mut OpaqueValue,
+    index: i64,
+    bits: i64,
+    kind: i64,
+) {
+    task_runtime_boundary(|| {
+        let kind = (kind != DIRECT_NONE_KIND).then(|| DirectScalarKind::of_code(kind));
+        with_vector_mut(vec, |vector| {
+            if kind == Some(DirectScalarKind::Float32) {
+                vector.elements.narrow_to_float32();
+            }
+            let position = vec_insert_position(index, vector.elements.len());
+            let value = kind.map_or(Value::Unit, |kind| kind.value(bits));
+            vector.elements.insert(position, value);
+        });
+    })
+}
+
+/// `list.pop(index)` of a list of scalars, or of `None`, whose element comes
+/// back as generated code keeps it, with no box.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_vec_remove_scalar(
+    vec: *mut OpaqueValue,
+    index: i64,
+    kind: i64,
+) -> i64 {
+    task_runtime_boundary(|| {
+        let kind = (kind != DIRECT_NONE_KIND).then(|| DirectScalarKind::of_code(kind));
+        let value = with_vector_mut(vec, |vector| {
+            let position = vec_pop_position(index, vector.elements.len());
+            vector.elements.remove(position)
+        });
+        kind.map_or(0, |kind| kind.bits(&value))
     })
 }
 
@@ -14044,7 +14177,11 @@ pub extern "C-unwind" fn aura_direct_collection_operation(
                 else {
                     return Err(vector.elements.len());
                 };
-                Ok(vector.elements.remove(index))
+                // An element that has a box of its own leaves the list in it.
+                Ok(match vector.elements.remove_box(index) {
+                    Some(element) => Err(element),
+                    None => Ok(vector.elements.remove(index)),
+                })
             });
             let value = value.unwrap_or_else(|len| {
                 runtime_diagnostic_error(Diagnostic::coded(
@@ -14052,7 +14189,10 @@ pub extern "C-unwind" fn aura_direct_collection_operation(
                     format!("list pop index `{scalar}` is out of bounds for length `{len}`"),
                 ))
             });
-            boxed_value(value)
+            match value {
+                Ok(value) => boxed_value(value),
+                Err(element) => owned_element_box(element),
+            }
         }
         1..=3 => {
             let needle = unsafe { value_ref(arg) };
@@ -15266,6 +15406,71 @@ pub unsafe extern "C-unwind" fn aura_direct_vec_read_plain(
                     layout.write_checked(&element, dst)
                 },
             }
+        });
+        written.unwrap_or_else(|error| runtime_error(error))
+    })
+}
+
+/// `list.insert(index, value)` of the value whose bytes in the layout of
+/// `cell` are at `src`. A list that keeps values of that layout copies the
+/// words as they are.
+///
+/// # Safety
+///
+/// As for [`aura_direct_vec_push_plain`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_vec_insert_plain(
+    list: *mut OpaqueValue,
+    index: i64,
+    src: *const u8,
+    cell: *const PlainLayoutCell,
+) {
+    task_runtime_boundary(|| {
+        // SAFETY: the caller's contract.
+        let layout = unsafe { plain_layout_in(cell) };
+        with_vector_mut(list, |vector| {
+            let position = vec_insert_position(index, vector.elements.len());
+            // SAFETY: the caller's contract, and the position is at most the
+            // length.
+            unsafe { vector.elements.insert_plain(position, layout, src.cast()) }
+        });
+    })
+}
+
+/// `list.pop(index)`, with the element written into its bytes in the layout
+/// of `cell` at `dst`. A list that keeps values of that layout moves the
+/// words as they are.
+///
+/// # Safety
+///
+/// As for [`aura_direct_unbox_plain`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_vec_remove_plain(
+    list: *mut OpaqueValue,
+    index: i64,
+    dst: *mut u8,
+    cell: *const PlainLayoutCell,
+) {
+    task_runtime_boundary(|| {
+        // SAFETY: the caller's contract.
+        let layout = unsafe { plain_layout_in(cell) };
+        let written = with_vector_mut(list, |vector| {
+            let position = vec_pop_position(index, vector.elements.len());
+            if let ListElements::Typed(typed) = &mut vector.elements {
+                if std::ptr::eq(typed.layout(), layout) {
+                    let words = typed.element_words(position);
+                    // SAFETY: the element's words hold the layout's bytes,
+                    // which need no drop, and `dst` has room for them.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(words.as_ptr().cast(), dst, layout.size())
+                    };
+                    typed.forget(position);
+                    return Ok(());
+                }
+            }
+            let element = vector.elements.remove(position);
+            // SAFETY: the caller's contract.
+            unsafe { layout.write_checked(&element, dst) }
         });
         written.unwrap_or_else(|error| runtime_error(error))
     })
@@ -21175,6 +21380,33 @@ pub extern "C-unwind" fn aura_direct_set_index_option(
     })
 }
 
+/// [`aura_direct_set_index_option`] of a set of scalars of `kind`: 1 with the
+/// element's bits at `out`, or 0 with zero there past the last one.
+///
+/// # Safety
+///
+/// `out` has room for one word.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_set_index_scalar(
+    set: *mut OpaqueValue,
+    index: i64,
+    kind: i64,
+    out: *mut i64,
+) -> i64 {
+    task_runtime_boundary(|| {
+        let Ok(position) = usize::try_from(index) else {
+            runtime_error(format!("list index `{index}` cannot be negative"));
+        };
+        let kind = DirectScalarKind::of_code(kind);
+        let bits = with_set(set, |set| {
+            set.elements.get(position).map(|value| kind.bits(value))
+        });
+        // SAFETY: the caller's contract.
+        unsafe { out.write(bits.unwrap_or(0)) };
+        i64::from(bits.is_some())
+    })
+}
+
 #[cfg_attr(not(coverage), no_mangle)]
 pub extern "C-unwind" fn aura_direct_set_take_index_in_place(
     set: *mut OpaqueValue,
@@ -23286,14 +23518,18 @@ fn boxed_typed_fields(layout: &'static ClassLayout, fields: TypedFields) -> *mut
     // SAFETY: the block is new, sized and aligned for a box, and nothing
     // else reads it yet.
     unsafe {
-        boxed.write(OpaqueValue::with_view(
-            Value::Instance(InstanceValue {
+        // Each part goes straight to its place. A copy of a value written a
+        // moment ago waits until the writes are done.
+        OpaqueValue::place_header(boxed, view);
+        (&raw mut (*boxed).runtime_type_name)
+            .cast::<Option<RuntimeName>>()
+            .write(Some(tag.name.clone()));
+        (&raw mut (*boxed).value)
+            .cast::<Value>()
+            .write(Value::Instance(InstanceValue {
                 class_name: layout.runtime_name(),
                 fields: InstanceFields::Typed(fields),
-            }),
-            Some(tag.name.clone()),
-            view,
-        ));
+            }));
         let header = &*boxed;
         let Value::Instance(InstanceValue {
             fields: InstanceFields::Typed(fields),
@@ -23345,6 +23581,67 @@ pub unsafe extern "C-unwind" fn aura_direct_enum_new_int64(
 ) -> *mut OpaqueValue {
     // SAFETY: the caller's contract.
     unsafe { new_typed_variant(cell, variant, Some(word)) }
+}
+
+/// Boxes the enum whose bytes, in the layout of `cell` with every payload in
+/// place, are at `src`. A variant that takes no payloads, or one small
+/// int64, is the box every value like it shares.
+///
+/// # Safety
+///
+/// As for [`aura_direct_enum_new_typed`], with such a value at `src`.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_box_enum(
+    src: *const u8,
+    cell: *const EnumLayoutCell,
+) -> *mut OpaqueValue {
+    // SAFETY: the caller's contract.
+    unsafe {
+        let Ok(layout) = registered_enum_layout(cell) else {
+            return new_typed_variant(cell, 0, None);
+        };
+        let (index, payloads) = layout.read_inline(src);
+        if layout.has_single_int64(index) {
+            let word = payloads.cast::<i64>().read_unaligned();
+            return new_typed_variant(cell, index as i64, Some(word));
+        }
+        let boxed = new_typed_variant(cell, index as i64, None);
+        let bytes = layout.payload_bytes(index);
+        if bytes != 0 {
+            // The box is new, so nothing else reads its block yet.
+            let block = (*boxed).list_elements.get() as *mut u8;
+            std::ptr::copy_nonoverlapping(payloads, block, bytes);
+        }
+        boxed
+    }
+}
+
+/// [`aura_direct_unbox_plain`] of an enum whose boxes keep the layout of
+/// `variants`. The payloads of such a box are copied as they are.
+///
+/// # Safety
+///
+/// As for [`aura_direct_unbox_plain`] and [`aura_direct_box_enum`], where both
+/// cells hold the same layout.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_unbox_enum(
+    value: *mut OpaqueValue,
+    dst: *mut u8,
+    cell: *const PlainLayoutCell,
+    variants: *const EnumLayoutCell,
+) {
+    // SAFETY: the caller's contract. A box with the layout's access code
+    // holds a typed variant that no other thread changes.
+    unsafe {
+        if let (Some(header), Ok(layout)) = (value.as_ref(), registered_enum_layout(variants)) {
+            if header.list_access.load(Ordering::Acquire) == layout.access() {
+                let block = header.list_elements.get() as *const u8;
+                layout.write_inline(header.list_len.get(), block, dst);
+                return;
+            }
+        }
+        aura_direct_unbox_plain(value, dst, cell);
+    }
 }
 
 /// # Safety
@@ -24149,8 +24446,10 @@ pub unsafe extern "C-unwind" fn aura_direct_instance_lend_inline(
             runtime_error("direct runtime received a null field value");
         };
         // SAFETY: the caller's contract.
-        let fields = unsafe { TypedFields::lent(layout, block) };
-        boxed_typed_fields(layout, fields)
+        unsafe {
+            spare_lends::take(layout, block)
+                .unwrap_or_else(|| boxed_typed_fields(layout, TypedFields::lent(layout, block)))
+        }
     })
 }
 
@@ -25445,8 +25744,29 @@ impl DirectGeneratorFrames {
         frames
     }
 
+    /// Whether a swap would put nothing in the task's state.
+    fn is_quiet(&self) -> bool {
+        self.cleanup_stack.is_empty()
+            && !self.cleanup_draining
+            && self.primary_runtime_diagnostic.is_none()
+            && self.manager_exit_failures.is_empty()
+            && self.returned_views.is_empty()
+            && self.pending_mutable_sinks.is_none()
+            && self.mutable_sinks.is_empty()
+            && self.foreign_callback_cleanup_base.is_none()
+            && self.foreign_callback_failure.is_none()
+            && self.drop_trap_exit.is_none()
+    }
+
     fn swap_task_state(&mut self) {
         with_direct_task_runtime_state(|state| {
+            // Most bodies and their callers have nothing to set aside at a
+            // `yield`, and exchanging nothing for nothing is most of the
+            // work of a switch.
+            if self.is_quiet() && state.is_quiet() {
+                self.boundary_depth = state.replace_rust_boundary_depth(self.boundary_depth);
+                return;
+            }
             mem::swap(&mut state.cleanup_stack, &mut self.cleanup_stack);
             mem::swap(&mut state.cleanup_draining, &mut self.cleanup_draining);
             mem::swap(
@@ -25514,14 +25834,14 @@ impl GeneratorHooks for DirectGeneratorFrames {
         // generator's owner; nothing else uses it during the hook.
         let stack = unsafe { &mut *stack.as_ptr() };
         self.base = stack.entry_count();
-        stack.restore_entries(mem::take(&mut self.saved));
+        stack.restore_entries(&mut self.saved);
     }
 
     fn after_suspend(&mut self) {
         if let Some(stack) = current_direct_frame_stack() {
             // SAFETY: as in `before_resume`.
             let stack = unsafe { &mut *stack.as_ptr() };
-            self.saved = stack.take_entries_from(self.base);
+            stack.take_entries_from(self.base, &mut self.saved);
         }
         self.swap_task_state();
         if self.cleanup_stack.is_empty() {

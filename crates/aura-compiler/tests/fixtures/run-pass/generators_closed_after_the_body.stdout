@@ -1,0 +1,43 @@
+enter plain
+got 10
+exit plain
+after
+enter chain
+got 11
+exit chain
+after
+enter counted
+got 0 10
+exit counted
+after
+enter left
+enter right
+got 10 10
+exit left
+exit right
+after
+enter second
+got 10
+exit second
+after
+enter any
+see 10
+exit any
+true
+enter find
+see 10
+exit find
+false
+enter any
+see 10
+exit any
+enter all
+exit all
+false
+enter take
+got 10
+exit take
+after
+enter list
+exit list
+[20]

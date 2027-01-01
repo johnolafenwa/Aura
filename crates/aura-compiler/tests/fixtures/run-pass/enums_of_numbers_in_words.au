@@ -1,0 +1,246 @@
+# Enums of numbers live as words: in locals, calls, lists, objects, tuples,
+# dictionaries and closures. Everything the runtime shows must stay the same.
+
+
+enum Color:
+    Red
+    Green
+    Blue
+
+
+enum Problem:
+    Negative(int64)
+    TooBig(int64)
+    Odd
+
+
+copy class Point:
+    x: int32
+    y: float64
+
+
+# Variants that read the same bytes differently.
+enum Mixed:
+    Nothing
+    Whole(int64)
+    Part(float64)
+    Small(int8, bool)
+    Pair(int32, float32)
+    Unsigned(uint16, uint64)
+    At(Point)
+    Why(Problem)
+    Shade(Color)
+
+
+enum Wide:
+    Level(float64)
+    Off
+    Step(int64, int64)
+
+
+class Machine:
+    state: Mixed
+    color: Color
+    name: str
+    steps: int64
+
+    def step(mut self, value: int64):
+        self.steps += 1
+        match mut self.state:
+            case Mixed.Nothing:
+                self.state = Mixed.Whole(value)
+            case Mixed.Whole(held):
+                held += value
+                if held > 20:
+                    self.state = Mixed.Small(-3, held % 2 == 0)
+            case Mixed.Small(small, flag):
+                small = small - 1
+                flag = not flag
+                if small < -5:
+                    self.state = Mixed.Why(Problem.TooBig(value))
+            case Mixed.Why(_):
+                self.color = Color.Blue
+                self.state = Mixed.Part(0.5)
+            case _:
+                self.state = Mixed.Nothing
+
+
+class Plain:
+    state: Wide
+    total: int64
+
+
+def describe(value: Mixed) -> str:
+    match value:
+        case Mixed.Nothing:
+            return "nothing"
+        case Mixed.Whole(number):
+            return f"whole {number}"
+        case Mixed.Part(number):
+            return f"part {number}"
+        case Mixed.Small(small, flag):
+            return f"small {small} {flag}"
+        case Mixed.Pair(left, right):
+            return f"pair {left} {right}"
+        case Mixed.Unsigned(short, long):
+            return f"unsigned {short} {long}"
+        case Mixed.At(point):
+            return f"at {point.x} {point.y}"
+        case Mixed.Why(Problem.Negative(number)):
+            return f"negative {number}"
+        case Mixed.Why(Problem.TooBig(number)):
+            return f"too big {number}"
+        case Mixed.Why(Problem.Odd):
+            return "odd"
+        case Mixed.Shade(color):
+            return f"shade {color}"
+
+
+def check(value: int64) -> Result[int64, Problem]:
+    if value < 0:
+        return Result.Err(Problem.Negative(value))
+    if value % 2 == 1:
+        return Result.Err(Problem.Odd)
+    return Result.Ok(value)
+
+
+def both(left: int64, right: int64) -> Result[int64, Problem]:
+    a = try check(left)
+    b = try check(right)
+    if a + b > 100:
+        return Result.Err(Problem.TooBig(a + b))
+    return Result.Ok(a + b)
+
+
+def change(value: mut Mixed):
+    match mut value:
+        case Mixed.Whole(number):
+            number *= 3
+        case Mixed.At(point):
+            point = Point(x=point.x + 1, y=-point.y)
+        case _:
+            value = Mixed.Shade(Color.Green)
+
+
+trait Rank:
+    def rank(self) -> int64
+
+
+impl Rank for Color:
+    def rank(self) -> int64:
+        match self:
+            case Color.Red:
+                return 1
+            case _:
+                return 5
+
+
+impl Rank for Mixed:
+    def rank(self) -> int64:
+        match self:
+            case Mixed.Whole(number):
+                return number
+            case Mixed.Shade(color):
+                return color.rank() * 100
+            case _:
+                return 0
+
+
+def ranks[T: Rank](values: list[T]) -> int64:
+    mut total = 0
+    for at in range(len(values)):
+        view found = values[at]
+        total += found.rank()
+    return total
+
+
+def main():
+    values = [
+        Mixed.Nothing,
+        Mixed.Whole(-9223372036854775807),
+        Mixed.Part(-2.25),
+        Mixed.Small(-128, true),
+        Mixed.Pair(-2147483648, 1.5),
+        Mixed.Unsigned(65535, 18446744073709551615),
+        Mixed.At(Point(x=-7, y=8.5)),
+        Mixed.Why(Problem.Negative(-4)),
+        Mixed.Why(Problem.Odd),
+        Mixed.Shade(Color.Blue),
+    ]
+    print(values)
+    for value in values:
+        print(f"{describe(value)} {value}")
+    for left in values:
+        mut row = ""
+        for right in values:
+            row += "1" if left == right else "0"
+        print(row)
+    print(f"{ranks([Mixed.Whole(3), Mixed.Shade(Color.Blue)])} {ranks([Color.Red, Color.Green, Color.Red])}")
+
+    mut machine = Machine(state=Mixed.Nothing, color=Color.Red, name="m", steps=0)
+    for i in range(12):
+        machine.step(i)
+        print(f"{machine.steps} {machine.state} {machine.color} {machine.name}")
+
+    mut plain = Plain(state=Wide.Off, total=0)
+    for i in range(6):
+        match mut plain.state:
+            case Wide.Off:
+                plain.state = Wide.Level(1.25 * i.to_float())
+            case Wide.Level(level):
+                plain.state = Wide.Step(i, level as int64)
+            case Wide.Step(a, b):
+                plain.total += a * 10 + b
+                plain.state = Wide.Off
+    print(f"{plain.total} {plain.state}")
+
+    for (left, right) in [(2, 4), (-2, 4), (2, 5), (60, 80)]:
+        match both(left, right):
+            case Result.Ok(value):
+                print(f"ok {value}")
+            case Result.Err(problem):
+                print(f"err {problem}")
+        print(both(left, right))
+
+    mut one = Mixed.Whole(14)
+    change(one)
+    print(one)
+    one = Mixed.At(Point(x=1, y=2.0))
+    change(one)
+    print(one)
+    one = Mixed.Nothing
+    change(one)
+    print(one)
+
+    mut counts: dict[Color, int64] = {}
+    for color in [Color.Red, Color.Blue, Color.Red, Color.Green, Color.Red]:
+        if color in counts:
+            counts[color] += 1
+        else:
+            counts[color] = 1
+    print(counts)
+    mut seen: set[Mixed] = set[Mixed]()
+    for value in values + values:
+        seen.add(value)
+    print(f"{len(seen)} {Mixed.Part(-2.25) in seen} {Mixed.Part(2.25) in seen}")
+    named: dict[str, Mixed] = {"a": Mixed.Whole(3), "b": Mixed.Small(4, false)}
+    print(f"{named} {named['b']}")
+
+    pairs = [(Color.Green, 4), (Color.Red, 2)]
+    print(f"{pairs} {pairs[1][0] == Color.Red}")
+    mut grown = [value for value in values if value != Mixed.Nothing]
+    grown.reverse()
+    last = grown.pop()
+    print(f"{last} {len(grown)} {grown[0]} {grown[-1]}")
+    grown[0] = Mixed.Nothing
+    print(f"{grown[0]} {Mixed.Whole(1) in grown}")
+    held = Mixed.Pair(5, 0.25)
+    show = lambda: f"{held}"
+    print(show())
+    maybe: Color | None = Color.Green
+    if maybe is not None:
+        print(f"maybe {maybe}")
+    zero = 0.0
+    nan = Mixed.Part(0.0 / zero)
+    print(f"{nan == nan} {Mixed.Part(0.0) == Mixed.Part(-0.0)}")
+    print(f"{Wide.Level(0.0) == Wide.Level(-0.0)} {Wide.Step(1, 2) == Wide.Step(1, 2)}")

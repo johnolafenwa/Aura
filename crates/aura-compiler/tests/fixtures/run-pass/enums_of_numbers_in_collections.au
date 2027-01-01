@@ -1,0 +1,259 @@
+enum Op:
+    Add
+    Sub
+    Mul
+
+enum Shade:
+    Plain
+    Mixed(int64, bool)
+
+class Item:
+    name: str
+    op: Op
+
+class Node:
+    expression: indirect Expr
+
+enum Expr:
+    Constant(int64)
+    Binary(Op, Node, Node)
+    Shaded(Shade, str)
+
+trait Weigh:
+    def weigh(self) -> int64
+
+impl Weigh for Op:
+    def weigh(self) -> int64:
+        match self:
+            case Op.Add:
+                return 1
+            case Op.Sub:
+                return 2
+            case Op.Mul:
+                return 3
+
+def pick(i: int64) -> Op:
+    if i % 3 == 0:
+        return Op.Add
+    if i % 3 == 1:
+        return Op.Sub
+    return Op.Mul
+
+def shade(i: int64) -> Shade:
+    if i % 4 == 0:
+        return Shade.Plain
+    return Shade.Mixed(i % 5, i % 2 == 0)
+
+def code(op: Op) -> int64:
+    match op:
+        case Op.Add:
+            return 1
+        case Op.Sub:
+            return 2
+        case Op.Mul:
+            return 3
+
+def checked(i: int64) -> Result[str, Op]:
+    if i % 2 == 0:
+        return Result.Ok("fine")
+    return Result.Err(pick(i))
+
+def dict_key() -> None:
+    mut d: dict[Op, int64] = {}
+    for i in range(300):
+        op = pick(i)
+        if op in d:
+            d[op] += i
+        else:
+            d[op] = i
+    print(d[Op.Add] + d[Op.Mul])
+
+def dict_key_payload() -> None:
+    mut d: dict[Shade, int64] = {}
+    for i in range(300):
+        s = shade(i)
+        if s in d:
+            d[s] += 1
+        else:
+            d[s] = 1
+    print(d.len())
+
+def dict_value() -> None:
+    mut d: dict[int64, Op] = {}
+    for i in range(100):
+        d[i] = pick(i)
+    mut t = 0
+    for i in range(300):
+        t += code(d[i % 100])
+    print(t)
+
+def dict_str_value() -> None:
+    mut d: dict[str, Op] = {}
+    for i in range(100):
+        d[f"k{i}"] = pick(i)
+    keys = [f"k{i}" for i in range(100)]
+    mut t = 0
+    for i in range(300):
+        t += code(d[keys[i % 100]])
+    print(t)
+
+def set_of() -> None:
+    mut s: set[Op] = set[Op]()
+    mut t = 0
+    for i in range(300):
+        s.add(pick(i))
+        if Op.Mul in s:
+            t += 1
+    print(t)
+
+def list_of() -> None:
+    mut v: list[Op] = []
+    for i in range(300):
+        v.append(pick(i))
+    mut t = 0
+    for op in v:
+        t += code(op)
+    for i in range(300):
+        t += code(v[i])
+        if v[i] == Op.Add:
+            v[i] = Op.Sub
+    print(t)
+
+def optional() -> None:
+    mut v: list[Op | None] = []
+    for i in range(300):
+        if i % 2 == 0:
+            v.append(None)
+        else:
+            v.append(pick(i))
+    mut t = 0
+    for op in v:
+        match op:
+            case None:
+                t += 1
+            case Op as found:
+                t += code(found)
+    print(t)
+
+def tuple_text() -> None:
+    mut v: list[(str, Op)] = []
+    for i in range(300):
+        v.append(("a", pick(i)))
+    mut t = 0
+    for (name, op) in v:
+        t += code(op) + name.byte_len()
+    print(t)
+
+def method() -> None:
+    mut t = 0
+    for i in range(300):
+        t += pick(i).weigh()
+    print(t)
+
+def field() -> None:
+    mut v: list[Item] = []
+    for i in range(300):
+        v.append(Item(name="a", op=pick(i)))
+    mut t = 0
+    for _ in range(3):
+        for item in v:
+            t += code(item.op)
+        for i in range(v.len()):
+            v[i].op = pick(t + i)
+    print(t)
+
+def nested_result() -> None:
+    mut t = 0
+    for i in range(300):
+        match checked(i):
+            case Result.Ok(text):
+                t += text.byte_len()
+            case Result.Err(op):
+                t += code(op)
+    print(t)
+
+def sorted_key() -> None:
+    mut v = [pick(i * 7) for i in range(300)]
+    v.sort(key=lambda op: code(op))
+    print(code(v[0]) + code(v[299]))
+
+def text_of() -> None:
+    mut t = 0
+    for i in range(300):
+        t += f"{shade(i)}".byte_len()
+    print(t)
+
+def evaluate(e: Expr) -> int64:
+    match e:
+        case Expr.Constant(value):
+            return value
+        case Expr.Shaded(shade, name):
+            match shade:
+                case Shade.Plain:
+                    return name.byte_len()
+                case Shade.Mixed(amount, twice):
+                    if twice:
+                        return amount * 2
+                    return amount
+        case Expr.Binary(op, left, right):
+            a = evaluate(left.expression)
+            b = evaluate(right.expression)
+            match op:
+                case Op.Add:
+                    return a + b
+                case Op.Sub:
+                    return a - b
+                case Op.Mul:
+                    return a * b
+
+def leaf(value: int64) -> Node:
+    return Node(expression=Expr.Constant(value))
+
+def payloads() -> None:
+    mut total = 0
+    for i in range(12):
+        inner = Expr.Binary(pick(i), leaf(i), Node(expression=Expr.Shaded(shade(i), "name")))
+        outer = Expr.Binary(pick(i + 1), Node(expression=inner), leaf(3))
+        total = total * 3 + evaluate(outer)
+    print(total)
+
+def sets() -> None:
+    mut floats = set[float32]()
+    mut flags = set[bool]()
+    mut bytes = set[uint8]()
+    mut none = set[int64]()
+    flags.add(true)
+    flags.add(false)
+    for i in range(40):
+        floats.add((i * 7) as float32 / 4.0)
+        bytes.add(i as uint8)
+    mut sum_all: float32 = 0.0
+    mut count = 0
+    for value in floats:
+        sum_all += value
+    for value in bytes:
+        count += value as int64
+    for flag in flags:
+        if flag:
+            count += 1000
+    for value in none:
+        count += value
+    print(sum_all)
+    print(count)
+
+def main():
+    dict_key()
+    dict_key_payload()
+    dict_value()
+    dict_str_value()
+    set_of()
+    list_of()
+    optional()
+    tuple_text()
+    method()
+    field()
+    nested_result()
+    sorted_key()
+    text_of()
+    payloads()
+    sets()

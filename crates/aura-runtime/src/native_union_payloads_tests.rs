@@ -131,3 +131,53 @@ fn a_payload_reads_compares_and_prints_as_its_value() {
     assert_eq!(plain.clone(), boxed);
     assert_eq!(plain.into_value(), pair(1));
 }
+
+#[test]
+fn a_lent_union_gives_its_tag_and_one_word() {
+    let mut word = 0i64;
+    let payload = boxed_value(pair(1));
+    // SAFETY: the box is live, and this thread owns its one reference.
+    let union = held(unsafe { UnionPayload::adopt(payload) });
+    unsafe {
+        assert_eq!(aura_direct_union_lend_word(union, &mut word), 0);
+        assert_eq!(word as *mut OpaqueValue, payload);
+        assert_eq!((*payload).ref_count.load(Ordering::Relaxed), 1);
+        aura_direct_release_value(union);
+
+        // A payload the union keeps as a value gets its box once.
+        let plain = held(pair(2));
+        assert_eq!(aura_direct_union_lend_word(plain, &mut word), 0);
+        let first = word;
+        assert_eq!(value_ref(first as *mut OpaqueValue), pair(2));
+        assert_eq!(aura_direct_union_lend_word(plain, &mut word), 0);
+        assert_eq!(word, first);
+        aura_direct_release_value(plain);
+
+        for (value, bits) in [
+            (int(-5), -5),
+            (Value::Bool(true), 1),
+            (Value::Float(1.5), 1.5f64.to_bits() as i64),
+            (Value::Unit, 0),
+        ] {
+            let scalar = held(value);
+            assert_eq!(aura_direct_union_lend_word(scalar, &mut word), 0);
+            assert_eq!(word, bits);
+            aura_direct_release_value(scalar);
+        }
+
+        // Nothing else lends: no box, no union, or a shared payload.
+        word = 77;
+        assert_eq!(
+            aura_direct_union_lend_word(std::ptr::null_mut(), &mut word),
+            -1
+        );
+        let number = boxed_value(int(1));
+        assert_eq!(aura_direct_union_lend_word(number, &mut word), -1);
+        aura_direct_release_value(number);
+        let shared = held(pair(3));
+        share_direct_value(shared);
+        assert_eq!(aura_direct_union_lend_word(shared, &mut word), -1);
+        aura_direct_release_value(shared);
+        assert_eq!(word, 77);
+    }
+}
