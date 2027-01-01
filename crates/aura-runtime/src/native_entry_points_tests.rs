@@ -586,3 +586,23 @@ fn values_that_are_no_scalars_hash_by_what_they_hold() {
         assert_ne!(hash_value(&value), hash_value(&other), "{value:?}");
     }
 }
+
+#[test]
+fn a_refill_moves_the_older_half_last_one_first() {
+    in_task(|| {
+        let ints = |values: &[i64]| {
+            list(
+                Type::named("int64"),
+                values.iter().map(|value| int(*value)).collect(),
+            )
+        };
+        let source = boxed_value(ints(&[1, 2, 3]));
+        let destination = boxed_value(ints(&[9]));
+        super::aura_direct_vec_refill(source, destination);
+        // SAFETY: both boxes are this test's own.
+        unsafe {
+            assert_eq!(take_value(source), ints(&[3]));
+            assert_eq!(take_value(destination), ints(&[9, 2, 1]));
+        }
+    });
+}
