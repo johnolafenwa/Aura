@@ -1,0 +1,12 @@
+whole [0, 0, 1, 100, 2, 200, 3, 300]
+text [0, 1, 2, 3]
+pair [0, 1, 2, 3] 6
+table {k0: 3, k1: 1, k2: 2} r 6
+empty
+whole [5, 6]
+whole [1, 2, 3]
+pair [9, 3] 7
+pair [7] 0
+pair [0, 1, 2] 3
+whole [0, 1, 2]
+6

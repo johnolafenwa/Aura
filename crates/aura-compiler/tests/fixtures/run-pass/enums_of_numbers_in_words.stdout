@@ -1,0 +1,56 @@
+[Mixed.Nothing, Mixed.Whole(-9223372036854775807), Mixed.Part(-2.25), Mixed.Small(-128, true), Mixed.Pair(-2147483648, 1.5), Mixed.Unsigned(65535, 18446744073709551615), Mixed.At(Point(x=-7, y=8.5)), Mixed.Why(Problem.Negative(-4)), Mixed.Why(Problem.Odd), Mixed.Shade(Color.Blue)]
+nothing Mixed.Nothing
+whole -9223372036854775807 Mixed.Whole(-9223372036854775807)
+part -2.25 Mixed.Part(-2.25)
+small -128 true Mixed.Small(-128, true)
+pair -2147483648 1.5 Mixed.Pair(-2147483648, 1.5)
+unsigned 65535 18446744073709551615 Mixed.Unsigned(65535, 18446744073709551615)
+at -7 8.5 Mixed.At(Point(x=-7, y=8.5))
+negative -4 Mixed.Why(Problem.Negative(-4))
+odd Mixed.Why(Problem.Odd)
+shade Color.Blue Mixed.Shade(Color.Blue)
+1000000000
+0100000000
+0010000000
+0001000000
+0000100000
+0000010000
+0000001000
+0000000100
+0000000010
+0000000001
+503 7
+1 Mixed.Whole(0) Color.Red m
+2 Mixed.Whole(1) Color.Red m
+3 Mixed.Whole(3) Color.Red m
+4 Mixed.Whole(6) Color.Red m
+5 Mixed.Whole(10) Color.Red m
+6 Mixed.Whole(15) Color.Red m
+7 Mixed.Small(-3, false) Color.Red m
+8 Mixed.Small(-4, true) Color.Red m
+9 Mixed.Small(-5, false) Color.Red m
+10 Mixed.Why(Problem.TooBig(9)) Color.Red m
+11 Mixed.Part(0.5) Color.Blue m
+12 Mixed.Nothing Color.Blue m
+53 Wide.Off
+ok 6
+Result.Ok(6)
+err Problem.Negative(-2)
+Result.Err(Problem.Negative(-2))
+err Problem.Odd
+Result.Err(Problem.Odd)
+err Problem.TooBig(140)
+Result.Err(Problem.TooBig(140))
+Mixed.Whole(42)
+Mixed.At(Point(x=2, y=-2.0))
+Mixed.Shade(Color.Green)
+{Color.Red: 3, Color.Blue: 1, Color.Green: 1}
+10 true false
+{a: Mixed.Whole(3), b: Mixed.Small(4, false)} Mixed.Small(4, false)
+[(Color.Green, 4), (Color.Red, 2)] true
+Mixed.Whole(-9223372036854775807) 8 Mixed.Shade(Color.Blue) Mixed.Part(-2.25)
+Mixed.Nothing false
+Mixed.Pair(5, 0.25)
+maybe Color.Green
+false true
+true true

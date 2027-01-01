@@ -1,0 +1,9 @@
+copy class Spot:
+    x: int64
+    y: float64
+
+def main() -> None:
+    mut spots = [Spot(x=1, y=1.5), Spot(x=2, y=2.5)]
+    print(spots.pop(0).x)
+    at = len(spots) + 1
+    print(spots.pop(at).x)

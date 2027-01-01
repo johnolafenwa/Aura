@@ -1,0 +1,54 @@
+import sync
+
+copy class Point:
+    x: int64
+    y: float64
+
+
+enum Kind:
+    Off
+    On(level: int64)
+
+
+def show_points():
+    points = sync.Map[int64, Point]()
+    points.set(4, Point(x=1, y=2.5))
+    match points.get(4):
+        case Lookup.Found(point):
+            print(point.x)
+            print(point.y)
+        case Lookup.Missing:
+            print("no")
+    print(points.get(5))
+
+
+def main():
+    show_points()
+    floats = sync.Map[int64, float64]()
+    floats.set(-7, 0.5)
+    print(floats.get(-7))
+    print(floats.get(7))
+    flags = sync.Map[int64, bool]()
+    flags.set(1, false)
+    print(flags.get(1))
+    kinds = sync.Map[int64, Kind]()
+    kinds.set(1, Kind.On(level=3))
+    kinds.set(2, Kind.Off)
+    print(kinds.get(1))
+    print(kinds.get(2))
+    print(kinds.get(3))
+    maybe = sync.Map[int64, int64 | None]()
+    maybe.set(1, None)
+    maybe.set(2, 9)
+    print(maybe.get(1))
+    print(maybe.get(2))
+    counts = sync.Map[int64, int64]()
+    for key in range(1000):
+        counts.set(key, key * 3)
+    mut found = [counts.get(9), counts.get(9999)]
+    found.append(counts.get(0))
+    print(found)
+    names = sync.Map[str, int64]()
+    names.set("a", 0)
+    print(names.get("a"))
+    print(names.get("b"))

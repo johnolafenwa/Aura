@@ -298,10 +298,15 @@ impl FunctionCompiler<'_> {
         }
         match name {
             "sync::__aura_map_get" => {
-                let (Operand::Place(place) | Operand::MovePlace(place), DirectType::Opaque(result)) =
-                    (&args[1].value, target)
-                else {
+                let (Operand::Place(place) | Operand::MovePlace(place)) = &args[1].value else {
                     return Ok(None);
+                };
+                let result = match target {
+                    DirectType::Opaque(result) => result.clone(),
+                    DirectType::PlainClass(class) if class.is_enum => {
+                        Type::Named(class.class_name.clone(), class.args.clone())
+                    }
+                    _ => return Ok(None),
                 };
                 if self.type_of_place(place)? != DirectType::Scalar(ScalarKind::Int64) {
                     return Ok(None);
@@ -310,9 +315,17 @@ impl FunctionCompiler<'_> {
                 let handle = self.load_operand(&args[0].value)?;
                 let handle = self.ensure_opaque(handle)?;
                 let words = [handle.values[0], key.values[0]];
+                let holds_int64 = matches!(&result, Type::Named(_, args)
+                    if args.as_slice() == [Type::named("int64")]);
+                if holds_int64 && matches!(target, DirectType::PlainClass(_)) {
+                    return self
+                        .compile_sync_map_get_words(words[0], words[1], target)
+                        .map(Some);
+                }
                 let results =
                     self.runtime_call_results(self.runtime[RuntimeFn::SyncMapGetInt64], &words);
-                Ok(Some(self.owned_opaque_result(results, result.clone())))
+                let found = self.owned_opaque_result(results, result);
+                self.coerce_value(found, target).map(Some)
             }
             "sync::__aura_cell_take" => {
                 let handle = self.load_operand(&args[0].value)?;

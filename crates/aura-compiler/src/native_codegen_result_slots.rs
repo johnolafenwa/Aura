@@ -151,6 +151,10 @@ pub(super) fn slot_parts(
     let Type::Named(name, args) = ty else {
         return None;
     };
+    // An enum of numbers is words wherever it is.
+    if word_enums::direct_enum(ty, classes).is_some() {
+        return None;
+    }
     if let (true, [payload]) = (name == LOOKUP.name, args.as_slice()) {
         return lookup_parts(ty, payload, classes);
     }
@@ -752,6 +756,111 @@ impl FunctionCompiler<'_> {
         Ok((compiled, words))
     }
 
+    /// `list.get(index)` where a `Lookup` of the element is kept in words,
+    /// read where the list keeps the element. `None` for any other list.
+    pub(super) fn compile_list_get_enum(
+        &mut self,
+        list: Val,
+        index: Val,
+        element_ty: &Type,
+        element: &DirectType,
+    ) -> std::result::Result<Option<ValueRef>, String> {
+        let lookup = Type::Named(LOOKUP.name.to_string(), vec![element_ty.clone()]);
+        let Some(ty) = word_enums::direct_enum(&lookup, &self.classes) else {
+            return Ok(None);
+        };
+        self.lookup_words_wanted = true;
+        let read = self.compile_list_get_words(list, index, element_ty, element)?;
+        self.lookup_words_wanted = false;
+        let (Some(_), Some(words)) = (read, self.result_twin_words.take()) else {
+            return Ok(None);
+        };
+        let is_found = self.builder.icmp_imm(IntCC::Equal, words[0], 0);
+        let payload = ValueRef {
+            values: words[1..].to_vec(),
+            ty: element.clone(),
+        };
+        self.lookup_in_words(ty, is_found, payload).map(Some)
+    }
+
+    /// The `Lookup` `ty`, kept in words, that holds `payload` when `is_found`.
+    fn lookup_in_words(
+        &mut self,
+        ty: DirectType,
+        is_found: Val,
+        payload: ValueRef,
+    ) -> std::result::Result<ValueRef, String> {
+        let found = self.word_enum_from_values(&ty, LOOKUP.ok, vec![payload])?;
+        let missing = self.word_enum_from_values(&ty, LOOKUP.err, Vec::new())?;
+        let values = found
+            .values
+            .into_iter()
+            .zip(missing.values)
+            .map(|(found, missing)| self.builder.select(is_found, found, missing))
+            .collect();
+        Ok(ValueRef { values, ty })
+    }
+
+    /// The next element a `for` loop over a set of scalars reads, as a
+    /// `Lookup` in words. `None` for a set of anything else.
+    pub(super) fn compile_set_index_enum(
+        &mut self,
+        set: Val,
+        index: Val,
+        element_ty: &Type,
+        element: &DirectType,
+    ) -> std::result::Result<Option<ValueRef>, String> {
+        let lookup = Type::Named(LOOKUP.name.to_string(), vec![element_ty.clone()]);
+        let (Some(ty), Some(kind)) = (
+            word_enums::direct_enum(&lookup, &self.classes),
+            ScalarElement::of(element_ty),
+        ) else {
+            return Ok(None);
+        };
+        let kind = ScalarKind::of_element(kind).direct_kind_word();
+        let kind = self.builder.iconst(types::I64, kind);
+        let slot = self.builder.create_sized_stack_slot(8, 3);
+        let slot = self.builder.stack_addr(types::I64, slot, 0);
+        let is_found = self
+            .builder
+            .call(
+                self.runtime[RuntimeFn::SetIndexScalar],
+                &[set, index, kind, slot],
+            )
+            .results[0];
+        let is_found = self.builder.icmp_imm(IntCC::NotEqual, is_found, 0);
+        let abi = element.abi_types()[0];
+        let value = self.builder.load(abi, MemFlags::trusted(), slot, 0);
+        let payload = ValueRef {
+            values: vec![value],
+            ty: element.clone(),
+        };
+        self.lookup_in_words(ty, is_found, payload).map(Some)
+    }
+
+    /// `sync.Map[int64, int64].get(key)`: the number is copied out under the
+    /// map's lock into the words of the `Lookup` `ty`.
+    pub(super) fn compile_sync_map_get_words(
+        &mut self,
+        map: Val,
+        key: Val,
+        ty: &DirectType,
+    ) -> std::result::Result<ValueRef, String> {
+        let slot = self.builder.create_sized_stack_slot(8, 3);
+        let slot = self.builder.stack_addr(types::I64, slot, 0);
+        let is_found = self
+            .builder
+            .call(self.runtime[RuntimeFn::SyncMapGetWord], &[map, key, slot])
+            .results[0];
+        let is_found = self.builder.icmp_imm(IntCC::NotEqual, is_found, 0);
+        let word = self.builder.load(types::I64, MemFlags::trusted(), slot, 0);
+        let payload = ValueRef {
+            values: vec![word],
+            ty: DirectType::Scalar(ScalarKind::Int64),
+        };
+        self.lookup_in_words(ty.clone(), is_found, payload)
+    }
+
     /// `list.get(index)` for a slot: the words of the `Lookup`, read where
     /// the list keeps the element, which leave a null in place of its box.
     /// `None` when no slot asked for them, or the list keeps no such words.
@@ -767,7 +876,9 @@ impl FunctionCompiler<'_> {
         }
         let record = self.plain_record(element)?;
         let scalar = ScalarElement::of(element_ty);
-        if record.is_none() && scalar.is_none() {
+        // `None` has no words to read.
+        let empty = *element == DirectType::Scalar(ScalarKind::Unit);
+        if record.is_none() && scalar.is_none() && !empty {
             return Ok(None);
         }
         let len = self.emit_list_len(list, record.is_some());
@@ -805,7 +916,7 @@ impl FunctionCompiler<'_> {
                     bits
                 });
             }
-            (None, None) => return Err("direct backend found no list element words".to_string()),
+            (None, None) => words.push(self.builder.iconst(types::I64, 0)),
         }
         self.builder.jump(join_block, &words);
 
@@ -1104,6 +1215,9 @@ impl FunctionCompiler<'_> {
         payload: ValueRef,
     ) -> std::result::Result<ValueRef, String> {
         let return_type = self.return_type.clone();
+        if let Some(ty) = word_enums::direct_enum(&return_type, &self.classes) {
+            return self.word_enum_from_values(&ty, variant, vec![payload]);
+        }
         let payloads = if of.payloads(variant) == 0 {
             &[]
         } else {
@@ -1125,7 +1239,7 @@ impl FunctionCompiler<'_> {
     /// Returns `Result.Err(error)` from the function, with `error`
     /// converted when the function's error type differs: as words from a
     /// twin, and as a box from the function's own symbol.
-    fn compile_result_error_return(
+    pub(super) fn compile_result_error_return(
         &mut self,
         error: ValueRef,
         source_error_ty: &Type,

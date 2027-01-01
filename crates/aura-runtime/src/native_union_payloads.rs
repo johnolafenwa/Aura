@@ -318,6 +318,56 @@ impl fmt::Debug for UnionPayload {
     }
 }
 
+/// The active member of the union in `value`, with its payload as an inline
+/// union holds it at `out`: a scalar's bits, or the box the union keeps, as
+/// [`aura_direct_union_payload_lend`] lends it. A payload that cannot be lent
+/// gives -1.
+///
+/// # Safety
+///
+/// `value` is null or a live box, and `out` has room for one word.
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_union_lend_word(
+    value: *mut OpaqueValue,
+    out: *mut i64,
+) -> i64 {
+    // SAFETY: the caller's contract.
+    let Some(header) = (unsafe { value.as_ref() }) else {
+        return -1;
+    };
+    if header.shared_lock().is_some() {
+        return -1;
+    }
+    let Value::Union(union) = header.held_value() else {
+        return -1;
+    };
+    let member = union.member_index;
+    let word = match &union.payload {
+        UnionPayload::Boxed(boxed) => boxed.0.as_ptr() as i64,
+        UnionPayload::Plain(Value::Unit) => 0,
+        UnionPayload::Plain(Value::Bool(flag)) => i64::from(*flag),
+        UnionPayload::Plain(Value::Float(float)) => float.to_bits() as i64,
+        // A `uint64` travels as its bits. A wider integer lies in a box.
+        UnionPayload::Plain(Value::Int(integer)) => match integer.as_i128() {
+            Some(whole) if i64::try_from(whole).is_ok() || u64::try_from(whole).is_ok() => {
+                whole as i64
+            }
+            _ => return -1,
+        },
+        UnionPayload::Plain(_) => {
+            // SAFETY: the caller's contract.
+            let boxed = unsafe { aura_direct_union_payload_lend(value, member) };
+            if boxed.is_null() {
+                return -1;
+            }
+            boxed as i64
+        }
+    };
+    // SAFETY: the caller's contract.
+    unsafe { out.write(word) };
+    member as i64
+}
+
 /// The box of the active payload of the union in `value`, for a read that
 /// ends before anything can change or release the union. The result carries
 /// no reference. Null when the payload lies in no box or another thread may

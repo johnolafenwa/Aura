@@ -15,7 +15,7 @@ use super::*;
 /// than one word, or a value the runtime owns, is not kept in place.
 fn holds_scalars(ty: &DirectType) -> bool {
     match ty {
-        DirectType::Scalar(kind) => *kind != ScalarKind::Unit,
+        DirectType::Scalar(_) => true,
         DirectType::PlainClass(class) => {
             wide_numbers::signed(ty).is_none()
                 && class.c_layout.is_none()
@@ -26,13 +26,24 @@ fn holds_scalars(ty: &DirectType) -> bool {
     }
 }
 
+/// Whether `ty` is `None`, or a record of nothing else, which has no bytes.
+fn is_empty(ty: &DirectType) -> bool {
+    match ty {
+        DirectType::Scalar(kind) => *kind == ScalarKind::Unit,
+        DirectType::PlainClass(class) => class.fields.iter().all(|field| is_empty(&field.ty)),
+        _ => false,
+    }
+}
+
 /// The record that lays out tuple type `ty`, whose elements are `parts`,
-/// when each is kept in place.
+/// when each is kept in place and some element has bytes to keep.
 pub(super) fn plain_tuple(ty: &Type, parts: Vec<DirectType>) -> Option<DirectType> {
-    (!parts.is_empty() && parts.iter().all(holds_scalars)).then(|| {
+    (!parts.iter().all(is_empty) && parts.iter().all(holds_scalars)).then(|| {
         DirectType::PlainClass(PlainClassType {
             c_layout: None,
             class_name: ty.to_string(),
+            is_enum: false,
+            args: Vec::new(),
             fields: parts
                 .into_iter()
                 .enumerate()
