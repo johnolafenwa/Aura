@@ -71,6 +71,9 @@ pub(super) struct LoanUse {
     /// Whether the function reads or writes a place inside the loan's
     /// place by name, as `item.count += 1` does in `for item in mut items`.
     projects: bool,
+    /// Whether the function only writes the loan's place whole, as
+    /// `rows[i].value = value` does: a box then goes into its slot.
+    replaces: bool,
     /// Whether every method the loan lends its place to in a temporary
     /// leaves the receiver's box where it is, so the box in a slot may be
     /// lent as it is.
@@ -176,6 +179,8 @@ pub(super) fn native_element_loans<'f>(
     let mut accesses = HashSet::new();
     // The loans read or written whole, rather than a place inside them.
     let mut whole = HashSet::new();
+    // Those read whole.
+    let mut loaded = HashSet::new();
     let mut lends = HashSet::new();
     // The loans passed to borrowing parameters, which must not change
     // their place.
@@ -368,6 +373,9 @@ pub(super) fn native_element_loans<'f>(
                         reads.insert(loan.to_string());
                     }
                     Instruction::ReadLoan { .. } | Instruction::WriteLoan { .. } => {
+                        if matches!(instruction, Instruction::ReadLoan { .. }) {
+                            loaded.insert(loan.to_string());
+                        }
                         accesses.insert(loan.to_string());
                         whole.insert(loan.to_string());
                     }
@@ -471,6 +479,7 @@ pub(super) fn native_element_loans<'f>(
             let calls = calls.contains(&loan);
             let lends = calls || lends.contains(&loan) || rebuilt.contains(&loan);
             let projects = projects.contains(&loan);
+            let replaces = mutable && whole.contains(&loan) && !loaded.contains(&loan);
             let keeps = !replaced.contains(&loan);
             let parent = parents.get(&loan).cloned();
             let settles = mutable && in_loops.contains(loan.as_str());
@@ -479,6 +488,7 @@ pub(super) fn native_element_loans<'f>(
                 LoanUse {
                     lends,
                     projects,
+                    replaces,
                     keeps,
                     mutable,
                     settles,
@@ -1604,6 +1614,7 @@ impl FunctionCompiler<'_> {
             LoanUse {
                 lends: true,
                 projects: false,
+                replaces: false,
                 keeps: true,
                 mutable: true,
                 settles: false,
@@ -1667,11 +1678,14 @@ impl FunctionCompiler<'_> {
             return Ok(false);
         }
         let loan_ty = self.local_type(loan)?;
+        let replaces = usage.replaces
+            && !selector.projection.is_empty()
+            && matches!(loan_ty, DirectType::Opaque(_));
         let Some((target, class)) = self.loan_target(
             element,
             &selector.projection,
             &loan_ty,
-            usage.lends || usage.projects,
+            usage.lends || usage.projects || replaces,
             usage.keeps,
         )?
         else {
