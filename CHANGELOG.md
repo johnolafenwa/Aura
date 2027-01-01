@@ -7,58 +7,32 @@ in this file.
 
 ## Unreleased
 
+- `Array[float32].matmul` is much faster, with AVX-512, AVX2 and NEON
+  kernels and threads that also share a single row. On four cores with
+  AVX-512, two 1024 by 1024 matrices take 5 ms against 94 ms in 0.19.
+- **Changed:** a `float32` `matmul` now rounds each product and its addition
+  once, together. The last digits can differ from 0.19 and from a
+  hand-written loop. They are the same on every CPU and any number of
+  threads. `float64` products do not change. An x86-64 CPU without FMA
+  computes `float32` products about ten times slower than before.
 - Compiled programs use an object where another object holds it. Calls on an
   object in a field, inserts into a dictionary field, and reads and writes
   such as `contacts[c].points[k].x += 1` no longer copy. Loops over them
-  that took quadratic time take linear time. This includes objects of generic
-  classes, such as a `Deque` or a `SortedMap` in a field.
-- `Deque` is 25 to 70 times faster for numbers, and faster for every other
-  type. It keeps its values in two lists. `pop()` on a list in a class field is
-  about ten times faster.
-- Two `Deque`s are equal, and are the same dictionary key, when they hold the
-  same values in the same order. For booleans, objects and other types the
-  answer depended on which ends the values were pushed to.
+  that took quadratic time take linear time.
 - `aura build` accepts more programs that `aura check` accepted and it
   refused: `try` and early exits inside `match` arms and loops with open
   views, `match mut` on a field of a `mut` parameter or beside other uses of
-  its list, calls that lend one element or two parts of one view and read
-  another, a match arm that changes the element it read a number from, a tuple,
-  list, or object made from an element's result and the list itself, as in
-  `(parts[0].copy(), parts)`, `add(parts[1], parts[1].copy())` with a `mut`
-  parameter, a view that only leads to another one, a loop over a list whose
-  object is also viewed, module
-  constants read through an import, and an optional tested twice.
-- Optimized builds of functions with three or more nested loops over lists or
-  dictionaries take less than half the time.
+  its list, calls that lend one element and read another, module constants
+  read through an import, and an optional tested twice.
 - `aura check` reports the programs of this kind that are errors: a `match
-  mut` arm that uses the list element it matched, a `match` arm that changes
-  an element while it views its member, a changed element inside another
-  element beside a view or another argument from the same list, and a view selected with an
+  mut` arm that uses the list element it matched, a changed element inside
+  another element beside a view of the same list, and a view selected with an
   index of the wrong type.
-- A class field such as `left: indirect Node | None` is one pointer, and a
-  function that returns a tuple such as `(Node | None, Node | None)` to a
-  caller that takes it apart returns it without a box. Programs that split,
-  join or walk trees no longer make boxes at each step.
-- `aura build` no longer compiles functions of an imported module that the
-  program never reaches. A program that imports `tensor` builds in about half
-  the time.
-- `json.encode` of a class or enum with a derived codec writes the document in
-  one pass. Encoding records and writing them as text takes about half the time.
-- An inner loop over a list in a class element, such as `for w in
-  window.weights`, no longer copies the list at every step.
-- A branch that tests a field through a view of a list element, such as `if
-  slot.marked` after `view mut slot = self.slots[i]`, reads and changes the
-  element where it lies.
 - Tuples of numbers and booleans are kept unboxed in lists, class fields,
   parameters and returns, as copy classes are.
 - `sort` with `key=` or `compare=`, trait methods on a list of several classes,
   and calls of a `def` kept in a class use each object where it lies, without a
   copy.
-- `Deque` of numbers, tuples of numbers and copy classes, `list.get` on lists of
-  them, tuple keys in dicts and sets, and loops over `d.items()` with tuple keys
-  or copy-class values run without copying each value to a box. Popping an
-  emptied `Deque` of numbers now reports the message of `list.pop()`, as every
-  other empty `Deque` did, still with code AU4003.
 - A list of functions, or of objects that hold functions, can start with
   elements and then grow in a loop. It failed to build with AU2999.
 - A `for` loop over a `Range` held in a variable, a parameter or a field leaves
@@ -85,15 +59,6 @@ in this file.
 - The verifier models `extend`, `xs + ys` and `[x] * n` on lists, and module
   constants: integers and `bool` in contracts and code, and lists of integers
   in code.
-- Loops over rows of a nested list, such as `a[i][j] -= m * a[k][j]`, run as fast
-  as loops over flat lists: each row is found once before the loop. Solving
-  1,000 linear equations by elimination takes a tenth of the time.
-- A read of an element through a view of a row, `view row = a[i]` and then
-  `row[j]`, no longer copies the whole row.
-- A call that passes a row to a function that changes it, `scale(a[i], 2.0)`, runs as
-  fast as one that passes a flat list.
-- Loops over rows of a nested list in a field, such as `self.rows[i][j]`, find each row
-  once before the loop too, also when the loop adds to a field such as `self.total`.
 - The verifier keeps the lengths of a list and of its rows over a loop that
   writes `a[i][j] = v`, and follows `a.swap(i, j)`. It proves the bounds checks
   of matrix code such as elimination with row swaps, and a release build leaves
@@ -135,9 +100,6 @@ in this file.
 - Fixed: a built program that only read a module constant could stop with
   "a module constant cannot change", or read freed memory, when it looped
   over a list inside the constant.
-- Fixed: a `for` loop over a `Range` held in a variable, a parameter or a field
-  leaves it as it was. Built programs used the range up, so a second loop over
-  it ran zero times. `aura run` was right.
 - Fixed list expressions refused after they passed `aura check`: `xs + []`,
   `bytes + [0] * n`, `reals + [1]`, `xs += []`, and the same with a literal
   inside a conditional or `match`.
@@ -156,9 +118,6 @@ in this file.
   nested lists no longer copy rows they only read. `csv.parse` reads a
   record in one pass. A CSV report runs in 415 ms against 1,036 ms, and a
   join over two dictionaries in 656 ms against 3,648 ms.
-- Objects held in a dictionary are read and updated in place, and a lookup
-  with a tuple of numbers as its key builds no tuple. Updating a field of an
-  object under a tuple key takes 28 times fewer instructions.
 - `match mut table.lookup(row[1])` builds when `row` is a list inside another
   list. It passed `aura check` and failed in `aura build` before.
 - Loops with `enumerate` and `zip` over lists and spans no longer box their
