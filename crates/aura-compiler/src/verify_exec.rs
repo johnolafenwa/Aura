@@ -5944,8 +5944,7 @@ impl<'a> Exec<'a> {
                             .is_some_and(|arg| !matches!(arg.value, Operand::Default(_))) =>
                     {
                         let index = arg(self, state, 0, Some(IntTy::INT64));
-                        let list = Val::List { len, data, elem };
-                        Some(self.pop_at(state, list, &index, receiver_place))
+                        Some(self.pop_at(state, (len, data, elem), &index, receiver_place))
                     }
                     ListOp::Pop => {
                         self.oblige(
