@@ -870,29 +870,17 @@ fn watcher_reports_events_timeouts_close_wakeup_and_kind_mapping() {
         host_fs_watch(vec![s(&dir.path_str()), b(true), i(65_536)], None).unwrap(),
     ));
 
-    // Drain any initial OS startup events (for example, macOS FSEvents can
-    // report the newly created temporary directory right after watch starts).
-    for _ in 0..8 {
-        let parts = as_tuple(unwrap_ok(
-            host_fs_watcher_next(vec![i(handle), b(true), Value::Duration(30_000_000)], None)
+    // On an idle directory both a short wait and a try report no event.
+    // macOS FSEvents can report the new directory itself, at any time after
+    // the watch starts, so an event here is taken and the check starts over.
+    let reports_an_event = |result: Value| as_bool(&as_tuple(unwrap_ok(result))[0]);
+    let idle = (0..100).any(|_| {
+        !reports_an_event(
+            host_fs_watcher_next(vec![i(handle), b(true), Value::Duration(20_000_000)], None)
                 .unwrap(),
-        ));
-        if !as_bool(&parts[0]) {
-            break;
-        }
-    }
-
-    // Empty try_next returns (false, ...)
-    let parts = as_tuple(unwrap_ok(
-        host_fs_watcher_try_next(vec![i(handle)], None).unwrap(),
-    ));
-    assert!(!as_bool(&parts[0]));
-
-    // Short timeout on idle directory returns (false, ...)
-    let parts = as_tuple(unwrap_ok(
-        host_fs_watcher_next(vec![i(handle), b(true), Value::Duration(20_000_000)], None).unwrap(),
-    ));
-    assert!(!as_bool(&parts[0]));
+        ) && !reports_an_event(host_fs_watcher_try_next(vec![i(handle)], None).unwrap())
+    });
+    assert!(idle, "the watcher of an idle directory never went quiet");
 
     // Negative timeout returns InvalidInput
     assert_eq!(
