@@ -25,8 +25,10 @@
 //! outer object is out of its layout, the lend copies the inner object and
 //! its end stores or releases the copy, as the call did before.
 //!
-//! An object of a generic class, or in one, has no fixed layout, so it is
-//! never inline. A `mut` method called on it, as an iterator adapter calls
+//! A use of a generic class with its type arguments, such as
+//! `Deque[int64]`, has a layout like any other class. An object whose type
+//! still names a type parameter, or one in such an object, has no fixed
+//! layout, so it is never inline. A `mut` method called on it, as an iterator adapter calls
 //! `self.source.next()`, takes the object out of its field for the call:
 //! a copy would share the lists inside it, and the method's first change
 //! of one would copy the list. The outer object is exclusively the call's
@@ -48,6 +50,15 @@ const TEMPORARY_PREFIX: &str = "%inline";
 
 /// The start of the names of the loans [`select_whole_elements`] begins.
 const ELEMENT_PREFIX: &str = "%element";
+
+/// Whether any of `types` names a type parameter.
+fn names_type_params(types: &[Type]) -> bool {
+    let mut params = BTreeSet::new();
+    for ty in types {
+        collect_type_params_from_type(ty, &mut params);
+    }
+    !params.is_empty()
+}
 
 /// Whether `local` is a temporary [`lend_inline_objects`] made.
 pub(super) fn is_inline_lend_temp(local: &str) -> bool {
@@ -105,18 +116,41 @@ impl<'m> Program<'m> {
         }
     }
 
-    /// The class whose objects another class keeps inline: it is not Copy,
-    /// takes no type arguments, and has no C layout.
+    /// The class whose objects another class keeps inline: it is not Copy
+    /// and has no C layout. A generic class is one when `ty` names what each
+    /// of its type parameters stands for.
     pub(super) fn inline_class(&self, ty: &Type) -> Option<&MirClass> {
         let Type::Named(name, args) = ty else {
             return None;
         };
         self.classes.get(name).filter(|class| {
-            args.is_empty()
-                && class.type_params.is_empty()
+            class.type_params.len() == args.len()
                 && !class.copy
                 && class.c_layout.is_none()
+                && !names_type_params(args)
         })
+    }
+
+    /// The type of `field` of an object of the inline class `ty`.
+    pub(super) fn inline_class_field(&self, ty: &Type, field: &str) -> Option<Type> {
+        let class = self.inline_class(ty)?;
+        let field = class
+            .fields
+            .iter()
+            .find(|candidate| candidate.name == field)?;
+        let Type::Named(_, args) = ty else {
+            return None;
+        };
+        if args.is_empty() {
+            return Some(field.ty.clone());
+        }
+        let substitutions = class
+            .type_params
+            .iter()
+            .cloned()
+            .zip(args.iter().cloned())
+            .collect();
+        Some(substitute_type(&field.ty, &substitutions))
     }
 
     pub(super) fn root_type(&self, function: &MirFunction, root: &str) -> Option<Type> {
@@ -179,13 +213,7 @@ impl<'m> Program<'m> {
     fn inline_field_type(&self, ty: &Type, path: &str) -> Option<Type> {
         let mut ty = ty.clone();
         for field in path.split('.') {
-            let class = self.inline_class(&ty)?;
-            ty = class
-                .fields
-                .iter()
-                .find(|candidate| candidate.name == field)?
-                .ty
-                .clone();
+            ty = self.inline_class_field(&ty, field)?;
         }
         self.inline_class(&ty)?;
         (!self.is_words(&ty)).then_some(ty)
@@ -236,6 +264,8 @@ fn call_slots(value: &Rvalue) -> Option<CallSlots<'_>> {
 /// The `mut` receivers and parameters whose function hands back the box it
 /// was given and stores it nowhere: it names the whole parameter only to
 /// pass it on to a parameter of this kind, or to one its callee borrows.
+/// A list may also be read, changed, and resized: its box stays the same
+/// one through each operation [`keeps_list_box`] names.
 pub(super) fn box_keepers(module: &MirModule, program: &Program<'_>) -> HashSet<Slot> {
     // Each candidate, with the slots its function passes it on to.
     let mut keepers = HashMap::<Slot, Vec<Slot>>::new();
@@ -250,7 +280,7 @@ pub(super) fn box_keepers(module: &MirModule, program: &Program<'_>) -> HashSet<
                 .iter()
                 .filter(|param| {
                     param.passing == MirReceiverKind::BorrowMut
-                        && program.inline_class(&param.ty).is_some()
+                        && (program.inline_class(&param.ty).is_some() || is_list(&param.ty))
                 })
                 .map(|param| param.name.as_str()),
         );
@@ -269,7 +299,9 @@ pub(super) fn box_keepers(module: &MirModule, program: &Program<'_>) -> HashSet<
                         )
                     })
                     .all(|instruction| {
-                        !named(instruction) || passes_on(instruction, name, program, &mut passed_to)
+                        !named(instruction)
+                            || keeps_list_box(instruction, name)
+                            || passes_on(instruction, name, program, &mut passed_to)
                     })
                     && !named(&block.terminator)
             });
@@ -290,6 +322,66 @@ pub(super) fn box_keepers(module: &MirModule, program: &Program<'_>) -> HashSet<
         for slot in dropped {
             keepers.remove(&slot);
         }
+    }
+}
+
+pub(super) fn is_list(ty: &Type) -> bool {
+    matches!(ty, Type::Named(name, args) if name == "list" && args.len() == 1)
+}
+
+/// Whether `instruction`, which names the list `name`, works on the list in
+/// its box: an operation on the list that hands out no reference to the
+/// box, a fact about it, or a loan of one of its elements.
+fn keeps_list_box(instruction: &Instruction, name: &str) -> bool {
+    let away = |operand: &Operand| {
+        !matches!(operand, Operand::Place(place) | Operand::MovePlace(place)
+            if place.split(['.', '[']).next() == Some(name))
+    };
+    match instruction {
+        Instruction::IndexInRange { list, index } => list == name && index != name,
+        Instruction::BeginElementLoan {
+            loan,
+            source,
+            selector,
+            ..
+        } => source == name && loan != name && away(selector),
+        Instruction::Assign {
+            target,
+            value:
+                Rvalue::Call {
+                    callee:
+                        CallTarget::Runtime {
+                            op: RuntimeOp::List(op),
+                            receiver: Some(Operand::Place(receiver)),
+                            receiver_place,
+                        },
+                    args,
+                    ..
+                },
+        } => {
+            receiver == name
+                && receiver_place.as_ref().is_none_or(|place| place == name)
+                && target != name
+                && args
+                    .iter()
+                    .all(|arg| away(&arg.value) && arg.writeback_place.is_none())
+                && matches!(
+                    op,
+                    ListOp::Len
+                        | ListOp::IsEmpty
+                        | ListOp::Contains
+                        | ListOp::Index
+                        | ListOp::IndexUnchecked
+                        | ListOp::IndexScalar(_)
+                        | ListOp::IndexScalarUnchecked(_)
+                        | ListOp::SetIndex
+                        | ListOp::SetIndexScalar(_)
+                        | ListOp::Swap
+                        | ListOp::Push
+                        | ListOp::PushScalar(_)
+                )
+        }
+        _ => false,
     }
 }
 
@@ -347,7 +439,7 @@ fn passes_on(
                 }) && arg.writeback_place.is_none() => {}
             MirReceiverKind::BorrowMut
                 if arg.writeback_place.as_deref() == Some(name)
-                    && program.inline_class(&param.ty).is_some() =>
+                    && (program.inline_class(&param.ty).is_some() || is_list(&param.ty)) =>
             {
                 passed_to.push((callee.name.clone(), param.name.clone()));
             }
@@ -468,10 +560,15 @@ impl Planner<'_, '_> {
         {
             return None;
         }
+        // An object kept as words is passed as those words and written back.
+        let ty = self
+            .program
+            .held_object_type(function, place)
+            .filter(|ty| !self.program.is_words(ty))?;
         Some(PlannedLend {
             slot: None,
             place: place.clone(),
-            ty: self.program.held_object_type(function, place)?,
+            ty,
             mutable: true,
         })
     }
@@ -600,13 +697,7 @@ impl Planner<'_, '_> {
         let (root, path) = source.split_once('.').unwrap_or((source, ""));
         let mut ty = self.program.root_type(function, root)?;
         for field in path.split('.').filter(|field| !field.is_empty()) {
-            let class = self.program.inline_class(&ty)?;
-            ty = class
-                .fields
-                .iter()
-                .find(|candidate| candidate.name == field)?
-                .ty
-                .clone();
+            ty = self.program.inline_class_field(&ty, field)?;
         }
         match ty {
             Type::Named(name, mut args) if name == "list" => args.pop(),
@@ -1115,32 +1206,23 @@ impl FunctionCompiler<'_> {
         if self.view_places.contains_key(root) && !self.follows_box_slot(root) {
             return Ok(None);
         }
-        let Some(DirectType::Opaque(Type::Named(outer, args))) = self.variable_types.get(root)
-        else {
+        let is_class =
+            |ty: &Type| matches!(ty, Type::Named(name, _) if self.classes.contains_key(name));
+        let Some(DirectType::Opaque(outer)) = self.variable_types.get(root).cloned() else {
             return Ok(None);
         };
-        if !args.is_empty() || !self.classes.contains_key(outer) {
-            return Ok(None);
-        }
-        let outer = outer.clone();
-        let Ok(DirectType::Opaque(Type::Named(inner, args))) = self.type_of_place(place) else {
+        let Ok(DirectType::Opaque(inner)) = self.type_of_place(place) else {
             return Ok(None);
         };
-        if !args.is_empty() || !self.classes.contains_key(&inner) {
+        if !is_class(&outer) || !is_class(&inner) {
             return Ok(None);
         }
         let module = self.builder.module();
-        let Some(outer) = self
-            .plain_records
-            .class_record(&Type::named(&outer), module)?
-        else {
+        let Some(outer) = self.plain_records.class_record(&outer, module)? else {
             return Ok(None);
         };
         let module = self.builder.module();
-        let Some(inner) = self
-            .plain_records
-            .class_record(&Type::named(&inner), module)?
-        else {
+        let Some(inner) = self.plain_records.class_record(&inner, module)? else {
             return Ok(None);
         };
         let segments = path.split('.').collect::<Vec<_>>();

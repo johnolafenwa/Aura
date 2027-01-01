@@ -1,0 +1,147 @@
+class Matrix:
+    rows: list[list[float64]]
+    size: int64
+
+    def eliminate(mut self, i: int64, k: int64, m: float64):
+        for j in range(k, self.size):
+            left = self.rows[i][j] - m * self.rows[k][j]
+            self.rows[i][j] = left
+
+    def scale(mut self, i: int64, m: float64):
+        for j in range(self.size):
+            self.rows[i][j] *= m
+
+    def dot(self, other: Matrix, i: int64, j: int64) -> float64:
+        mut sum = 0.0
+        for k in range(self.size):
+            sum += self.rows[i][k] * other.rows[j][k]
+        return sum
+
+    def shift(mut self, i: int64, j: int64):
+        for k in range(1, self.size):
+            left = self.rows[j][k - 1] + 1.0
+            self.rows[i][k] = left
+
+    def through_view(mut self, i: int64, m: float64):
+        view mut row = self.rows[i]
+        for j in range(self.size):
+            row[j] += m
+
+class Grid:
+    cells: list[list[int64]]
+    marks: list[int64]
+    seen: int64
+
+    def total(mut self, i: int64) -> int64:
+        mut sum = 0
+        for j in range(self.cells[i].len()):
+            sum += self.cells[i][j]
+            self.seen += 1
+        return sum
+
+    def mark(mut self, i: int64):
+        for j in range(self.cells[i].len()):
+            self.marks[j] += self.cells[i][j]
+            self.cells[i][j] = self.marks[j]
+
+    def grow(mut self, i: int64, n: int64):
+        for j in range(n):
+            last = self.cells[i][j]
+            self.cells[i].append(last + 1)
+
+    def replace_row(mut self, i: int64, n: int64):
+        for j in range(n):
+            self.cells[i][j] = 100 + j
+            first = self.cells[i][0]
+            self.cells[i] = [first, j, j, j]
+
+    def replace_all(mut self, i: int64, n: int64):
+        for j in range(n):
+            self.cells[i][j] = 7
+            self.cells = [[j, j + 1, j + 2, j + 3], [9, 9, 9, 9]]
+
+    def reset(mut self, i: int64):
+        self.cells[i] = [0, 0, 0, 0]
+
+    def calls(mut self, i: int64, n: int64):
+        for j in range(n):
+            self.cells[i][j] = 5
+            if j == 1:
+                self.reset(i)
+
+class Pair:
+    left: Matrix
+    right: Matrix
+
+    def mix(mut self, i: int64, j: int64):
+        for k in range(self.left.size):
+            self.left.rows[i][k] += self.right.rows[j][k]
+
+def fresh(n: int64) -> Matrix:
+    return Matrix(rows=[[(i * n + j).to_float() for j in range(n)] for i in range(n)], size=n)
+
+def shared_rows():
+    mut m = Matrix(rows=[[1.0, 2.0, 3.0]] * 3, size=3)
+    m.eliminate(1, 0, 0.5)
+    m.scale(2, 10.0)
+    print(m.rows)
+    row = [4.0, 5.0, 6.0]
+    mut n = Matrix(rows=[row.copy(), row.copy()], size=3)
+    kept = n.rows.copy()
+    n.scale(0, 2.0)
+    n.through_view(1, 1.0)
+    print(n.rows)
+    print(kept)
+    print(row)
+    mut original = fresh(3)
+    mut copied = Matrix(rows=original.rows.copy(), size=3)
+    copied.scale(1, 100.0)
+    original.scale(2, -1.0)
+    print(original.rows)
+    print(copied.rows)
+
+def locals_too() -> float64:
+    mut m = fresh(4)
+    mut sum = 0.0
+    for i in range(4):
+        for j in range(4):
+            m.rows[i][j] += 0.5
+        for j in range(4):
+            sum += m.rows[i][j] * m.rows[3 - i][j]
+    print(m.rows)
+    return sum
+
+def main():
+    mut m = fresh(4)
+    m.eliminate(2, 1, 0.5)
+    m.eliminate(1, 1, 0.5)
+    m.scale(3, 2.0)
+    m.shift(0, 0)
+    m.shift(2, 3)
+    m.through_view(1, 0.25)
+    print(m.rows)
+    print(m.dot(m, 1, 1))
+    print(m.dot(fresh(4), 0, 3))
+    shared_rows()
+    print(locals_too())
+    mut g = Grid(cells=[[1, 2, 3, 4], [5, 6, 7, 8]], marks=[0, 1, 2, 3], seen=0)
+    print(g.total(0))
+    print(g.total(1))
+    print(g.seen)
+    g.mark(0)
+    g.mark(1)
+    print(g.cells)
+    print(g.marks)
+    g.grow(0, 6)
+    print(g.cells)
+    g.replace_row(1, 4)
+    print(g.cells)
+    g.calls(1, 4)
+    print(g.cells)
+    g.replace_all(0, 4)
+    print(g.cells)
+    mut p = Pair(left=fresh(3), right=fresh(3))
+    p.mix(0, 2)
+    p.mix(2, 0)
+    print(p.left.rows)
+    print(p.right.rows)

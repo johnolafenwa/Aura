@@ -38,7 +38,10 @@ mod property_reads;
 mod property_reads_tests;
 mod property_setters;
 mod resolve;
-use resolve::{find_namespace_in_modules, reject_reserved_type_name, validate_type_params};
+use resolve::{
+    find_namespace_in_modules, find_registered_namespace, reject_reserved_type_name,
+    validate_type_params,
+};
 mod trait_objects;
 pub(crate) use trait_objects::dyn_call_obstacle;
 mod traits;
@@ -59,8 +62,8 @@ pub(crate) mod recover;
 #[cfg(test)]
 use loans::block_end_span;
 use loans::{
-    last_name_reference_span_in_match, last_name_reference_span_in_stmt, view_return_contract_key,
-    ActiveMatchBorrow, BorrowedCallPlace, ViewBinding,
+    arm_writes_back_through, last_name_reference_span_in_match, last_name_reference_span_in_stmt,
+    view_return_contract_key, ActiveMatchBorrow, BorrowedCallPlace, ViewBinding,
 };
 
 #[cfg(test)]
@@ -87,6 +90,9 @@ mod module_state_tests;
 pub use module_state::StateImage;
 pub(crate) use program::check_with_profile;
 mod program;
+mod shared_namespace;
+pub use shared_namespace::SharedNamespace;
+pub(crate) use shared_namespace::{reachable_from, reachable_namespaces};
 mod std_derive;
 mod tensor_derive;
 #[cfg(test)]
@@ -1451,6 +1457,25 @@ fn block_contains_break(body: &[Stmt]) -> bool {
     })
 }
 
+/// Whether every path through `stmt` returns or leaves the enclosing loop.
+/// The arms of a checked `match` cover every value.
+pub(crate) fn stmt_always_leaves(stmt: &Stmt) -> bool {
+    let block_leaves = |body: &[Stmt]| body.iter().any(stmt_always_leaves);
+    match stmt {
+        Stmt::Return(_) | Stmt::Break(_) | Stmt::Continue(_) => true,
+        Stmt::If(if_stmt) => {
+            if_stmt.else_body.as_deref().is_some_and(block_leaves)
+                && if_stmt
+                    .branches
+                    .iter()
+                    .all(|branch| block_leaves(&branch.body))
+        }
+        Stmt::Match(match_stmt) => match_stmt.arms.iter().all(|arm| block_leaves(&arm.body)),
+        Stmt::With(with_stmt) => block_leaves(&with_stmt.body),
+        _ => false,
+    }
+}
+
 /// True when a loop's contract clauses read `name`.
 pub(crate) fn clauses_reference_name(clauses: &[crate::ast::ContractClause], name: &str) -> bool {
     clauses
@@ -1734,6 +1759,16 @@ struct LocalBinding {
 }
 
 impl LocalBinding {
+    /// Whether this is the module's own constant or state `name`, which
+    /// every function of the module can name.
+    fn is_module_binding(&self, name: &str) -> bool {
+        self.borrow_origin.as_deref().is_some_and(|origin| {
+            ["constant", "state"]
+                .iter()
+                .any(|kind| origin == format!("module {kind} `{name}`"))
+        })
+    }
+
     fn local_function(ty: Type) -> Self {
         Self {
             ty,
@@ -1889,8 +1924,8 @@ struct FunctionChecker<'a> {
     opaque_handles: &'a BTreeMap<String, OpaqueHandleInfo>,
     traits: &'a BTreeMap<String, TraitInfo>,
     trait_impls: &'a [TraitImplInfo],
-    imported_modules: &'a BTreeMap<String, ModuleNamespace>,
-    module_registry: &'a BTreeMap<String, ModuleNamespace>,
+    imported_modules: &'a BTreeMap<String, SharedNamespace>,
+    module_registry: &'a BTreeMap<String, SharedNamespace>,
     current_return_type: Option<Type>,
     type_params: BTreeMap<String, ()>,
     type_param_bounds: BTreeMap<String, Vec<TraitBound>>,
@@ -3162,8 +3197,8 @@ impl<'a> FunctionChecker<'a> {
         constants: &'a BTreeMap<String, ConstantInfo>,
         traits: &'a BTreeMap<String, TraitInfo>,
         trait_impls: &'a [TraitImplInfo],
-        imported_modules: &'a BTreeMap<String, ModuleNamespace>,
-        module_registry: &'a BTreeMap<String, ModuleNamespace>,
+        imported_modules: &'a BTreeMap<String, SharedNamespace>,
+        module_registry: &'a BTreeMap<String, SharedNamespace>,
     ) -> Self {
         static EMPTY_EXTERN_FUNCTIONS: std::sync::OnceLock<BTreeMap<String, ExternFunctionInfo>> =
             std::sync::OnceLock::new();
@@ -3859,6 +3894,23 @@ impl<'a> FunctionChecker<'a> {
             }
             _ => Ok((Vec::new(), Vec::new())),
         }
+    }
+
+    /// `locals` as the code that runs when `condition` is `outcome` sees them.
+    fn locals_after_test<'l>(
+        &self,
+        condition: &Expr,
+        outcome: bool,
+        locals: &'l HashMap<String, LocalBinding>,
+    ) -> Result<std::borrow::Cow<'l, HashMap<String, LocalBinding>>> {
+        let (when_true, when_false) = self.condition_narrowing(condition, locals)?;
+        let facts = if outcome { when_true } else { when_false };
+        if facts.is_empty() {
+            return Ok(std::borrow::Cow::Borrowed(locals));
+        }
+        let mut narrowed = locals.clone();
+        self.apply_narrowing(&facts, &mut narrowed);
+        Ok(std::borrow::Cow::Owned(narrowed))
     }
 
     /// Facts that hold when both alternatives are possible: only places
@@ -5970,6 +6022,7 @@ impl<'a> FunctionChecker<'a> {
                         self.expire_views_unused_in_branch(
                             &branch.body,
                             &control_last_uses,
+                            None,
                             &mut branch_locals,
                         );
                         let branch_flow = self.check_block(
@@ -6001,6 +6054,7 @@ impl<'a> FunctionChecker<'a> {
                         self.expire_views_unused_in_branch(
                             else_body,
                             &control_last_uses,
+                            None,
                             &mut else_locals,
                         );
                         let else_flow = self.check_block(
@@ -10338,7 +10392,7 @@ impl<'a> FunctionChecker<'a> {
                     let mut right_borrowed_places = Vec::new();
                     self.collect_expr_borrowed_places(
                         right,
-                        &borrow_locals,
+                        &*self.locals_after_test(left, *op == BinaryOp::And, &borrow_locals)?,
                         &mut right_borrowed_places,
                     )?;
                     let right_moved_places =
@@ -14449,6 +14503,7 @@ impl<'a> FunctionChecker<'a> {
                         ExprKind::Name(binding) if binding.contains('#') => self
                             .imported_modules
                             .get(binding)
+                            .map(|namespace| &**namespace)
                             .or_else(|| self.module_namespace(module_path)),
                         _ => self.module_namespace(module_path),
                     }

@@ -1,0 +1,12 @@
+def fill(a: mut list[list[int64]], i: int64, n: int64):
+    for j in range(n):
+        print(j)
+        a[i - 1][j] += j
+
+def main():
+    mut a = [[0, 0, 0], [0, 0, 0]]
+    fill(a, 1, 3)
+    print(a)
+    fill(a, 0, 3)
+    print(a)
+    fill(a, -3, 3)

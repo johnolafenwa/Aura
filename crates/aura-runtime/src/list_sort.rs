@@ -393,8 +393,7 @@ pub fn sort_elements(elements: &mut ListElements, reverse: bool) -> Result<()> {
         ListElements::Typed(_) => {
             // Typed elements, such as tuples kept unboxed, sort through
             // their values.
-            let values = elements.to_vec();
-            let order = value_positions(&values, itself, reverse)?;
+            let order = typed_positions(elements, reverse)?;
             apply_positions(elements, order);
         }
         ListElements::Instances(_) => unreachable!("the list left the instance form"),
@@ -429,10 +428,32 @@ fn sorted_positions(keys: &ListElements, reverse: bool) -> Result<Vec<usize>> {
         ListElements::Bool(_) => {
             return Err(Diagnostic::new("list sort cannot order `bool` keys"));
         }
-        ListElements::Typed(_) | ListElements::Instances(_) => {
-            value_positions(&keys.to_vec(), itself, reverse)?
-        }
+        ListElements::Typed(_) | ListElements::Instances(_) => typed_positions(keys, reverse)?,
     })
+}
+
+/// [`sorted_positions`] of elements kept in place. Tuples of `int64` compare
+/// word by word where they lie, and any other element through its value.
+fn typed_positions(keys: &ListElements, reverse: bool) -> Result<Vec<usize>> {
+    let ListElements::Typed(typed) = keys else {
+        return value_positions(&keys.to_vec(), itself, reverse);
+    };
+    if !typed.layout().is_int64_tuple() {
+        return value_positions(&keys.to_vec(), itself, reverse);
+    }
+    // The first elements decide most comparisons, so they are kept beside
+    // the positions.
+    let mut order = (0..keys.len())
+        .map(|index| (typed.element_words(index)[0] as i64, index))
+        .collect::<Vec<_>>();
+    order.sort_by(|(left, at), (right, other)| {
+        let ordering = left.cmp(right).then_with(|| {
+            let words = |index: usize| typed.element_words(index)[1..].iter().map(|w| *w as i64);
+            words(*at).cmp(words(*other))
+        });
+        directed(ordering, reverse)
+    });
+    Ok(order.into_iter().map(|(_, index)| index).collect())
 }
 
 /// Sorts `elements` stably by `keys`, where `keys[i]` is the key of

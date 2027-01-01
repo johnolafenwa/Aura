@@ -1,0 +1,94 @@
+# A tuple of scalars used as a dict or set key is looked up as its words.
+
+copy class Total:
+    orders: int64
+    revenue: int64
+
+def reachable(width: int64, height: int64) -> int64:
+    mut seen: set[(int64, int64)] = set[(int64, int64)]()
+    mut queue: list[(int64, int64)] = [(0, 0)]
+    seen.add((0, 0))
+    mut head = 0
+    while head < queue.len():
+        x = queue[head][0]
+        y = queue[head][1]
+        head += 1
+        for step in [(1, 0), (0, 1), (-1, 0), (0, -1)]:
+            nx = x + step[0]
+            ny = y + step[1]
+            if nx < 0 or ny < 0 or nx >= width or ny >= height or (nx * ny) % 3 == 2:
+                continue
+            next = (nx, ny)
+            if next not in seen:
+                seen.add(next)
+                queue.append(next)
+    return seen.len()
+
+def tally(counts: mut dict[(int64, bool), int64], key: (int64, bool)):
+    match mut counts.lookup(key):
+        case Lookup.Found(count):
+            count += 1
+        case Lookup.Missing:
+            counts[key] = 1
+
+def main():
+    print(reachable(30, 20))
+
+    mut pairs: dict[(int64, int64), int64] = {}
+    for i in range(500):
+        key = (i % 50, i % 20)
+        match mut pairs.lookup(key):
+            case Lookup.Found(total):
+                total += i
+            case Lookup.Missing:
+                pairs[key] = i
+    print(f"{pairs.len()} {pairs[(7, 7)]} {(7, 8) in pairs} {(49, 19) in pairs}")
+
+    mut small: dict[(int64, int64), Total] = {}
+    for i in range(12):
+        mut key = (i % 2, 0 - i % 3)
+        match mut small.lookup(key):
+            case Lookup.Found(total):
+                key = (100, 100)
+                total.orders += 1
+                total.revenue += i
+            case Lookup.Missing:
+                small[key] = Total(orders=1, revenue=i)
+        if key[0] == 100:
+            small[key] = Total(orders=key[1], revenue=i)
+    for key, total in small.items():
+        print(f"{key[0]} {key[1]} {total.orders} {total.revenue}")
+
+    mut mixed: dict[(uint8, float64, bool, int32), str] = {}
+    a: uint8 = 200
+    b: int32 = -5
+    for i in range(4):
+        mixed[(a, i.to_float() * 0.5, i % 2 == 0, b)] = f"entry {i}"
+    print(f"{(a, 1.5, false, b) in mixed} {(a, 1.5, true, b) in mixed} {(a, -0.0, true, b) in mixed}")
+    print(mixed[(a, 0.5, false, b)])
+
+    mut counts: dict[(int64, bool), int64] = {}
+    for i in range(10):
+        tally(counts, (i % 3, i % 2 == 0))
+    for key, count in counts.items():
+        print(f"{key[0]} {key[1]} {count}")
+
+    mut grid: dict[(int64, int64), int64] = {}
+    for i in range(40):
+        spot = (i % 4, i % 5)
+        if spot in grid:
+            before = grid[spot]
+            grid[spot] = before + 1
+        else:
+            grid[spot] = 0
+        grid[spot] += 2
+    print(f"{grid.len()} {grid[(3, 4)]}")
+    for key in [(3, 4), (4, 3)]:
+        match grid.get(key):
+            case Lookup.Found(value):
+                print(f"found {value}")
+            case Lookup.Missing:
+                print("missing")
+    saved = grid.copy()
+    grid[(0, 0)] = -1
+    print(f"{saved[(0, 0)]} {grid[(0, 0)]}")

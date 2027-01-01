@@ -1,0 +1,82 @@
+# A branch that tests a field through a view of a list element reads it in
+# the element, and what the branch changes lands there. A list that shares
+# its elements with a copy keeps the change to itself.
+class Slot:
+    fields: list[int64]
+    name: str
+    marked: bool
+    alive: bool
+
+
+class Memory:
+    slots: list[Slot]
+    free: list[int64]
+    freed: int64
+
+    def sweep(mut self):
+        for index in range(self.slots.len()):
+            view mut slot = self.slots[index]
+            if slot.marked:
+                slot.marked = false
+            elif slot.alive:
+                slot.alive = false
+                slot.fields.clear()
+                slot.name = slot.name + "!"
+                self.free.append(index)
+                self.freed += 1
+
+    def living(self) -> int64:
+        mut count = 0
+        for index in range(self.slots.len()):
+            view slot = self.slots[index]
+            if slot.alive:
+                count += 1
+        return count
+
+
+def memory(count: int64) -> Memory:
+    mut slots: list[Slot] = []
+    for index in range(count):
+        slots.append(
+            Slot(
+                fields=[index, index + 1],
+                name=f"slot {index}",
+                marked=index % 3 == 0,
+                alive=index % 4 != 1,
+            )
+        )
+    return Memory(slots=slots, free=[], freed=0)
+
+
+def show(slots: list[Slot]):
+    for slot in slots:
+        print(f"{slot.name} {slot.fields} {slot.marked} {slot.alive}")
+
+
+def flip(flags: mut list[Slot], at: int64) -> bool:
+    view mut slot = flags[at]
+    if not slot.marked:
+        slot.marked = true
+        return false
+    while slot.fields.len() > 0 and slot.marked:
+        last = slot.fields.pop()
+        if last % 2 == 0:
+            slot.marked = false
+    return slot.marked
+
+
+def main():
+    mut whole = memory(8)
+    print(whole.living())
+    kept = whole.slots.copy()
+    whole.sweep()
+    show(whole.slots)
+    print(f"{whole.free} {whole.freed} {whole.living()}")
+    whole.sweep()
+    print(f"{whole.free} {whole.freed} {whole.living()}")
+    show(kept)
+
+    mut local = memory(3).slots
+    for at in [0, 1, 1, 2]:
+        print(flip(local, at))
+    show(local)

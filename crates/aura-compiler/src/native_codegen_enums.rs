@@ -99,6 +99,9 @@ impl EnumRecord {
     }
 }
 
+/// Only a class keeps a field as an optional box.
+const OPTIONAL_PAYLOAD: &str = "direct backend found an optional box in a variant";
+
 /// Whether the variants of `enum_name` may keep their payloads in a layout:
 /// an enum the program defines, or `Result`, not one only the runtime
 /// builds or reads.
@@ -434,6 +437,7 @@ impl FunctionCompiler<'_> {
                     );
                     last_call = put.inst;
                 }
+                SlotKind::Optional { .. } => return Err(OPTIONAL_PAYLOAD.to_string()),
             }
         }
         // The box already carries the enum's type, so tagging it with that
@@ -487,6 +491,7 @@ impl FunctionCompiler<'_> {
                     self.builder.store(MemFlags::trusted(), boxed, address, 0);
                     position += 1;
                 }
+                SlotKind::Optional { .. } => return Err(OPTIONAL_PAYLOAD.to_string()),
             }
         }
         let address = self.builder.stack_addr(types::I64, boxes, 0);
@@ -863,6 +868,7 @@ impl FunctionCompiler<'_> {
                 .iter()
                 .map(|leaf| self.load_leaf(*leaf, block))
                 .collect::<Vec<_>>(),
+            SlotKind::Optional { .. } => return Err(OPTIONAL_PAYLOAD.to_string()),
             SlotKind::Handle => {
                 let boxed = self
                     .builder

@@ -1,0 +1,6 @@
+error[AU4003]: list index `-4` is out of bounds for length `2`
+ --> crates/aura-compiler/tests/fixtures/run-fail/loop_row_before_the_first.au:4:11
+  |
+4 |         a[i - 1][j] += j
+  |           ^
+  = note: Aura call chain (innermost first): fill at 1:1 -> main at 6:1

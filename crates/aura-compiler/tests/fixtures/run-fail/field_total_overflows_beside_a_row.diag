@@ -1,0 +1,6 @@
+error[AU4002]: integer value `307` does not fit in `uint8`
+ --> crates/aura-compiler/tests/fixtures/run-fail/field_total_overflows_beside_a_row.au:8:13
+  |
+8 |             self.total += self.rows[i][j]
+  |             ^
+  = note: Aura call chain (innermost first): Bytes.sum at 5:5 -> main at 10:1

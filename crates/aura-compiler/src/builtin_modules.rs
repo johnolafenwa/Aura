@@ -8,7 +8,8 @@ use crate::ast::{
 use crate::diag::{Diagnostic, Result, Span};
 use crate::sema::{
     resolve_param_passing, ClassInfo, EnumInfo, EnumPayloadFieldInfo, EnumVariantInfo,
-    FunctionInfo, FunctionParamContract, FunctionSignature, ImportedBinding, ModuleNamespace, Type,
+    FunctionInfo, FunctionParamContract, FunctionSignature, ImportedBinding, ModuleNamespace,
+    SharedNamespace, Type,
 };
 
 #[path = "builtin_modules_build.rs"]
@@ -1927,28 +1928,6 @@ fn collections_namespace() -> ModuleNamespace {
             flag(),
         ),
         generic(
-            "__aura_deque_push",
-            vec!["T"],
-            vec![
-                write(),
-                own_param("value", t()),
-                value_param("front", flag()),
-            ],
-            state(),
-        ),
-        generic(
-            "__aura_deque_pop",
-            vec!["T"],
-            vec![write(), value_param("front", flag())],
-            pair(state(), t()),
-        ),
-        generic(
-            "__aura_deque_get",
-            vec!["T"],
-            vec![read(), value_param("index", index())],
-            lookup(t()),
-        ),
-        generic(
             "__aura_heap_from",
             vec!["T"],
             vec![own_param("items", list(t()))],
@@ -3461,6 +3440,18 @@ fn json_namespace() -> ModuleNamespace {
                 vec![type_ref("str", Vec::new()), json_value()],
             )),
         ),
+        // The document of a value a derived codec encodes (see
+        // `aura_runtime::json_typed_encode`).
+        generic_function_info(
+            "json",
+            "__aura_encoded",
+            vec!["T"],
+            vec![
+                borrow_param("value", type_ref("T", Vec::new())),
+                borrow_param("shape", type_ref("str", Vec::new())),
+            ],
+            option(json_value()),
+        ),
         // The parts of a value that fits the type a derived codec decodes
         // (see `aura_runtime::json_typed_parts`).
         function_info(
@@ -4805,7 +4796,7 @@ pub(crate) fn builtin_module_function_metadata(name: &str) -> Option<&'static Ho
         .get_or_init(|| {
             builtin_registry_for_imports(false)
                 .into_values()
-                .flat_map(|namespace| namespace.functions.into_values())
+                .flat_map(|namespace| namespace.into_inner().functions.into_values())
                 .map(|function| {
                     let metadata = HostBuiltinMetadata::from_function_info(&function);
                     (metadata.qualified_name.clone(), metadata)
@@ -4868,13 +4859,13 @@ pub(crate) fn builtin_module_namespace(path: &[String]) -> Option<ModuleNamespac
     }
 }
 
-pub(crate) fn builtin_module_registry() -> BTreeMap<String, ModuleNamespace> {
+pub(crate) fn builtin_module_registry() -> BTreeMap<String, SharedNamespace> {
     builtin_registry_for_imports(true)
 }
 
 pub(crate) fn builtin_registry_for_imports(
     imports_build: bool,
-) -> BTreeMap<String, ModuleNamespace> {
+) -> BTreeMap<String, SharedNamespace> {
     [
         "io",
         "fs",
@@ -4916,7 +4907,9 @@ pub(crate) fn builtin_registry_for_imports(
     ]
     .into_iter()
     .chain(imports_build.then_some("build"))
-    .filter_map(|name| builtin_root_namespace(name).map(|namespace| (name.to_string(), namespace)))
+    .filter_map(|name| {
+        builtin_root_namespace(name).map(|namespace| (name.to_string(), namespace.into()))
+    })
     .collect()
 }
 

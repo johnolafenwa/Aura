@@ -1,0 +1,64 @@
+# Loops that reach rows of a nested list through views begun before them.
+
+def add_scaled(c: mut list[list[float64]], b: list[list[float64]], i: int64, k: int64, s: float64):
+    n = len(b)
+    view mut row = c[i]
+    view other = b[k]
+    for j in range(n):
+        v = row[j] + s * other[j]
+        row[j] = v
+
+def bump(c: mut list[list[int64]], start: int64):
+    mut i = start
+    view mut row = c[i]
+    # The view keeps the row it was begun at.
+    i = 0
+    for j in range(1, len(row)):
+        row[j] += i + j
+        row[j - 1] *= 2
+        i += 1
+
+def total(rows: list[list[int64]]) -> int64:
+    mut sum = 0
+    for i in range(len(rows)):
+        view row = rows[i]
+        for j in range(len(row)):
+            sum += row[j]
+    return sum
+
+def grow(rows: mut list[list[int64]], i: int64):
+    view mut row = rows[i]
+    for j in range(3):
+        row.append(j)
+        row[j] += 1
+    for j in range(len(row)):
+        row[j] *= 10
+
+def cube(c: mut list[list[list[int64]]], i: int64) -> int64:
+    mut sum = 0
+    view mut plane = c[i]
+    for j in range(len(plane)):
+        for k in range(len(plane[j])):
+            plane[j][k] += k
+            sum += plane[j][k]
+    return sum
+
+def main():
+    mut f = [[(i + j).to_float() for j in range(4)] for i in range(4)]
+    g = [[(i * j).to_float() for j in range(4)] for i in range(4)]
+    add_scaled(f, g, 1, 2, 0.5)
+    add_scaled(f, g, 3, 3, 2.0)
+    print(f)
+    mut a = [[i * 10 + j for j in range(4)] for i in range(3)]
+    kept = a.copy()
+    bump(a, 2)
+    bump(a, 1)
+    print(a)
+    print(kept)
+    print(total(a))
+    print(total([[1], [], [2, 3]]))
+    grow(a, 0)
+    print(a)
+    mut c = [[[i + j + k for k in range(3)] for j in range(2)] for i in range(2)]
+    print(cube(c, 1))
+    print(c)

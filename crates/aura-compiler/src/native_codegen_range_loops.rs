@@ -231,13 +231,13 @@ pub(super) fn int_constant(operand: &Operand) -> Option<i64> {
 pub(super) const MAX_CHAIN: u8 = 8;
 
 /// A value as a local plus a constant, or as a constant alone.
-type Affine<'f> = (Option<&'f str>, i64);
+pub(super) type Affine<'f> = (Option<&'f str>, i64);
 
 /// The value of `operand` just before instruction `position` of `block`,
 /// as a local's value at that point plus a constant. MIR computes through
 /// temporaries, so `i + 1` reaches an access as `%a = i`, `%b = 1`,
 /// `%c = %a + %b`: this follows them back to `i`.
-fn affine<'f>(
+pub(super) fn affine<'f>(
     block: &'f BasicBlock,
     position: usize,
     operand: &'f Operand,

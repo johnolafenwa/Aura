@@ -98,6 +98,17 @@ impl<'f> LoanSources<'f> {
         })
     }
 
+    /// Whether the function views `place`, or an object around it, at any
+    /// point. A read of the place may then happen beside the view.
+    fn is_viewed(&self, place: &Resolved) -> bool {
+        self.begun.keys().any(|loan| {
+            self.borrows_shared(loan)
+                && self
+                    .resolve(loan)
+                    .is_none_or(|viewed| mir_place_paths_overlap(&viewed.place, &place.place))
+        })
+    }
+
     fn resolve_loan(&mut self, loan: &'f str, visiting: &mut HashSet<&'f str>) -> Option<Resolved> {
         if let Some(resolved) = self.resolved.get(loan) {
             return resolved.clone();
@@ -179,6 +190,22 @@ fn extend(source: Resolved, rest: &str) -> Resolved {
             elements: false,
         }
     }
+}
+
+/// Whether an element op leaves its receiver as it is.
+fn only_reads(op: &RuntimeOp) -> bool {
+    matches!(
+        op,
+        RuntimeOp::List(
+            ListOp::Index
+                | ListOp::IndexScalar(_)
+                | ListOp::IndexUnchecked
+                | ListOp::IndexScalarUnchecked(_)
+                | ListOp::IndexOption
+                | ListOp::Slice
+                | ListOp::SliceStep
+        ) | RuntimeOp::Set(SetOp::IndexOption)
+    )
 }
 
 /// A place that names fields only: no union or enum payload projection,
@@ -455,10 +482,12 @@ impl Planner<'_, '_> {
                 .member_receiver_passing(self.function, parts.object, None, parts.field)
                 .ok()
                 .flatten();
+            let lent_shared = self.sources.borrows_shared(root_of(place))
+                || (only_reads(op) && self.sources.is_viewed(&resolved));
             declared.unwrap_or(
                 if writes_back
                     && !resolved.elements
-                    && !self.sources.borrows_shared(root_of(place))
+                    && !lent_shared
                     && self
                         .context
                         .root_allows_mutable_loan(self.function, root_of(&resolved.place))

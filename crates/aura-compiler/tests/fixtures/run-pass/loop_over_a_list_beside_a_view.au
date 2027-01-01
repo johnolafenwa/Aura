@@ -1,0 +1,47 @@
+# A view and a loop may read the same list, each by its own route.
+class Leaf:
+    n: int64
+    xs: list[int64]
+
+class Node:
+    leaf: Leaf
+    leaves: list[Leaf]
+    names: list[str]
+    seen: set[int64]
+
+def loops(node: mut Node) -> int64:
+    mut t = 0
+    view whole = node
+    for x in node.leaf.xs:
+        t += x
+    for leaf in node.leaves:
+        t += leaf.n
+    for name in node.names:
+        t += len(name)
+    for x in node.seen:
+        t += x
+    for i, x in enumerate(node.leaf.xs):
+        t += i * x
+    return t + len(whole.leaf.xs)
+
+def makes(node: mut Node) -> int64:
+    view leaf = node.leaf
+    doubled = [x * 2 for x in node.leaf.xs]
+    part = node.leaf.xs[1:]
+    ordered = sorted(node.leaf.xs)
+    return doubled[0] + part[0] + ordered[0] + max(node.leaf.xs) + sum(leaf.xs)
+
+def later(node: mut Node) -> int64:
+    view leaf = node.leaf
+    n = leaf.n
+    mut t = 0
+    for x in node.leaf.xs:
+        t += x + n
+    node.leaf.xs.append(t)
+    return len(node.leaf.xs)
+
+def main():
+    mut node = Node(leaf=Leaf(n=1, xs=[5, 7]), leaves=[Leaf(n=3, xs=[]), Leaf(n=4, xs=[])], names=["ab", "c"], seen={9})
+    print(loops(node))
+    print(makes(node))
+    print(later(node))

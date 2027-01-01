@@ -472,9 +472,11 @@ struct Chunk {
     span: Span,
 }
 
-/// A derived implementation without the body of its `decode`.
+/// A derived implementation without the start of its `encode` and of its
+/// `decode`.
 struct PendingImpl {
     before: String,
+    between: String,
     after: String,
     ty: String,
     /// The type's helper, unless the type is generic.
@@ -613,8 +615,10 @@ impl<'a> Generator<'a> {
         self.pending.push(PendingImpl {
             before: format!(
                 "impl{decl} {trait_name} for {ty}:\n\
-                 \x20   def encode(self) -> {JSON}.Value:\n\
-                 \x20       return __aura_json_encode_{index}(self)\n\n\
+                 \x20   def encode(self) -> {JSON}.Value:\n"
+            ),
+            between: format!(
+                "\x20       return __aura_json_encode_{index}(self)\n\n\
                  \x20   def decode(value: own {JSON}.Value) -> Result[{ty}, {JSON}.DecodeError]:\n"
             ),
             after: format!(
@@ -646,7 +650,7 @@ impl<'a> Generator<'a> {
             let reader = pending
                 .helper
                 .and_then(|root| parts::table(&self.lines, root).map(|table| (root, table)));
-            let start = match reader {
+            let (encoded, start) = match reader {
                 Some((root, (shape, helpers))) => {
                     for helper in helpers {
                         if written.insert(helper) {
@@ -656,18 +660,30 @@ impl<'a> Generator<'a> {
                         }
                     }
                     self.emit(parts::root_reader(root, &pending.ty));
-                    format!(
+                    let shape = literal(&shape);
+                    let start = format!(
                         "\x20       match own {JSON}.__typed_parts(value, {}):\n\
                          \x20           case (ints, floats, texts, values):\n\
                          \x20               if ints.len() > 0:\n\
                          \x20                   return Result.Ok(__aura_json_root_{root}(ints, floats, texts, values))\n",
-                        literal(&shape)
-                    )
+                        shape
+                    );
+                    let encoded = format!(
+                        "\x20       match own {JSON}.__encoded(self, {shape}):\n\
+                         \x20           case {JSON}.Value as document:\n\
+                         \x20               return document\n\
+                         \x20           case None:\n\
+                         \x20               pass\n"
+                    );
+                    (encoded, start)
                 }
-                None => String::new(),
+                None => (String::new(), String::new()),
             };
             self.impls.push(Chunk {
-                text: format!("{}{start}{}", pending.before, pending.after),
+                text: format!(
+                    "{}{encoded}{}{start}{}",
+                    pending.before, pending.between, pending.after
+                ),
                 owner: pending.owner,
                 span: pending.span,
             });

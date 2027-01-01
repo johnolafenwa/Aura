@@ -448,6 +448,7 @@ impl ModuleBackend for LlvmModule {
 
     fn finish(mut self: Box<Self>) -> Result<Vec<u8>, String> {
         self.inline_calls_copied_with_their_loops();
+        self.limit_marked_inlining();
         self.unit_object(
             &self.target_machine()?,
             &Partition::whole(&self),
@@ -465,6 +466,7 @@ impl ModuleBackend for LlvmModule {
         let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
         let mut module = self;
         module.inline_calls_copied_with_their_loops();
+        module.limit_marked_inlining();
         module.unit_objects(&Partition::split(&module), threads)
     }
 
@@ -602,6 +604,78 @@ impl LlvmModule {
     }
 }
 
+/// The most instructions a function marked for inlining may bring into its
+/// caller, with those of the marked functions it calls. The largest in the
+/// benchmark programs brings 9,400.
+const INLINED_WEIGHT: usize = 16_384;
+
+impl LlvmModule {
+    /// Takes the mark for inlining off each function that would bring more
+    /// than [`INLINED_WEIGHT`] instructions along.
+    ///
+    /// LLVM inlines a marked function at every call, whatever its size.
+    /// Marked functions that call each other in loops multiply: five short
+    /// methods, each called in the loop of the next, grew a `main` to two
+    /// million instructions, and its build did not end. LLVM still weighs a
+    /// function without the mark at each of its calls.
+    fn limit_marked_inlining(&mut self) {
+        let count = self.functions.len();
+        // The marked functions each body calls, once for each call.
+        let marked_calls = self
+            .functions
+            .iter()
+            .map(|decl| {
+                let Some(body) = &decl.body else {
+                    return Vec::new();
+                };
+                body.insts
+                    .iter()
+                    .filter_map(|inst| match &inst.op {
+                        Op::Call(callee, _) => Some(body.func_refs[callee.0 as usize].0 as usize),
+                        _ => None,
+                    })
+                    .filter(|callee| self.functions[*callee].inline)
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        // What a call of each function brings, once its callees are known.
+        let mut brings = vec![None::<usize>; count];
+        let mut entered = vec![false; count];
+        for root in 0..count {
+            let mut work = vec![root];
+            while let Some(index) = work.last().copied() {
+                if brings[index].is_some() {
+                    work.pop();
+                    continue;
+                }
+                if !std::mem::replace(&mut entered[index], true) {
+                    // A callee entered before is done, or calls this one.
+                    work.extend(
+                        marked_calls[index]
+                            .iter()
+                            .filter(|callee| !entered[**callee]),
+                    );
+                    continue;
+                }
+                let own = self.functions[index]
+                    .body
+                    .as_ref()
+                    .map_or(0, |body| body.insts.len());
+                let weight = marked_calls[index]
+                    .iter()
+                    .filter(|callee| self.functions[**callee].inline)
+                    .filter_map(|callee| brings[*callee])
+                    .fold(own, usize::saturating_add);
+                if weight > INLINED_WEIGHT {
+                    self.functions[index].inline = false;
+                }
+                brings[index] = Some(weight);
+                work.pop();
+            }
+        }
+    }
+}
+
 impl LlvmModule {
     /// The host machine the object is written for. A debug build's machine
     /// optimizes nothing, so every variable keeps its stack slot.
@@ -704,6 +778,11 @@ impl LlvmModule {
         }
     }
 }
+
+/// How many versions of one block `version_blocks` may leave. Three nested
+/// loops would leave eight of the innermost body, which take LLVM most of
+/// the build and make no program measurably faster.
+const MAX_VERSIONS: usize = 4;
 
 /// Runs the passes of an optimized object on `module`. The inline retain
 /// and release are inlined first, so the pass that shares one read of the
@@ -1412,6 +1491,18 @@ impl FunctionIr {
         }
     }
 
+    /// How many versions of `block` sealed calls of `version_blocks` left,
+    /// itself among them.
+    fn version_count(&self, block: u32) -> usize {
+        let mut versions = HashSet::from([block]);
+        let mut work = vec![block];
+        while let Some(block) = work.pop() {
+            let copies = self.block_copies.get(&block).into_iter().flatten();
+            work.extend(copies.filter(|copy| versions.insert(**copy)));
+        }
+        versions.len()
+    }
+
     /// See [`FunctionBackend::version_blocks`].
     fn version_blocks(
         &mut self,
@@ -1486,6 +1577,12 @@ impl FunctionIr {
                     .last()
                     .is_some_and(|inst| self.pick(&self.insts[*inst as usize].op, &set).is_some())
         });
+        // Each loop around another doubles the versions of the inner one.
+        let versions = blocks
+            .iter()
+            .map(|block| self.version_count(block.0))
+            .max()
+            .unwrap_or(0);
         // A body grows to a few times its size at most.
         let size = members
             .iter()
@@ -1498,6 +1595,7 @@ impl FunctionIr {
             || entries.is_empty()
             || escapes
             || !enters
+            || versions * 2 > MAX_VERSIONS
             || self.insts.len() + size > budget
         {
             return false;
@@ -1962,10 +2060,14 @@ impl FunctionBackend for LlvmFunction<'_> {
         self.deferred_frame = Some((framed, descriptor, enter, free));
     }
 
-    fn defer_cold_frame(&mut self, enter: FuncRef) {
+    fn call_without_frame(&mut self, callee: FuncRef) {
         if let Some((_, _, _, free)) = &mut self.deferred_frame {
-            free.push(enter);
+            free.push(callee);
         }
+    }
+
+    fn defer_cold_frame(&mut self, enter: FuncRef) {
+        self.call_without_frame(enter);
         self.cold_frame_enter = Some(enter);
     }
 

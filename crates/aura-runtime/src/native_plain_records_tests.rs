@@ -7,11 +7,12 @@ use aura_core::types::Type;
 
 use super::{
     aura_direct_box_plain, aura_direct_instance_read_plain, aura_direct_register_plain_layouts,
-    aura_direct_unbox_plain, aura_direct_vec_empty, aura_direct_vec_pop_plain,
-    aura_direct_vec_push_plain, aura_direct_vec_read_plain, aura_direct_vec_set_plain, boxed_value,
-    list_view_of, register_plain_layout, registered_plain_layout, value_mut, value_ref,
-    with_direct_task_runtime_scope, with_task_runtime_error_capture, DirectPlainLayoutEntry,
-    OpaqueValue, PlainLayout, PlainLayoutCell, UNREGISTERED_PLAIN_ACCESS,
+    aura_direct_unbox_plain, aura_direct_value_slot_read_plain, aura_direct_vec_empty,
+    aura_direct_vec_pop_plain, aura_direct_vec_push_plain, aura_direct_vec_read_plain,
+    aura_direct_vec_set_plain, boxed_value, list_view_of, register_plain_layout,
+    registered_plain_layout, value_mut, value_ref, with_direct_task_runtime_scope,
+    with_task_runtime_error_capture, DirectPlainLayoutEntry, OpaqueValue, PlainLayout,
+    PlainLayoutCell, UNREGISTERED_PLAIN_ACCESS,
 };
 use crate::list_elements::{ListElements, ListForm};
 use crate::runtime_value::{
@@ -368,6 +369,11 @@ fn registered_records_live_in_lists_and_cross_with_one_call() {
     let mut unboxed = vec![0u64; layout.stride_words()];
     unsafe { aura_direct_unbox_plain(boxed, unboxed.as_mut_ptr().cast(), cell) };
     assert_eq!(decoded(layout, &unboxed), record(name, 40, 9.0));
+    // And so is a value a dict keeps.
+    let mut read = vec![0u64; layout.stride_words()];
+    let kept = record(name, 41, 0.5);
+    unsafe { aura_direct_value_slot_read_plain(&kept, read.as_mut_ptr().cast(), cell) };
+    assert_eq!(decoded(layout, &read), kept);
 
     // A record field is read from an instance, an enum payload, or a
     // union's payload in place.

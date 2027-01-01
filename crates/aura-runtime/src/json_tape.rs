@@ -342,6 +342,25 @@ impl TapeBuilder {
         self.push_text(text);
     }
 
+    /// Appends a copy of `node` and everything it holds.
+    pub fn copy(&mut self, node: &JsonNode) {
+        let tape = &node.tape;
+        let end = tape.next(node.index);
+        let moved = self.nodes.len() as u64;
+        for copied in &tape.nodes[node.index as usize..end as usize] {
+            let b = match copied.tag {
+                JsonTag::String => {
+                    let start = self.text.len() as u64;
+                    self.text.push_str(tape.str_at(*copied));
+                    start
+                }
+                JsonTag::Array | JsonTag::Object => copied.b - u64::from(node.index) + moved,
+                _ => copied.b,
+            };
+            self.nodes.push(Node { b, ..*copied });
+        }
+    }
+
     /// Opens an array of `count` elements or an object of `count` entries,
     /// which follow until the matching [`Self::close`].
     pub fn open(&mut self, object: bool, count: u32) {

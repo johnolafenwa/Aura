@@ -1,0 +1,2 @@
+[Node(kind=Kind.Num(1)), Node(kind=Kind.Whole([1, 9]))]
+Tree(node=Node(kind=Kind.Num(7)))

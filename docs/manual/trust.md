@@ -445,16 +445,17 @@ nothing about its result.
 
 ### Library Functions Written in Aura
 
-123 library functions in 16 modules.
+124 library functions in 16 modules.
 
-::: details collections: 23
+::: details collections: 24
 
 | Function | Why it is trusted |
 | --- | --- |
+| `element` | the verifier does not model the `Lookup` that `list.get` returns; the index is valid, so it holds the element |
 | `Deque.pop_front` | an empty queue traps by design at `list.pop`; otherwise `refill` moves half of the back values to the front first, so the pop finds a value |
 | `Deque.pop_back` | an empty queue traps by design at `list.pop`; otherwise `refill` moves half of the front values to the back first, so the pop finds a value |
-| `Deque.get` | the verifier does not model the `Lookup` values built here or returned by `list.get` and the host store; a value is found only at a valid position of a non-empty queue |
-| `Deque.at` | an invalid index traps by design with AU4003 through `list.pop` on an empty list; a valid one returns the element `get` found |
+| `Deque.get` | the verifier does not model the `Lookup` that `list.get` returns; a value is found only at a valid position of a non-empty queue |
+| `Deque.at` | an invalid index traps by design with AU4003 through `list.pop` on an empty list; a valid one is in range of the half it reads |
 | `Heap.from_list` | whether the runtime has a store for the item type is not modeled; both representations start ascending, and the sift starts at an index at least zero |
 | `Heap.peek` | the verifier does not model the `Lookup` that `list.get` and the host store return; a value is found only in a non-empty heap |
 | `Heap.pop` | an empty heap traps by design at `swap(0, -1)`; a non-empty one swaps its first and last items, pops the last, and sifts from index 0 |

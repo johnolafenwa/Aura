@@ -1,0 +1,9 @@
+def bump(row: mut list[int64], j: int64) -> int64:
+    row[j] += 1
+    return row[j]
+
+def main():
+    mut a = [[1, 2], [3]]
+    print(bump(a[0], 1))
+    print(bump(a[1], 0))
+    print(bump(a[1], 1))

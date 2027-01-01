@@ -1,0 +1,7 @@
+# A missing tuple key of an entry update is reported with its elements.
+
+def main():
+    mut counts: dict[(int64, int64), int64] = {}
+    counts[(1, 2)] = 3
+    key = (4, 5)
+    counts[key] += 1

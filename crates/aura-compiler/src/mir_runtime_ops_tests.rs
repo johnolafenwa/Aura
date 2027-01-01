@@ -327,3 +327,31 @@ def main():
             if *value_type == crate::sema::Type::named("float64")
     )));
 }
+
+#[test]
+fn a_literal_operand_of_an_integer_method_has_the_type_of_the_receiver() {
+    for (receiver, literal, sum) in [
+        ("uint64", "0x8000000000000001", "9223372036854775812"),
+        (
+            "uint128",
+            "0x80000000000000000000000000000001",
+            "170141183460469231731687303715884105732",
+        ),
+        (
+            "int128",
+            "-0x7fffffffffffffffffffffffffffffff",
+            "-170141183460469231731687303715884105724",
+        ),
+    ] {
+        let source = format!(
+            "def main():\n    x: {receiver} = 3\n    print(x.wrapping_add({literal}))\n    print(x.wrapping_add(rhs={literal}))\n    print(x.saturating_add({literal}))\n"
+        );
+        let module = crate::lower_source_to_mir(&source).expect("the literal should lower");
+        let output = crate::mir_runtime::run_trusted(&module).expect("the program should run");
+        assert_eq!(
+            output.stdout,
+            format!("{sum}\n{sum}\n{sum}\n"),
+            "{receiver}"
+        );
+    }
+}

@@ -1,9 +1,9 @@
 //! Module namespaces, visible declarations, and canonical nominal lookup.
 
 use super::{
-    is_builtin_type, BTreeMap, ClassInfo, Diagnostic, EnumInfo, Expr, ExprKind, ExternFunctionInfo,
-    FunctionChecker, FunctionInfo, HashMap, LocalBinding, ModuleNamespace, OpaqueHandleInfo,
-    ReceiverKind, Result, Type,
+    is_builtin_type, reachable_namespaces, BTreeMap, ClassInfo, Diagnostic, EnumInfo, Expr,
+    ExprKind, ExternFunctionInfo, FunctionChecker, FunctionInfo, HashMap, LocalBinding,
+    ModuleNamespace, OpaqueHandleInfo, ReceiverKind, Result, SharedNamespace, Type,
 };
 
 pub(super) fn reject_reserved_type_name(name: &str, span: crate::diag::Span) -> Result<()> {
@@ -17,21 +17,22 @@ pub(super) fn reject_reserved_type_name(name: &str, span: crate::diag::Span) -> 
 }
 
 pub(super) fn find_namespace_in_modules<'a>(
-    modules: &'a BTreeMap<String, ModuleNamespace>,
+    modules: &'a BTreeMap<String, SharedNamespace>,
     path: &str,
 ) -> Option<&'a ModuleNamespace> {
-    for namespace in modules.values() {
-        if namespace.path == path {
-            return Some(namespace);
-        }
-        if let Some(found) = find_namespace_in_modules(&namespace.modules, path) {
-            return Some(found);
-        }
-        if let Some(found) = find_namespace_in_modules(&namespace.imported_modules, path) {
-            return Some(found);
-        }
+    reachable_namespaces(modules.values()).find(|namespace| namespace.path == path)
+}
+
+/// The namespace of the module `path`. The registry holds every loaded module
+/// under its own path, so the search through its imports is the exception.
+pub(crate) fn find_registered_namespace<'a>(
+    registry: &'a BTreeMap<String, SharedNamespace>,
+    path: &str,
+) -> Option<&'a ModuleNamespace> {
+    match registry.get(path) {
+        Some(namespace) if namespace.path == path => Some(namespace),
+        _ => find_namespace_in_modules(registry, path),
     }
-    None
 }
 
 pub(super) fn validate_type_params(
@@ -159,13 +160,16 @@ impl<'a> FunctionChecker<'a> {
         self.current_module_namespace()
             .and_then(|current| current.imported_modules.get(alias))
             .or_else(|| self.imported_modules.get(alias))
+            .map(|namespace| &**namespace)
     }
 
     pub(super) fn current_module_namespace(&self) -> Option<&ModuleNamespace> {
         if self.module_name == self.root_module_name {
             None
         } else {
-            self.module_registry.get(self.module_name)
+            self.module_registry
+                .get(self.module_name)
+                .map(|namespace| &**namespace)
         }
     }
 
@@ -201,7 +205,7 @@ impl<'a> FunctionChecker<'a> {
     }
 
     pub(super) fn find_class_in_modules<'b>(
-        modules: &'b BTreeMap<String, ModuleNamespace>,
+        modules: &'b BTreeMap<String, SharedNamespace>,
         name: &str,
         found: &mut Option<&'b ClassInfo>,
         ambiguous: &mut bool,
@@ -223,7 +227,7 @@ impl<'a> FunctionChecker<'a> {
     }
 
     pub(super) fn find_enum_in_modules<'b>(
-        modules: &'b BTreeMap<String, ModuleNamespace>,
+        modules: &'b BTreeMap<String, SharedNamespace>,
         name: &str,
         found: &mut Option<&'b EnumInfo>,
         ambiguous: &mut bool,

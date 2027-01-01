@@ -1,0 +1,24 @@
+- no items no shape
+Leaf(counts=None, items=None, label=None, shape=None)
+oak 3 items named oak
+Leaf(counts={a: 1, b: 2}, items=[1, 2, 3], label=oak, shape=Shape.Named(oak))
+3 -1
+- 3 items circle 4
+elm no items point
+[7, 10, 20]
+true
+false elm 3 items point ash 4 items point
+[7, 10, 20] [7, 10, 20, 30]
+fir 3 items named fir true
+Holder(extra=Leaf(counts={a: 1, b: 2}, items=[9, 9], label=None, shape=Shape.Named(bay)), id=1, leaf=Leaf(counts={a: 1, b: 2}, items=[1, 2, 3], label=yew, shape=Shape.Named(fir)))
+- no items no shape
+- 2 items named bay -1
+Pair(first=one, second=None) Pair(first=None, second=[1, 2])
+first no items no shape
+a no items named a
+b 3 items named b
+Shape.Named(x)
+None
+Link(next=Link(next=Link(next=Link(next=Link(next=None, value=0), value=1), value=2), value=3), value=4)
+Link(next=Link(next=Link(next=Link(next=Link(next=None, value=4), value=3), value=2), value=1), value=0) 10
+0

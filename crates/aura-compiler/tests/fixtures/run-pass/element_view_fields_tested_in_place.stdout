@@ -1,0 +1,26 @@
+6
+slot 0 [0, 1] false true
+slot 1 [1, 2] false false
+slot 2! [] false false
+slot 3 [3, 4] false true
+slot 4! [] false false
+slot 5 [5, 6] false false
+slot 6 [6, 7] false true
+slot 7! [] false false
+[2, 4, 7] 3 3
+[2, 4, 7, 0, 3, 6] 6 0
+slot 0 [0, 1] true true
+slot 1 [1, 2] false false
+slot 2 [2, 3] false true
+slot 3 [3, 4] true true
+slot 4 [4, 5] false true
+slot 5 [5, 6] false false
+slot 6 [6, 7] true true
+slot 7 [7, 8] false true
+false
+false
+false
+false
+slot 0 [] false true
+slot 1 [1] false false
+slot 2 [2, 3] true true

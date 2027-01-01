@@ -889,9 +889,9 @@ pub(crate) trait FunctionBackend {
     /// or the constant given with it, and `blocks` its false one. Nothing is
     /// copied, and
     /// every select keeps its false value, when a block outside `blocks`
-    /// uses a value defined in them, `entries` is empty, or the copy would
-    /// grow the body past a few times its size; the result says whether
-    /// the copy was made.
+    /// uses a value defined in them, `entries` is empty, one of the blocks
+    /// has several versions already, or the copy would grow the body past a
+    /// few times its size; the result says whether the copy was made.
     fn version_blocks(
         &mut self,
         blocks: &[Blk],
@@ -972,6 +972,8 @@ pub(crate) trait FunctionBackend {
     /// is set, and then sets it: the function pushes its frame record only
     /// on the ways that call out.
     fn defer_frame(&mut self, framed: Var, descriptor: Val, enter: FuncRef, free: &[FuncRef]);
+    /// After `defer_frame`: calls of `callee` need no record either.
+    fn call_without_frame(&mut self, callee: FuncRef);
     /// After `defer_frame`: a push in a cold block calls `enter` instead,
     /// a callee with the same effect that stays out of line, so the many
     /// cold ways of a function share one copy of the push.

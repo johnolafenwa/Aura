@@ -1,0 +1,12 @@
+def fill(a: mut list[list[int64]], b: mut list[int64], i: int64, n: int64):
+    for j in range(n):
+        b[j] = j + 1
+        print(b)
+        a[i + 1][j] = j
+
+def main():
+    mut a = [[0, 0, 0], [0, 0, 0]]
+    mut b = [0, 0, 0]
+    fill(a, b, 0, 3)
+    print(a)
+    fill(a, b, 1, 3)

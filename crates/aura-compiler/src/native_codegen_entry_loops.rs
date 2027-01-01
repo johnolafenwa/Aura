@@ -60,8 +60,9 @@ fn is_temporary(place: &str) -> bool {
     place.starts_with("%t") && !place.contains('.')
 }
 
-/// Whether a copy of a value of type `ty` shares nothing with the value.
-fn is_plain(ty: &Type) -> bool {
+/// Whether `ty` is a number, a bool, or a `str`, a copy of which shares
+/// nothing with the value.
+pub(super) fn is_plain(ty: &Type) -> bool {
     matches!(
         ty,
         Type::Named(name, args) if args.is_empty() && matches!(
@@ -75,11 +76,11 @@ fn is_plain(ty: &Type) -> bool {
 
 /// The part of each entry a list of `element` made by `op` holds, when
 /// the loop over it can walk the entries instead.
-fn walked_part(op: DictOp, element: &Type) -> Option<EntryPart> {
+fn walked_part(op: DictOp, element: &Type, is_plain: impl Fn(&Type) -> bool) -> Option<EntryPart> {
     match (op, element) {
         (DictOp::Keys, element) if is_plain(element) => Some(EntryPart::Key),
         (DictOp::Values, element) if is_plain(element) => Some(EntryPart::Value),
-        (DictOp::Items, Type::Tuple(parts)) if parts.len() == 2 && parts.iter().all(is_plain) => {
+        (DictOp::Items, Type::Tuple(parts)) if parts.len() == 2 && parts.iter().all(&is_plain) => {
             Some(EntryPart::Both)
         }
         _ => None,
@@ -261,10 +262,12 @@ fn takes_apart(instruction: &Instruction, list: &str, element: &str) -> bool {
 
 /// The loops of `function` native code walks by entry, by the temporary
 /// that would hold the list. `element_type` gives the element type of a
-/// local that holds a list.
+/// local that holds a list, and `is_plain` whether a copy of a value of a
+/// type shares nothing with the value.
 pub(super) fn entry_loops(
     function: &MirFunction,
     element_type: impl Fn(&str) -> Option<Type>,
+    is_plain: impl Fn(&Type) -> bool,
 ) -> HashMap<String, EntryLoop> {
     let instructions = || function.blocks.iter().flat_map(|block| &block.instructions);
     let mut parts = HashMap::<&str, EntryPart>::new();
@@ -279,7 +282,9 @@ pub(super) fn entry_loops(
         if !is_temporary(target) {
             continue;
         }
-        let Some(part) = element_type(target).and_then(|element| walked_part(op, &element)) else {
+        let Some(part) =
+            element_type(target).and_then(|element| walked_part(op, &element, &is_plain))
+        else {
             continue;
         };
         if parts.insert(target, part).is_some() {

@@ -1,0 +1,6 @@
+error[AU4003]: dict key `(4, 5)` was not present
+ --> crates/aura-compiler/tests/fixtures/run-fail/dict_loan_missing_tuple_key.au:7:5
+  |
+7 |     counts[key] += 1
+  |     ^
+  = note: Aura call chain (innermost first): main at 3:1

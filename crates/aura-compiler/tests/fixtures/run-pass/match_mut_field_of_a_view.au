@@ -1,0 +1,41 @@
+# `match mut` on a field of a view writes the arm's bindings back before the
+# view ends, also when the match is the last use of the view.
+enum Kind:
+    Whole(values: list[int64])
+    Num(n: int64)
+
+
+class Node:
+    kind: Kind
+
+
+class Tree:
+    node: Node
+
+
+def through_an_element(nodes: mut list[Node]):
+    view mut node = nodes[1]
+    match mut node.kind:
+        case Kind.Whole(values):
+            values.append(9)
+        case Kind.Num(n):
+            n += 1
+
+
+def through_two_views(tree: mut Tree):
+    view mut outer = tree
+    view mut node = outer.node
+    match mut node.kind:
+        case Kind.Num(n):
+            n += 5
+        case _:
+            pass
+
+
+def main():
+    mut nodes = [Node(kind=Kind.Num(1)), Node(kind=Kind.Whole([1]))]
+    through_an_element(nodes)
+    print(nodes)
+    mut tree = Tree(node=Node(kind=Kind.Num(2)))
+    through_two_views(tree)
+    print(tree)

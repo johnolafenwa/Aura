@@ -1,0 +1,35 @@
+# A named function passed to `map` or `map_err` decides the new type.
+import fs
+import io
+
+
+def message(error: io.Error) -> str:
+    return f"cannot read the file: {error}"
+
+
+def load(path: str) -> Result[int64, str]:
+    data = try fs.read_bytes(path).map_err(message)
+    return Result.Ok(data.len())
+
+
+def up(x: int64) -> str:
+    return f"<{x}>"
+
+
+def size(e: str) -> int64:
+    return e.len()
+
+
+def good() -> Result[int64, str]:
+    return Result.Ok(3)
+
+
+def bad() -> Result[int64, str]:
+    return Result.Err("abc")
+
+
+def main():
+    print(load("no_such_file"))
+    print(good().map(up))
+    print(good().map_err(size))
+    print(bad().map_err(size))

@@ -894,7 +894,10 @@ fn a_class_in_a_box_keeps_the_fields_it_accepts_inline_and_the_rest_in_boxes() {
             ("flag", named("bool")),
         ]),
     );
-    let inline = |ty: &Type| !matches!(ty, Type::Named(name, _) if name == "Value");
+    let inline = |ty: &Type| match ty {
+        Type::Named(name, _) if name == "Value" => FieldForm::Boxed,
+        _ => FieldForm::Inline,
+    };
     let mut builder = LayoutBuilder::new(&env);
     let id = builder
         .boxed_class_layout(&named("Condition"), inline, |_| false)
@@ -945,4 +948,65 @@ fn a_table_counts_the_layouts_it_holds() {
     assert!(!table.is_empty());
     assert_eq!(table.len(), table.ids().count());
     assert!(table.ids().any(|each| each == id));
+}
+
+#[test]
+fn an_optional_field_is_the_box_of_its_member_or_null() {
+    let mut env = LayoutEnv::default();
+    let optional = |member: Type| union(vec![member, Type::Unit]);
+    env.classes.insert(
+        "Node".to_string(),
+        class(&[
+            ("key", named("int64")),
+            ("left", optional(named("Node"))),
+            ("both", union(vec![named("Node"), named("str")])),
+        ]),
+    );
+    let form = |ty: &Type| match ty {
+        Type::Union(_) => FieldForm::Optional,
+        _ => FieldForm::Inline,
+    };
+    let mut builder = LayoutBuilder::new(&env);
+    let id = builder
+        .boxed_class_layout(&named("Node"), form, |_| false)
+        .expect("a layout")
+        .expect("a class");
+    let table = builder.into_table();
+    table.validate().expect("a valid table");
+    let LayoutKind::Struct { fields, .. } = &table.get(id).kind else {
+        panic!("expected a struct layout");
+    };
+    let left = fields[1].layout;
+    let none = optional_none(&table.get(left).ty).expect("a union with `None`");
+    assert_eq!(table.get(left).kind, LayoutKind::Optional { none });
+    assert_eq!((fields[1].offset, table.get(left).size), (8, 8));
+    // A union of two boxes needs a tag, so it keeps a box of its own.
+    assert_eq!(table.get(fields[2].layout).kind, LayoutKind::Handle);
+    assert!(table.needs_drop(id) && !table.holds_block(id));
+    assert!(table.render(id).contains(&format!("optional(none {none})")));
+
+    let descriptor = encode_layouts(&table, id);
+    let (decoded, root) = decode_descriptor(&descriptor).expect("a descriptor");
+    assert_eq!(decoded.render(root), table.render(id));
+    assert!(table.same_bytes(id, &decoded, root));
+
+    // The place of `None` must be the one the type gives it, since a null
+    // box is read as that member.
+    let wrong = descriptor.replacen(&format!("o{none}"), &format!("o{}", 1 - none), 1);
+    assert_ne!(wrong, descriptor);
+    let error = decode_descriptor(&wrong).expect_err("a wrong member is refused");
+    assert!(error.contains("optional box"), "{error}");
+}
+
+#[test]
+fn only_a_union_of_none_and_one_member_is_optional() {
+    let int = || named("int64");
+    assert!(optional_none(&union(vec![int(), Type::Unit])).is_some());
+    assert_eq!(optional_none(&int()), None);
+    assert_eq!(optional_none(&Type::Unit), None);
+    assert_eq!(optional_none(&union(vec![int(), named("str")])), None);
+    assert_eq!(
+        optional_none(&union(vec![int(), named("str"), Type::Unit])),
+        None
+    );
 }

@@ -23,6 +23,21 @@ the ratio as a size, not a number.
 | `bodies[i].pos.add(v)`, 20,000 calls, debug runtime | 10.5 ms | 0.02 ms |
 | insert into a dictionary of objects in a field | 5.2 s | under 10 ms |
 
+## Generic Classes in Fields
+
+A generic class with its type arguments has a layout, so an object such as a
+`Deque[int64]` in a field is lent where it lies too. A call through the field
+then costs what a call on a parameter costs. For 200,000 calls:
+
+| Call | Before | After | On a parameter |
+|---|---|---|---|
+| `room.times.push_back(i)` | 57.8 ms | 14.3 ms | 14.4 ms |
+| `room.times.len()` | 138 ms | 78 ms | 76 ms |
+| `room.prices.set(...)` and `.len()` on a `SortedMap` | 242 ms | 114 ms | not measured |
+
+The runtime finds the layout of an object in a field by its type. It looked
+by class name before, which found the first use of a generic class only.
+
 ## What Did Not Work
 
 - Asking the lending pass for the new lends: it plans lends of whole fields
@@ -45,7 +60,6 @@ the ratio as a size, not a number.
 ## Left
 
 - Unions in fields are copied for each call.
-- An instance of a generic class in a field, such as a `Deque`, is taken out
-  and put back for each call. The cost no longer grows with its size. A
-  follow-up lends it in place once generic classes have layouts.
+- Calls on a `Deque` cost more than on a list, wherever it lives. Fixed the
+  same day: [Deque speed](2026-12-31-deque-speed.md).
 - `int128` and `uint128` wrapping operations call the runtime.

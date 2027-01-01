@@ -1,0 +1,166 @@
+# Loops that name rows of a nested list at indexes they do not change. The
+# native backend finds each row once before such a loop, unless a row is
+# shared, missing, or out of range.
+
+def eliminate(a: mut list[list[float64]], i: int64, k: int64, m: float64):
+    for j in range(len(a)):
+        left = a[i][j] - m * a[k][j]
+        a[i][j] = left
+
+def shift(a: mut list[list[int64]], i: int64, k: int64):
+    for j in range(1, len(a)):
+        before = a[k][j - 1] + 1
+        a[i][j] = before
+
+def add_into(c: mut list[list[int64]], b: list[list[int64]], i: int64, k: int64, n: int64):
+    for j in range(n):
+        c[i][j] += b[k][j]
+
+def neighbours(g: list[list[int64]], i: int64, n: int64) -> int64:
+    mut total = 0
+    for j in range(1, n - 1):
+        total += g[i - 1][j] + g[i + 1][j] + g[i][j - 1] + g[i][j + 1]
+    return total
+
+def flags(seen: mut list[list[bool]], marks: mut list[list[uint8]], row: int64) -> int64:
+    mut count = 0
+    for j in range(len(seen[row])):
+        if not seen[row][j] and j % 2 == 0:
+            seen[row][j] = true
+            marks[row][j] = 7
+        if seen[row][j]:
+            count += 1
+    return count
+
+def products(a: list[list[float32]], b: list[list[float32]], c: mut list[list[float32]], n: int64):
+    for i in range(n):
+        for j in range(n):
+            for k in range(n):
+                c[i][j] += a[i][k] * b[k][j]
+
+def while_loop(a: mut list[list[int64]], i: int64) -> int64:
+    mut j = 0
+    while j < len(a[i]) and a[i][j] < 100:
+        a[i][j] += j
+        j += 2
+    return j
+
+def changes_index(a: mut list[list[int64]], n: int64) -> int64:
+    mut i = 0
+    mut total = 0
+    for j in range(n):
+        a[i][j] *= 2
+        total += a[i][j]
+        if j % 2 == 1:
+            i = (i + 1) % n
+    return total
+
+def stops_early(a: mut list[list[int64]], i: int64, limit: int64) -> int64:
+    for j in range(len(a[i])):
+        if a[i][j] > limit:
+            return j
+        opposite = -a[i][j]
+        a[i][j] = opposite
+    return -1
+
+def first_and_last(a: mut list[list[int64]], n: int64):
+    for j in range(n):
+        sum = a[n - 1][j] + a[2][j]
+        a[0][j] = sum
+
+def swaps(a: mut list[list[int64]], i: int64, k: int64, n: int64):
+    for j in range(n):
+        held = a[i][j]
+        other = a[k][j]
+        a[i][j] = other
+        a[k][j] = held
+
+def row_sum(a: list[list[int64]], i: int64) -> int64:
+    mut total = 0
+    for j in range(len(a[i])):
+        total += a[i][j]
+    return total
+
+def never_runs(a: mut list[list[int64]], i: int64, n: int64):
+    for j in range(n):
+        a[i][j] = 1
+
+def grid(n: int64) -> list[list[int64]]:
+    return [[i * 10 + j for j in range(n)] for i in range(n)]
+
+def main():
+    mut f = [[(i * 3 + j + 1).to_float() for j in range(4)] for i in range(4)]
+    eliminate(f, 1, 0, 2.0)
+    eliminate(f, 2, 2, 0.5)
+    print(f)
+
+    mut a = grid(4)
+    shift(a, 1, 0)
+    print(a)
+    # The same row on both sides: each pass reads what the last one wrote.
+    shift(a, 2, 2)
+    print(a)
+
+    # Rows of `c` that another list shares are copied when first written.
+    b = grid(4)
+    mut c = b.copy()
+    add_into(c, b, 1, 1, 4)
+    print(c)
+    print(b)
+    held = c[2].copy()
+    kept = c.copy()
+    add_into(c, b, 2, 3, 4)
+    add_into(c, b, 2, 3, 4)
+    print(c)
+    print(held)
+    print(kept)
+
+    # One row in two places of the outer list.
+    row = [1, 2, 3, 4]
+    mut twice = [row.copy(), row.copy(), row]
+    once = twice.copy()
+    add_into(twice, once, 0, 1, 4)
+    add_into(twice, once, 2, 0, 3)
+    print(twice)
+
+    print(neighbours(grid(5), 2, 5))
+
+    mut seen = [[false for j in range(5)] for i in range(2)]
+    mut marks: list[list[uint8]] = [[1, 1, 1, 1, 1], [1, 1, 1, 1, 1]]
+    print(flags(seen, marks, 1))
+    print(flags(seen, marks, 1))
+    print(seen)
+    print(marks)
+
+    x: list[list[float32]] = [[0.0, 1.0, 2.0], [1.0, 2.0, 3.0], [2.0, 3.0, 4.0]]
+    mut y: list[list[float32]] = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+    products(x, x, y, 3)
+    print(y)
+
+    mut w = grid(5)
+    print(while_loop(w, 0))
+    print(while_loop(w, 3))
+    print(w)
+    print(changes_index(w, 5))
+    print(w)
+    print(stops_early(w, 1, 12))
+    print(stops_early(w, 0, 1000))
+    print(w)
+    first_and_last(w, 4)
+    print(w[0])
+    swaps(w, 1, 3, 5)
+    swaps(w, 2, 2, 5)
+    print(w)
+
+    # Rows of other lengths, an empty one among them.
+    mut ragged = [[1], [], [1, 2, 3]]
+    print(row_sum(ragged, 0))
+    print(row_sum(ragged, 1))
+    print(row_sum(ragged, 2))
+    never_runs(ragged, 1, 0)
+    never_runs(ragged, 9, 0)
+    never_runs(ragged, 0, -3)
+    ragged[1].append(5)
+    ragged[1].append(6)
+    never_runs(ragged, 1, 1)
+    print(ragged)

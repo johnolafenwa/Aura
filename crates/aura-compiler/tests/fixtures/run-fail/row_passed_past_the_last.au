@@ -1,0 +1,8 @@
+def bump(row: mut list[int64], j: int64) -> int64:
+    row[j] += 1
+    return row[j]
+
+def main():
+    mut a = [[1, 2], [3]]
+    for i in range(3):
+        print(bump(a[i], 0))

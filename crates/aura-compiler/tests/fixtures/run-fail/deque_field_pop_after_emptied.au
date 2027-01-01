@@ -1,0 +1,12 @@
+from collections import Deque
+
+
+class Holder:
+    counts: Deque[int64]
+
+
+def main():
+    mut holder = Holder(counts=Deque[int64]())
+    holder.counts.push_back(1)
+    print(holder.counts.pop_front())
+    print(holder.counts.pop_front())

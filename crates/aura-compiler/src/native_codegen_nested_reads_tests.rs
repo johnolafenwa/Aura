@@ -158,3 +158,27 @@ fn a_row_of_a_list_of_lists_is_left_alone() {
     );
     assert_eq!(lends(&source, "run").len(), 0);
 }
+
+#[test]
+fn a_call_that_keeps_a_row_takes_it_where_it_lies() {
+    let run = |callee: &str, call: &str| {
+        let source = world(&format!(
+            "{callee}\n\ndef run(a: mut list[list[float64]], b: list[list[float64]], i: int64):\n    {call}"
+        ));
+        lends(&source, "run").len()
+    };
+    let axpy = "def axpy(row: mut list[float64], other: list[float64], m: float64):\n    for j in range(row.len()):\n        row[j] += m * other[j]";
+    // The row that is only read is reached through a loan of its own.
+    assert!(run(axpy, "axpy(a[i], b[i], 2.0)") > 0);
+    assert!(run(
+        "def fill(row: mut list[float64], n: int64):\n    for j in range(n):\n        row.append(0.0)\n        row[j] = 1.0",
+        "fill(a[i], 3)"
+    ) > 0);
+    // Each of these may hand back another box than it was given.
+    for callee in [
+        "def fill(row: mut list[float64], n: int64):\n    row = [0.0] * n",
+        "def other(row: mut list[float64]):\n    row = [0.0]\n\ndef fill(row: mut list[float64], n: int64):\n    other(row)",
+    ] {
+        assert_eq!(run(callee, "fill(a[i], 3)"), 0, "{callee}");
+    }
+}

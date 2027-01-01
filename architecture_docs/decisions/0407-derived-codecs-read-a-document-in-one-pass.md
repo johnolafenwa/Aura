@@ -1,4 +1,4 @@
-# ADR-0407: Derived codecs read a document in one pass
+# ADR-0407: Derived codecs read and write a document in one pass
 
 Status: Accepted.
 
@@ -24,14 +24,26 @@ classes took 14 times as long as reading it into plain `json.Value`s.
 - A type that holds a hand-written codec or a type parameter keeps the
   decoder from before.
 
-The generated functions assume nothing about the lists. Taking a part from
+Encoding goes the other way with the same shape text:
+
+- `json.__aura_encoded(value, shape)` walks the whole value once and writes
+  the document's tape as it goes. It builds no dict, list or variant.
+- It returns `None` for a value it does not write: one nested more than 100
+  levels deep, one that holds a float JSON has no number for, or a union
+  value that fits two enums. The encoder from before then builds the
+  document value by value.
+
+The generated readers assume nothing about the lists. Taking a part from
 an empty list gives zero, an empty text or `null`, so every generated
 function is proved, and none is trusted.
 
 ## Consequences
 
 - No source change is needed. Values, defaults and errors do not change.
-- A document that fails to decode is read twice.
+- A document that fails to decode is read twice, and a value that one pass
+  does not write is walked twice.
+- An encoded document lies in a tape, as a parsed one does. It reads,
+  compares and changes the same.
 - A program with a derived codec has more generated functions: about two for
   each class with fields.
 - The shape text is a private format between the compiler and its runtime.

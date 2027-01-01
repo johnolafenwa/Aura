@@ -1,0 +1,62 @@
+# A view that only leads to another place is done once it got there, so the
+# program may write the rest of the object it viewed.
+class Leaf:
+    n: int64
+    opt: int64 | None
+
+class Node:
+    leaf: Leaf
+    other: Leaf
+    maybe: Leaf | None
+    leaves: list[Leaf]
+
+def beside_a_view(node: mut Node):
+    view whole = node
+    view leaf = whole.leaf
+    node.other.n += leaf.n
+
+def beside_a_mutable_view(node: mut Node):
+    view mut whole = node
+    view mut leaf = whole.leaf
+    node.other.n += 1
+    leaf.n += node.other.n
+
+def in_a_match(node: mut Node):
+    view whole = node
+    match whole.maybe:
+        case Leaf as leaf:
+            node.other.n += leaf.n
+        case None:
+            node.other.n = 0
+
+def in_a_match_on_an_element(node: mut Node, stop: bool):
+    view whole = node
+    match whole.leaves[1].opt:
+        case int64 as n:
+            node.leaf.n = n
+        case None:
+            if stop:
+                return
+            node.leaf.n += 1
+    node.other.n += 1
+
+def show(node: Node):
+    print(f"{node.leaf.n} {node.other.n}")
+
+def main():
+    mut node = Node(leaf=Leaf(n=1, opt=None), other=Leaf(n=10, opt=None), maybe=Leaf(n=5, opt=3), leaves=[Leaf(n=2, opt=None), Leaf(n=3, opt=40)])
+    beside_a_view(node)
+    show(node)
+    beside_a_mutable_view(node)
+    show(node)
+    in_a_match(node)
+    show(node)
+    node.maybe = None
+    in_a_match(node)
+    show(node)
+    in_a_match_on_an_element(node, false)
+    show(node)
+    node.leaves[1].opt = None
+    in_a_match_on_an_element(node, true)
+    in_a_match_on_an_element(node, false)
+    show(node)

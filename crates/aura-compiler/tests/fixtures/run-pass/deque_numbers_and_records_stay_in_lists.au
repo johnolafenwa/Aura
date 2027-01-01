@@ -1,0 +1,165 @@
+# A `Deque` of numbers or of a copy class reads and pops its values where its
+# lists keep them. A queue used through a parameter, a field, or a list
+# element, and one of `str`s or classes, gives the same values.
+from collections import Deque
+
+
+copy class Point:
+    x: int64
+    y: float64
+    seen: bool
+
+
+copy class Pair:
+    first: Point
+    second: int32
+
+
+class Tag:
+    name: str
+
+
+class Holder:
+    points: Deque[Point]
+    counts: Deque[int64]
+
+
+def show(found: Lookup[Point]) -> str:
+    match found:
+        case Lookup.Found(point):
+            return f"{point.x} {point.y} {point.seen}"
+        case Lookup.Missing:
+            return "missing"
+
+
+def last_above(queue: Deque[Point], limit: int64) -> bool:
+    match queue.back():
+        case Lookup.Found(last) if last.x > limit:
+            return true
+        case _:
+            return false
+
+
+def first_or(queue: Deque[int64], other: int64) -> int64:
+    match own queue.front():
+        case Lookup.Found(value):
+            return value
+        case _:
+            return other
+
+
+def rotate(queue: mut Deque[int64]):
+    value = queue.pop_front()
+    queue.push_back(value)
+
+
+def pick(values: list[Point], index: int64) -> Lookup[Point]:
+    if index == 100:
+        return Lookup.Missing
+    if index == 101:
+        return Lookup.Found(Point(x=101, y=0.5, seen=true))
+    return values.get(index)
+
+
+def main():
+    mut points = Deque[Point]()
+    print(f"{show(points.front())} {show(points.back())} {show(points.get(3))}")
+    for i in range(6):
+        points.push_back(Point(x=i, y=(i as float64) / 2.0, seen=i % 2 == 0))
+        points.push_front(Point(x=-i, y=0.25, seen=false))
+    print(points.len())
+    for i in range(-13, 13):
+        print(f"{i} {show(points.get(i))}")
+    print(f"{last_above(points, 4)} {last_above(points, 5)}")
+    copy = points.at(2)
+    old = points.pop_front()
+    print(f"{old.x} {copy.x} {points.at(-1).x} {points.at(0).x}")
+    while points.len() > 0:
+        front = points.pop_front()
+        if points.len() > 0:
+            back = points.pop_back()
+            print(f"{front.x} {back.x}")
+        else:
+            print(front.x)
+    print(f"{points.len()} {show(points.front())}")
+
+    mut counts = Deque[int64]()
+    print(first_or(counts, -7))
+    for i in range(5):
+        counts.push_back(i * 10)
+    rotate(counts)
+    rotate(counts)
+    print(f"{first_or(counts, -7)} {counts.at(-1)} {counts.len()}")
+    mut total = 0
+    for value in counts:
+        total += value
+    print(total)
+
+    mut holder = Holder(points=Deque[Point](), counts=Deque[int64]())
+    for i in range(4):
+        holder.points.push_back(Point(x=i, y=1.5, seen=true))
+        holder.counts.push_front(i)
+    print(f"{holder.points.at(1).x} {holder.points.pop_back().x} {holder.counts.pop_back()}")
+    mut other = Deque[Point]()
+    other.push_back(holder.points.at(0))
+    other.clear()
+    print(f"{holder.points.len()} {other.len()} {holder.counts.at(0)}")
+
+    mut rows: list[Deque[float64]] = [Deque[float64](), Deque[float64]()]
+    rows[1].push_back(2.5)
+    rows[1].push_back(3.5)
+    print(f"{rows[0].len()} {rows[1].len()}")
+    popped = rows[1].pop_front()
+    print(f"{popped} {rows[1].at(0)}")
+
+    mut pairs = Deque[Pair]()
+    pairs.push_back(Pair(first=Point(x=1, y=2.0, seen=true), second=3))
+    match pairs.front():
+        case Lookup.Found(pair):
+            print(f"{pair.first.y} {pair.second}")
+        case Lookup.Missing:
+            print("missing")
+    mut tuples = Deque[(int64, float64)]()
+    tuples.push_front((4, 0.5))
+    print(f"{tuples.at(0)[1]} {tuples.pop_back()[0]}")
+
+    mut flags = Deque[bool]()
+    flags.push_back(true)
+    flags.push_back(false)
+    print(f"{flags.at(0)} {flags.at(1)} {flags.pop_back()}")
+    mut names = Deque[str]()
+    names.push_back("b")
+    names.push_front("a")
+    print(f"{names.at(1)} {names.pop_front()} {names.len()}")
+    mut tags = Deque[Tag]()
+    tags.push_back(Tag(name="only"))
+    print(f"{tags.pop_back().name} {tags.len()}")
+    mut wide = Deque[int128]()
+    wide.push_back(170141183460469231731687303715884105727)
+    print(f"{wide.at(0)} {wide.pop_front()}")
+
+    listed = [Point(x=7, y=0.5, seen=true), Point(x=8, y=1.5, seen=false)]
+    for index in [0, 1, 2, -1, -2, -3, 100, 101]:
+        print(f"{index} {show(pick(listed, index))}")
+    numbers = [3, 5]
+    for index in [0, 1, 2, -2, -3, 9223372036854775807, -9223372036854775807]:
+        match numbers.get(index):
+            case Lookup.Found(number):
+                print(number)
+            case Lookup.Missing:
+                print("missing")
+    floats = [0.5]
+    match floats.get(0):
+        case Lookup.Found(number):
+            print(number)
+        case Lookup.Missing:
+            print("missing")
+    kept = numbers.get(1)
+    again = kept
+    match again:
+        case Lookup.Found(number) if number > 10:
+            print("large")
+        case Lookup.Found(number):
+            print(f"small {number}")
+        case Lookup.Missing:
+            print("missing")

@@ -368,6 +368,12 @@ impl FunctionChecker<'_> {
         } else {
             None
         };
+        let held_match = match match_stmt.capability {
+            ReceiverKind::Borrow => {
+                self.begin_shared_member_match(&match_stmt.scrutinee, match_stmt.span, locals)
+            }
+            _ => active_match_borrow.clone(),
+        };
         let result = (|| {
             if match_stmt.capability != ReceiverKind::Value {
                 // `match tools[i]:` inspects the element where it is.
@@ -410,7 +416,7 @@ impl FunctionChecker<'_> {
                 // A failed guard has already run when the next arm is tried.
                 let mut guard_state = locals.clone();
                 for arm in &match_stmt.arms {
-                    self.hold_matched_place(&active_match_borrow, &arm.pattern, Some(&arm.body));
+                    self.hold_matched_place(&held_match, &arm.pattern, Some(&arm.body));
                     let mut arm_locals = guard_state.clone();
                     if let Some(place) = shared_match_place.as_ref() {
                         self.retain_shared_match_place(place, match_stmt.span, &mut arm_locals);
@@ -440,6 +446,7 @@ impl FunctionChecker<'_> {
                     self.expire_views_unused_in_branch(
                         &arm.body,
                         &control_last_uses,
+                        arm_writes_back_through(match_stmt, arm),
                         &mut arm_locals,
                     );
                     let flow = self.check_block(
@@ -494,7 +501,7 @@ impl FunctionChecker<'_> {
                 // A failed guard has already run when the next arm is tried.
                 let mut guard_state = locals.clone();
                 for (index, arm) in match_stmt.arms.iter().enumerate() {
-                    self.hold_matched_place(&active_match_borrow, &arm.pattern, Some(&arm.body));
+                    self.hold_matched_place(&held_match, &arm.pattern, Some(&arm.body));
                     let mut arm_locals = guard_state.clone();
                     if self.is_copy_type(&scrutinee_ty) || pattern_contains_type_arm(&arm.pattern) {
                         if let Some(place) = shared_match_place.as_ref() {
@@ -709,6 +716,7 @@ impl FunctionChecker<'_> {
                     self.expire_views_unused_in_branch(
                         &arm.body,
                         &control_last_uses,
+                        arm_writes_back_through(match_stmt, arm),
                         &mut arm_locals,
                     );
                     let arm_flow = self.check_block(
@@ -821,7 +829,7 @@ impl FunctionChecker<'_> {
             // A failed guard has already run when the next arm is tried.
             let mut guard_state = locals.clone();
             for (index, arm) in match_stmt.arms.iter().enumerate() {
-                self.hold_matched_place(&active_match_borrow, &arm.pattern, Some(&arm.body));
+                self.hold_matched_place(&held_match, &arm.pattern, Some(&arm.body));
                 let mut arm_locals = guard_state.clone();
                 if self.is_copy_type(&scrutinee_ty) || pattern_contains_type_arm(&arm.pattern) {
                     if let Some(place) = shared_match_place.as_ref() {
@@ -953,7 +961,12 @@ impl FunctionChecker<'_> {
                     &mut arm_locals,
                     &mut guard_state,
                 )?;
-                self.expire_views_unused_in_branch(&arm.body, &control_last_uses, &mut arm_locals);
+                self.expire_views_unused_in_branch(
+                    &arm.body,
+                    &control_last_uses,
+                    arm_writes_back_through(match_stmt, arm),
+                    &mut arm_locals,
+                );
                 let arm_flow = self.check_block(
                     &arm.body,
                     &mut arm_locals,
@@ -1048,7 +1061,7 @@ impl FunctionChecker<'_> {
                 Ok(BlockFlow::FallsThrough)
             }
         })();
-        self.end_match_borrow_mut(active_match_borrow);
+        self.end_match_borrow_mut(held_match);
         result.map_err(|error| {
             type_pattern_coverage_diagnostic(
                 error,
@@ -1379,6 +1392,10 @@ impl FunctionChecker<'_> {
         } else {
             None
         };
+        let held_match = match borrow_mode {
+            ReceiverKind::Borrow => self.begin_shared_member_match(scrutinee, span, locals),
+            _ => active_match_borrow.clone(),
+        };
         let result = (|| {
             if borrow_mode != ReceiverKind::Value {
                 // `match tools[i]:` inspects the element where it is.
@@ -1418,7 +1435,7 @@ impl FunctionChecker<'_> {
                 // A failed guard has already run when the next arm is tried.
                 let mut guard_state = locals.clone();
                 for arm in arms {
-                    self.hold_matched_place(&active_match_borrow, &arm.pattern, None);
+                    self.hold_matched_place(&held_match, &arm.pattern, None);
                     let mut arm_locals = guard_state.clone();
                     if let Some(place) = shared_match_place.as_ref() {
                         self.retain_shared_match_place(place, span, &mut arm_locals);
@@ -1499,7 +1516,7 @@ impl FunctionChecker<'_> {
                 // A failed guard has already run when the next arm is tried.
                 let mut guard_state = locals.clone();
                 for (index, arm) in arms.iter().enumerate() {
-                    self.hold_matched_place(&active_match_borrow, &arm.pattern, None);
+                    self.hold_matched_place(&held_match, &arm.pattern, None);
                     let mut arm_locals = guard_state.clone();
                     if self.is_copy_type(&scrutinee_ty) || pattern_contains_type_arm(&arm.pattern) {
                         if let Some(place) = shared_match_place.as_ref() {
@@ -1808,7 +1825,7 @@ impl FunctionChecker<'_> {
             // A failed guard has already run when the next arm is tried.
             let mut guard_state = locals.clone();
             for (index, arm) in arms.iter().enumerate() {
-                self.hold_matched_place(&active_match_borrow, &arm.pattern, None);
+                self.hold_matched_place(&held_match, &arm.pattern, None);
                 let mut arm_locals = guard_state.clone();
                 if self.is_copy_type(&scrutinee_ty) || pattern_contains_type_arm(&arm.pattern) {
                     if let Some(place) = shared_match_place.as_ref() {
@@ -2024,7 +2041,7 @@ impl FunctionChecker<'_> {
 
             Ok(result_ty.unwrap_or(Type::Unit))
         })();
-        self.end_match_borrow_mut(active_match_borrow);
+        self.end_match_borrow_mut(held_match);
         result.map_err(|error| {
             type_pattern_coverage_diagnostic(
                 error,

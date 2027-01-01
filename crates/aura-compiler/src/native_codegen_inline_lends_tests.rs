@@ -128,6 +128,19 @@ fn an_object_kept_as_words_is_copied_in_and_out_of_its_element() {
     }
 }
 
+/// A lend of an object kept as words would take it out of its holder
+/// through the runtime and put it back.
+#[test]
+fn an_object_kept_as_words_in_a_field_is_not_taken_out_for_a_call() {
+    for body in [
+        "def go(item: mut Item):\n    item.pos.add(1.0)",
+        "def go(by: float64) -> float64:\n    mut item = Item(label=Label(text=\"a\", uses=0), other=Label(text=\"b\", uses=0), pos=Vec(x=0.0, y=0.0), vel=Vec(x=0.0, y=0.0))\n    item.vel.add(by)\n    return item.vel.norm()",
+    ] {
+        let lent = lends(&program(body), "go");
+        assert_eq!(lent, Vec::<String>::new(), "{body}");
+    }
+}
+
 #[test]
 fn a_loan_with_other_uses_keeps_its_own_place() {
     for body in [
@@ -143,4 +156,46 @@ fn a_loan_with_other_uses_keeps_its_own_place() {
             "{body}"
         );
     }
+}
+
+#[test]
+fn a_generic_object_is_lent_when_its_type_arguments_are_known() {
+    const GENERIC: &str = "\
+class Line[T]:
+    items: list[T]
+    head: int64
+
+    def put(mut self, value: own T):
+        self.items.append(value)
+        self.head += 1
+
+class Owner[T]:
+    queue: Line[T]
+
+    def put(mut self, value: own T):
+        self.queue.put(value)
+
+class Room:
+    numbers: Line[int64]
+    owner: Owner[str]
+
+";
+    let lent = |body: &str| {
+        lends(
+            &format!("{GENERIC}{body}\n\ndef main():\n    print(1)\n"),
+            "go",
+        )
+    };
+    for body in [
+        "def go(room: mut Room):\n    room.numbers.put(1)",
+        "def go(room: mut Room):\n    room.owner.queue.put(\"a\")",
+        "def go(owner: mut Owner[str]):\n    owner.queue.put(\"a\")",
+        "def go(rooms: mut list[Room], i: int64):\n    rooms[i].numbers.put(1)",
+    ] {
+        let lent = lent(body);
+        assert_eq!(lent.len(), 1, "{body}: {lent:?}");
+    }
+    // `T` stands for no one type here, so the object has no known layout.
+    let body = "def go[T](owner: mut Owner[T], value: own T):\n    owner.queue.put(value)";
+    assert!(lent(body).is_empty(), "{:?}", lent(body));
 }

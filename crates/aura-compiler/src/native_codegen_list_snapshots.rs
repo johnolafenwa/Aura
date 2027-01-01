@@ -311,7 +311,7 @@ pub(super) fn region_scalar_element(
 /// Whether `instruction` lets something other than this function's own
 /// instructions on `list` reach it: a closure or a task that captures it,
 /// a loan of the whole list or of a place in it, or a cleanup action.
-fn reaches_list(instruction: &Instruction, list: &str) -> bool {
+pub(super) fn reaches_list(instruction: &Instruction, list: &str) -> bool {
     match instruction {
         Instruction::Assign {
             value: Rvalue::Closure { .. } | Rvalue::StartTask { .. },

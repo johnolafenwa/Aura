@@ -847,6 +847,9 @@ cost of cloning the element. A negative position counts from the back.
 | `queue[index]`, `at(index)` | Returns a cloned `T`. An invalid position traps. |
 | `len()`, `clear()` | Reads the number of values or removes them all. |
 
+Two deques are equal when they hold equal values in the same order, whichever
+ends the values were pushed to.
+
 A `for` loop consumes a deque from front to back. Use `for item in mut queue`
 to stop early and keep the rest.
 

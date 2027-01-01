@@ -43,8 +43,8 @@ pub struct Program {
     pub opaque_handles: BTreeMap<String, OpaqueHandleInfo>,
     pub traits: BTreeMap<String, TraitInfo>,
     pub trait_impls: Vec<TraitImplInfo>,
-    pub imported_modules: BTreeMap<String, ModuleNamespace>,
-    pub module_registry: BTreeMap<String, ModuleNamespace>,
+    pub imported_modules: BTreeMap<String, super::SharedNamespace>,
+    pub module_registry: BTreeMap<String, super::SharedNamespace>,
     /// Canonical nominal identities for names visible in the checked module.
     /// Imported aliases map to their defining module, while local names map
     /// to themselves. Tooling uses this to mirror checker type identity.
@@ -497,7 +497,7 @@ pub enum ImportedBinding {
     Enum(EnumInfo),
     Trait(TraitInfo),
     Constant(ConstantInfo),
-    Module(ModuleNamespace),
+    Module(super::SharedNamespace),
 }
 
 #[derive(Clone, Debug)]
@@ -510,7 +510,7 @@ pub struct ModuleNamespace {
     pub name: String,
     pub path: String,
     pub source_path: Option<String>,
-    pub modules: BTreeMap<String, ModuleNamespace>,
+    pub modules: BTreeMap<String, super::SharedNamespace>,
     pub functions: BTreeMap<String, FunctionInfo>,
     pub constants: BTreeMap<String, ConstantInfo>,
     pub extern_functions: BTreeMap<String, ExternFunctionInfo>,
@@ -528,7 +528,7 @@ pub struct ModuleNamespace {
     pub all_classes: BTreeMap<String, ClassInfo>,
     pub all_enums: BTreeMap<String, EnumInfo>,
     pub all_traits: BTreeMap<String, TraitInfo>,
-    pub imported_modules: BTreeMap<String, ModuleNamespace>,
+    pub imported_modules: BTreeMap<String, super::SharedNamespace>,
     /// Closure metadata exported with this module's callable bodies.
     pub closures: BTreeMap<ClosureId, ClosureInfo>,
     /// Comprehension metadata exported with this module's callable bodies.
@@ -539,7 +539,7 @@ pub struct ModuleNamespace {
 pub struct ModuleContext {
     pub module_name: String,
     pub imported_bindings: BTreeMap<String, ImportedBinding>,
-    pub module_registry: BTreeMap<String, ModuleNamespace>,
+    pub module_registry: BTreeMap<String, super::SharedNamespace>,
     pub is_entry_module: bool,
 }
 
@@ -3218,94 +3218,86 @@ fn register_visible_namespace_traits(
 }
 
 pub(super) fn register_module_namespace_types(
-    namespace: &ModuleNamespace,
+    root: &ModuleNamespace,
     type_names: &mut TypeDefinitions,
     type_arities: &mut BTreeMap<String, usize>,
 ) {
-    for alias in namespace.aliases.values() {
-        let qualified_name = format!("{}.{}", namespace.path, alias.decl.name);
-        type_names.insert(qualified_name.clone(), alias.decl.span);
-        type_arities.insert(qualified_name.clone(), alias.decl.type_params.len());
-        type_names
-            .imported_aliases
-            .insert(qualified_name, alias.clone());
-    }
-    for handle in namespace.opaque_handles.values() {
-        let qualified_name = format!("{}.{}", namespace.path, handle.decl.name);
-        type_names.insert(qualified_name.clone(), handle.decl.span);
-        type_arities.insert(qualified_name, 0);
-    }
-    for class in namespace.classes.values() {
-        let qualified_name = format!("{}.{}", namespace.path, class.decl.name);
-        if class.decl.c_layout {
-            type_names.c_class_names.insert(qualified_name.clone());
+    for namespace in super::reachable_from(root) {
+        for alias in namespace.aliases.values() {
+            let qualified_name = format!("{}.{}", namespace.path, alias.decl.name);
+            type_names.insert(qualified_name.clone(), alias.decl.span);
+            type_arities.insert(qualified_name.clone(), alias.decl.type_params.len());
+            type_names
+                .imported_aliases
+                .insert(qualified_name, alias.clone());
         }
-        type_names.insert(qualified_name.clone(), class.decl.span);
-        type_arities.insert(qualified_name, class.decl.type_params.len());
-    }
-    for enum_info in namespace.enums.values() {
-        let qualified_name = format!("{}.{}", namespace.path, enum_info.decl.name);
-        type_names.insert(qualified_name.clone(), enum_info.decl.span);
-        type_arities.insert(qualified_name, enum_info.decl.type_params.len());
-    }
-    for trait_info in namespace.traits.values() {
-        let qualified_name = format!("{}.{}", namespace.path, trait_info.decl.name);
-        type_names.register_imported_trait(&qualified_name, trait_info);
-        type_names.non_value_names.insert(qualified_name.clone());
-        type_names.insert(qualified_name.clone(), trait_info.decl.span);
-        type_arities.insert(qualified_name, trait_info.decl.type_params.len());
-    }
-    // A type the module brought in with `from other import Name` appears in
-    // its signatures under the declaring module's name.
-    for class in namespace.all_classes.values() {
-        if !class.module_name.is_empty() && class.module_name != namespace.path {
-            let qualified_name = format!("{}.{}", class.module_name, class.decl.name);
+        for handle in namespace.opaque_handles.values() {
+            let qualified_name = format!("{}.{}", namespace.path, handle.decl.name);
+            type_names.insert(qualified_name.clone(), handle.decl.span);
+            type_arities.insert(qualified_name, 0);
+        }
+        for class in namespace.classes.values() {
+            let qualified_name = format!("{}.{}", namespace.path, class.decl.name);
             if class.decl.c_layout {
                 type_names.c_class_names.insert(qualified_name.clone());
             }
             type_names.insert(qualified_name.clone(), class.decl.span);
             type_arities.insert(qualified_name, class.decl.type_params.len());
         }
-    }
-    for enum_info in namespace.all_enums.values() {
-        if !enum_info.module_name.is_empty() && enum_info.module_name != namespace.path {
-            let qualified_name = format!("{}.{}", enum_info.module_name, enum_info.decl.name);
+        for enum_info in namespace.enums.values() {
+            let qualified_name = format!("{}.{}", namespace.path, enum_info.decl.name);
             type_names.insert(qualified_name.clone(), enum_info.decl.span);
             type_arities.insert(qualified_name, enum_info.decl.type_params.len());
         }
-    }
-    for trait_info in namespace.all_traits.values() {
-        if !trait_info.module_name.is_empty() && trait_info.module_name != namespace.path {
-            let qualified_name = format!("{}.{}", trait_info.module_name, trait_info.decl.name);
+        for trait_info in namespace.traits.values() {
+            let qualified_name = format!("{}.{}", namespace.path, trait_info.decl.name);
             type_names.register_imported_trait(&qualified_name, trait_info);
             type_names.non_value_names.insert(qualified_name.clone());
             type_names.insert(qualified_name.clone(), trait_info.decl.span);
             type_arities.insert(qualified_name, trait_info.decl.type_params.len());
         }
-    }
-    for child in namespace.modules.values() {
-        register_module_namespace_types(child, type_names, type_arities);
-    }
-    for imported in namespace.imported_modules.values() {
-        register_module_namespace_types(imported, type_names, type_arities);
+        // A type the module brought in with `from other import Name` appears in
+        // its signatures under the declaring module's name.
+        for class in namespace.all_classes.values() {
+            if !class.module_name.is_empty() && class.module_name != namespace.path {
+                let qualified_name = format!("{}.{}", class.module_name, class.decl.name);
+                if class.decl.c_layout {
+                    type_names.c_class_names.insert(qualified_name.clone());
+                }
+                type_names.insert(qualified_name.clone(), class.decl.span);
+                type_arities.insert(qualified_name, class.decl.type_params.len());
+            }
+        }
+        for enum_info in namespace.all_enums.values() {
+            if !enum_info.module_name.is_empty() && enum_info.module_name != namespace.path {
+                let qualified_name = format!("{}.{}", enum_info.module_name, enum_info.decl.name);
+                type_names.insert(qualified_name.clone(), enum_info.decl.span);
+                type_arities.insert(qualified_name, enum_info.decl.type_params.len());
+            }
+        }
+        for trait_info in namespace.all_traits.values() {
+            if !trait_info.module_name.is_empty() && trait_info.module_name != namespace.path {
+                let qualified_name = format!("{}.{}", trait_info.module_name, trait_info.decl.name);
+                type_names.register_imported_trait(&qualified_name, trait_info);
+                type_names.non_value_names.insert(qualified_name.clone());
+                type_names.insert(qualified_name.clone(), trait_info.decl.span);
+                type_arities.insert(qualified_name, trait_info.decl.type_params.len());
+            }
+        }
     }
 }
 
 pub(super) fn register_public_namespace_opaque_handles(
-    namespace: &ModuleNamespace,
+    root: &ModuleNamespace,
     handles: &mut BTreeMap<String, OpaqueHandleInfo>,
 ) {
-    for handle in namespace.opaque_handles.values() {
-        handles.insert(
-            format!("{}.{}", namespace.path, handle.decl.name),
-            handle.clone(),
-        );
-    }
-    for child in namespace.modules.values() {
-        register_public_namespace_opaque_handles(child, handles);
-    }
-    for imported in namespace.imported_modules.values() {
-        register_public_namespace_opaque_handles(imported, handles);
+    for namespace in super::reachable_from(root) {
+        for handle in namespace.opaque_handles.values() {
+            handles.insert(
+                format!("{}.{}", namespace.path, handle.decl.name),
+                handle.clone(),
+            );
+        }
     }
 }
 
@@ -3424,7 +3416,7 @@ fn inherit_trait_contracts(
 fn bind_imported_supertraits(
     traits: &mut BTreeMap<String, TraitInfo>,
     module_name: &str,
-    registry: &BTreeMap<String, ModuleNamespace>,
+    registry: &BTreeMap<String, super::SharedNamespace>,
 ) {
     let mut pending = traits.values().cloned().collect::<Vec<_>>();
     while let Some(info) = pending.pop() {

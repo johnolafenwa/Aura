@@ -383,3 +383,50 @@ def main():
     let (uses, _) = native_element_loans(main, |_| Vec::new(), |_| false, |_| false);
     assert!(!uses.contains_key(loan));
 }
+
+/// A branch that tests a field through a view reads it in the element: a
+/// loan that may change the element is still followed, and so is one that
+/// only reads it.
+#[test]
+fn a_branch_that_tests_a_field_follows_the_loan() {
+    let module = lower_source_to_mir(include_str!(
+        "../tests/fixtures/run-pass/element_view_fields_tested_in_place.au"
+    ))
+    .expect("the source should lower");
+    for (name, mutable) in [("Memory.sweep", true), ("Memory.living", false)] {
+        let function = module
+            .functions
+            .iter()
+            .find(|function| function.name == name)
+            .expect("the method should exist");
+        let (uses, _) = super::native_element_loans(function, |_| Vec::new(), |_| false, |_| false);
+        let [usage] = uses.values().collect::<Vec<_>>()[..] else {
+            panic!("{name}: one loan is followed, found {uses:?}");
+        };
+        assert_eq!(usage.mutable, mutable, "{name}");
+        assert_eq!(usage.projects, mutable, "{name}");
+    }
+}
+
+#[test]
+fn a_counter_that_starts_at_its_step_takes_a_zero_entry_on_a_miss() {
+    let source = include_str!("../tests/fixtures/run-pass/text_counter_updates.au");
+    let seeded = |source: &str| {
+        let module = lower_source_to_mir(source).expect("the source should lower");
+        let bump = module
+            .functions
+            .iter()
+            .find(|function| function.name == "bump")
+            .expect("the function should exist");
+        super::fused_entry_probes(bump)
+            .values()
+            .filter(|probe| probe.zero_seeded)
+            .count()
+    };
+    assert_eq!(seeded(source), 1);
+    // A miss that starts somewhere else can't add to zero.
+    assert_eq!(
+        seeded(&source.replace("counts[key] = 3", "counts[key] = 4")),
+        0
+    );
+}

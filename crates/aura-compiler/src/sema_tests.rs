@@ -727,9 +727,9 @@ fn s1_sema_module_constants_reject_self_reentry_rebinding_mutation_and_moves() {
             module_name: "<main>".to_string(),
             imported_bindings: BTreeMap::from([(
                 "settings".to_string(),
-                ImportedBinding::Module(settings.clone()),
+                ImportedBinding::Module(settings.clone().into()),
             )]),
-            module_registry: BTreeMap::from([("settings".to_string(), settings)]),
+            module_registry: BTreeMap::from([("settings".to_string(), settings.into())]),
             is_entry_module: true,
         },
     )
@@ -2553,9 +2553,9 @@ fn ffi_qualified_externs_remain_direct_call_only_as_values_and_task_targets() {
     let namespace = public_ffi_function_namespace("ffi_api");
     let imported_bindings = BTreeMap::from([(
         "ffi_api".to_string(),
-        ImportedBinding::Module(namespace.clone()),
+        ImportedBinding::Module(namespace.clone().into()),
     )]);
-    let module_registry = BTreeMap::from([("ffi_api".to_string(), namespace)]);
+    let module_registry = BTreeMap::from([("ffi_api".to_string(), namespace.into())]);
 
     for (case, body, expected) in [
         (
@@ -2606,7 +2606,7 @@ fn ffi_from_imported_opaque_handles_preserve_canonical_type_identity() {
                 "Handle".to_string(),
                 ImportedBinding::OpaqueHandle(handle),
             )]),
-            module_registry: BTreeMap::from([("ffi_types".to_string(), namespace)]),
+            module_registry: BTreeMap::from([("ffi_types".to_string(), namespace.into())]),
             is_entry_module: true,
         },
     )
@@ -2629,9 +2629,9 @@ fn ffi_opaque_signature_validation_uses_canonical_nominal_identity() {
     let namespace = public_ffi_handle_namespace("ffi_types");
     let imported_bindings = BTreeMap::from([(
         "ffi_types".to_string(),
-        ImportedBinding::Module(namespace.clone()),
+        ImportedBinding::Module(namespace.clone().into()),
     )]);
-    let module_registry = BTreeMap::from([("ffi_types".to_string(), namespace)]);
+    let module_registry = BTreeMap::from([("ffi_types".to_string(), namespace.into())]);
 
     for (case, declaration) in [
         (
@@ -3255,9 +3255,9 @@ fn ffi_extern_metadata_supports_from_and_qualified_import_calls() {
             module_name: "app".to_string(),
             imported_bindings: BTreeMap::from([(
                 "ffi_api".to_string(),
-                ImportedBinding::Module(namespace.clone()),
+                ImportedBinding::Module(namespace.clone().into()),
             )]),
-            module_registry: BTreeMap::from([("ffi_api".to_string(), namespace.clone())]),
+            module_registry: BTreeMap::from([("ffi_api".to_string(), namespace.clone().into())]),
             is_entry_module: true,
         },
     )
@@ -3275,7 +3275,7 @@ fn ffi_extern_metadata_supports_from_and_qualified_import_calls() {
                 "scalar".to_string(),
                 ImportedBinding::ExternFunction(scalar),
             )]),
-            module_registry: BTreeMap::from([("ffi_api".to_string(), namespace)]),
+            module_registry: BTreeMap::from([("ffi_api".to_string(), namespace.into())]),
             is_entry_module: true,
         },
     )
@@ -3328,9 +3328,9 @@ fn ffi_qualified_imports_do_not_expose_private_extern_declarations() {
             module_name: "app".to_string(),
             imported_bindings: BTreeMap::from([(
                 "ffi_api".to_string(),
-                ImportedBinding::Module(namespace.clone()),
+                ImportedBinding::Module(namespace.clone().into()),
             )]),
-            module_registry: BTreeMap::from([("ffi_api".to_string(), namespace)]),
+            module_registry: BTreeMap::from([("ffi_api".to_string(), namespace.into())]),
             is_entry_module: true,
         },
     )
@@ -3387,9 +3387,9 @@ fn ffi_qualified_imports_do_not_expose_private_opaque_handles() {
             module_name: "app".to_string(),
             imported_bindings: BTreeMap::from([(
                 "ffi_api".to_string(),
-                ImportedBinding::Module(namespace.clone()),
+                ImportedBinding::Module(namespace.clone().into()),
             )]),
-            module_registry: BTreeMap::from([("ffi_api".to_string(), namespace)]),
+            module_registry: BTreeMap::from([("ffi_api".to_string(), namespace.into())]),
             is_entry_module: true,
         },
     )
@@ -3406,9 +3406,9 @@ fn ffi_qualified_public_opaque_handles_are_valid_in_signatures_and_non_cloneable
     let namespace = public_ffi_handle_namespace("ffi_types");
     let imported_bindings = BTreeMap::from([(
         "ffi_types".to_string(),
-        ImportedBinding::Module(namespace.clone()),
+        ImportedBinding::Module(namespace.clone().into()),
     )]);
-    let module_registry = BTreeMap::from([("ffi_types".to_string(), namespace)]);
+    let module_registry = BTreeMap::from([("ffi_types".to_string(), namespace.into())]);
 
     let signature = crate::parse_source(
         "import ffi_types\n\nextern \"C\" def inspect(handle: ffi_types.Handle) -> int32\n",
@@ -5926,7 +5926,7 @@ def reuse(token: pkg.types.Token[int32], marker: pkg.types.Marker[int32]) -> int
             module_name: "app".to_string(),
             imported_bindings: BTreeMap::from([(
                 "types".to_string(),
-                ImportedBinding::Module(types),
+                ImportedBinding::Module(types.into()),
             )]),
             module_registry: BTreeMap::new(),
             is_entry_module: true,
@@ -7058,8 +7058,8 @@ fn rng_clone_safety_ignores_handle_payloads_and_ambiguous_nominal_fallbacks() {
         .enums
         .insert("Choice".to_string(), first_enum.clone());
     let same_identity = BTreeMap::from([
-        ("duplicate".to_string(), duplicate),
-        ("first".to_string(), first.clone()),
+        ("duplicate".to_string(), duplicate.into()),
+        ("first".to_string(), first.clone().into()),
     ]);
     assert_eq!(
         copy_class_info_from_modules("Shared", &same_identity, &module_registry)
@@ -7077,7 +7077,10 @@ fn rng_clone_safety_ignores_handle_payloads_and_ambiguous_nominal_fallbacks() {
     let mut second = namespace("second");
     second.classes.insert("Shared".to_string(), second_class);
     second.enums.insert("Choice".to_string(), second_enum);
-    let ambiguous = BTreeMap::from([("first".to_string(), first), ("second".to_string(), second)]);
+    let ambiguous = BTreeMap::from([
+        ("first".to_string(), first.into()),
+        ("second".to_string(), second.into()),
+    ]);
     assert!(
         copy_class_info_from_modules("Shared", &ambiguous, &module_registry).is_none(),
         "unqualified same-leaf classes from different modules must remain ambiguous",
@@ -7196,16 +7199,16 @@ fn qualified_imported_generic_constructors_preserve_substitutions_and_nominal_id
         imported_bindings: BTreeMap::from([
             (
                 "remote".to_string(),
-                ImportedBinding::Module(remote.clone()),
+                ImportedBinding::Module(remote.clone().into()),
             ),
             (
                 "random".to_string(),
-                ImportedBinding::Module(random.clone()),
+                ImportedBinding::Module(random.clone().into()),
             ),
         ]),
         module_registry: BTreeMap::from([
-            ("pkg.remote".to_string(), remote.clone()),
-            ("random".to_string(), random.clone()),
+            ("pkg.remote".to_string(), remote.clone().into()),
+            ("random".to_string(), random.clone().into()),
         ]),
         is_entry_module: true,
     };
@@ -7318,14 +7321,14 @@ fn qualified_imported_generic_constructor_inference_and_substituted_bounds_are_e
         imported_bindings: BTreeMap::from([
             (
                 "remote".to_string(),
-                ImportedBinding::Module(remote.clone()),
+                ImportedBinding::Module(remote.clone().into()),
             ),
             (
                 "Accepts".to_string(),
                 ImportedBinding::Trait(accepts.clone()),
             ),
         ]),
-        module_registry: BTreeMap::from([("pkg.remote".to_string(), remote.clone())]),
+        module_registry: BTreeMap::from([("pkg.remote".to_string(), remote.clone().into())]),
         is_entry_module: true,
     };
     let local_surface = r#"
@@ -8245,8 +8248,8 @@ fn checker<'a>(
     functions: &'a BTreeMap<String, FunctionInfo>,
     traits: &'a BTreeMap<String, TraitInfo>,
     trait_impls: &'a [TraitImplInfo],
-    imported_modules: &'a BTreeMap<String, ModuleNamespace>,
-    module_registry: &'a BTreeMap<String, ModuleNamespace>,
+    imported_modules: &'a BTreeMap<String, SharedNamespace>,
+    module_registry: &'a BTreeMap<String, SharedNamespace>,
 ) -> FunctionChecker<'a> {
     FunctionChecker::new(
         module_name,
@@ -14290,7 +14293,7 @@ fn sema_helper_edges_cover_copy_defaults_literal_patterns_and_module_members() {
     let mut registry = BTreeMap::new();
     let mut root = namespace("pkg");
     root.modules
-        .insert("helpers".to_string(), namespace("pkg.helpers"));
+        .insert("helpers".to_string(), namespace("pkg.helpers").into());
     root.functions.insert(
         "make".to_string(),
         FunctionInfo {
@@ -14310,8 +14313,8 @@ fn sema_helper_edges_cover_copy_defaults_literal_patterns_and_module_members() {
     );
     root.enums
         .insert("Status".to_string(), enum_info("Status", None));
-    imported_modules.insert("pkg".to_string(), root.clone());
-    registry.insert("pkg".to_string(), root);
+    imported_modules.insert("pkg".to_string(), root.clone().into());
+    registry.insert("pkg".to_string(), root.into());
 
     let type_names = TypeDefinitions::default();
     let type_arities = BTreeMap::new();
@@ -14517,12 +14520,14 @@ fn checker_helper_paths_cover_imported_modules_type_args_and_binding_consumption
     let functions = BTreeMap::new();
     let traits = BTreeMap::new();
     let trait_impls = Vec::new();
-    let imported_modules = BTreeMap::from([("helpers".to_string(), namespace("pkg.helpers"))]);
+    let imported_modules =
+        BTreeMap::from([("helpers".to_string(), namespace("pkg.helpers").into())]);
     let mut current_namespace = namespace("pkg.current");
     current_namespace
         .imported_modules
-        .insert("math".to_string(), namespace("pkg.current.math"));
-    let module_registry = BTreeMap::from([("pkg.current".to_string(), current_namespace.clone())]);
+        .insert("math".to_string(), namespace("pkg.current.math").into());
+    let module_registry =
+        BTreeMap::from([("pkg.current".to_string(), current_namespace.clone().into())]);
     let checker = checker(
         "<main>",
         &type_names,
@@ -14984,9 +14989,10 @@ fn namespace_and_type_parameter_helpers_cover_registration_lookup_and_collection
         "State".to_string(),
         enum_info("State", Some(Type::named("bool"))),
     );
-    root.modules.insert("inner".to_string(), child.clone());
+    root.modules
+        .insert("inner".to_string(), child.clone().into());
     root.imported_modules
-        .insert("external".to_string(), imported.clone());
+        .insert("external".to_string(), imported.clone().into());
 
     let mut type_names = TypeDefinitions::default();
     let mut type_arities = BTreeMap::new();
@@ -14997,16 +15003,22 @@ fn namespace_and_type_parameter_helpers_cover_registration_lookup_and_collection
     assert!(type_names.contains_key("pkg.external.Named"));
     assert_eq!(type_arities.get("pkg.external.Named"), Some(&1));
     assert_eq!(
-        find_namespace_in_modules(&BTreeMap::from([("pkg".to_string(), root)]), "pkg.inner")
-            .map(|found| found.path.clone()),
+        find_namespace_in_modules(
+            &BTreeMap::from([("pkg".to_string(), root.into())]),
+            "pkg.inner"
+        )
+        .map(|found| found.path.clone()),
         Some("pkg.inner".to_string())
     );
     let mut root = namespace("pkg");
     root.imported_modules
-        .insert("external".to_string(), imported.clone());
+        .insert("external".to_string(), imported.clone().into());
     assert_eq!(
-        find_namespace_in_modules(&BTreeMap::from([("pkg".to_string(), root)]), "pkg.external")
-            .map(|found| found.path.clone()),
+        find_namespace_in_modules(
+            &BTreeMap::from([("pkg".to_string(), root.into())]),
+            "pkg.external"
+        )
+        .map(|found| found.path.clone()),
         Some("pkg.external".to_string())
     );
 
@@ -18105,8 +18117,8 @@ fn checker_module_member_type_edges_cover_private_and_uncalled_members() {
     root.classes.insert("Widget".to_string(), widget.clone());
     root.enums
         .insert("Status".to_string(), enum_info("Status", None));
-    imported_modules.insert("pkg".to_string(), root.clone());
-    module_registry.insert("pkg".to_string(), root);
+    imported_modules.insert("pkg".to_string(), root.clone().into());
+    module_registry.insert("pkg".to_string(), root.into());
     let classes = BTreeMap::from([("Widget".to_string(), widget)]);
     let checker = checker(
         "main",
@@ -18735,15 +18747,16 @@ fn module_namespace_and_builtin_enum_helpers_cover_resolution_paths() {
     tools.all_enums = tools.enums.clone();
     tools
         .modules
-        .insert("inner".to_string(), namespace("pkg.tools.inner"));
+        .insert("inner".to_string(), namespace("pkg.tools.inner").into());
 
     let mut pkg = namespace("pkg");
-    pkg.modules.insert("tools".to_string(), tools.clone());
+    pkg.modules
+        .insert("tools".to_string(), tools.clone().into());
 
-    let imported_modules = BTreeMap::from([("pkg".to_string(), pkg.clone())]);
+    let imported_modules = BTreeMap::from([("pkg".to_string(), pkg.clone().into())]);
     let module_registry = BTreeMap::from([
-        ("pkg".to_string(), pkg),
-        ("pkg.tools".to_string(), tools.clone()),
+        ("pkg".to_string(), pkg.into()),
+        ("pkg.tools".to_string(), tools.clone().into()),
     ]);
 
     let checker = checker(
@@ -19378,17 +19391,21 @@ fn checker_module_resolution_helpers_cover_current_module_and_index_wrappers() {
     other.all_enums = other.enums.clone();
 
     math.imported_modules
-        .insert("other".to_string(), other.clone());
+        .insert("other".to_string(), other.clone().into());
 
     let mut helpers = namespace("helpers");
-    helpers.modules.insert("math".to_string(), math.clone());
-    helpers.modules.insert("other".to_string(), other.clone());
+    helpers
+        .modules
+        .insert("math".to_string(), math.clone().into());
+    helpers
+        .modules
+        .insert("other".to_string(), other.clone().into());
 
-    let imported_modules = BTreeMap::from([("helpers".to_string(), helpers.clone())]);
+    let imported_modules = BTreeMap::from([("helpers".to_string(), helpers.clone().into())]);
     let module_registry = BTreeMap::from([
-        ("helpers".to_string(), helpers),
-        ("helpers.math".to_string(), math.clone()),
-        ("helpers.other".to_string(), other.clone()),
+        ("helpers".to_string(), helpers.into()),
+        ("helpers.math".to_string(), math.clone().into()),
+        ("helpers.other".to_string(), other.clone().into()),
     ]);
 
     let root_checker = checker(
@@ -19687,10 +19704,13 @@ fn spawn_callable_resolution_covers_module_and_associated_targets() {
         .classes
         .insert("RemoteWorker".to_string(), remote_worker);
     let mut pkg = namespace("pkg");
-    pkg.modules.insert("tools".to_string(), tools.clone());
-    let imported_modules = BTreeMap::from([("pkg".to_string(), pkg.clone())]);
-    let module_registry =
-        BTreeMap::from([("pkg".to_string(), pkg), ("pkg.tools".to_string(), tools)]);
+    pkg.modules
+        .insert("tools".to_string(), tools.clone().into());
+    let imported_modules = BTreeMap::from([("pkg".to_string(), pkg.clone().into())]);
+    let module_registry = BTreeMap::from([
+        ("pkg".to_string(), pkg.into()),
+        ("pkg.tools".to_string(), tools.into()),
+    ]);
 
     let checker = checker(
         "<main>",
@@ -20466,10 +20486,10 @@ fn check_with_context_covers_imported_binding_registration_and_duplicate_item_pa
             ),
             (
                 "tools".to_string(),
-                ImportedBinding::Module(namespace.clone()),
+                ImportedBinding::Module(namespace.clone().into()),
             ),
         ]),
-        module_registry: BTreeMap::from([("pkg.tools".to_string(), namespace.clone())]),
+        module_registry: BTreeMap::from([("pkg.tools".to_string(), namespace.clone().into())]),
         is_entry_module: true,
     };
     let program = check_with_context(
@@ -20507,7 +20527,7 @@ fn check_with_context_covers_imported_binding_registration_and_duplicate_item_pa
                 "RemoteBox".to_string(),
                 ImportedBinding::Class(remote_class.clone()),
             )]),
-            module_registry: BTreeMap::from([("pkg.tools".to_string(), namespace.clone())]),
+            module_registry: BTreeMap::from([("pkg.tools".to_string(), namespace.clone().into())]),
             is_entry_module: true,
         },
     )
@@ -20541,7 +20561,7 @@ fn check_with_context_covers_imported_binding_registration_and_duplicate_item_pa
                 "RemoteStatus".to_string(),
                 ImportedBinding::Enum(remote_enum),
             )]),
-            module_registry: BTreeMap::from([("pkg.tools".to_string(), namespace.clone())]),
+            module_registry: BTreeMap::from([("pkg.tools".to_string(), namespace.clone().into())]),
             is_entry_module: true,
         },
     )
@@ -20567,7 +20587,7 @@ fn check_with_context_covers_imported_binding_registration_and_duplicate_item_pa
                 "remote_fn".to_string(),
                 ImportedBinding::Function(remote_function),
             )]),
-            module_registry: BTreeMap::from([("pkg.tools".to_string(), namespace)]),
+            module_registry: BTreeMap::from([("pkg.tools".to_string(), namespace.into())]),
             is_entry_module: true,
         },
     )
@@ -21121,10 +21141,10 @@ fn lower_type_and_imported_context_helpers_cover_builtin_and_context_paths() {
         .insert("Show".to_string(), trait_info("Show", Vec::new()));
     registry_root
         .modules
-        .insert("child".to_string(), child.clone());
+        .insert("child".to_string(), child.clone().into());
     registry_root
         .imported_modules
-        .insert("helpers".to_string(), imported.clone());
+        .insert("helpers".to_string(), imported.clone().into());
     register_module_namespace_types(&registry_root, &mut type_names, &mut type_arities);
     assert!(type_names.contains_key("pkg.tools.Widget"));
     assert!(type_names.contains_key("pkg.tools.Status"));
@@ -21166,10 +21186,10 @@ fn lower_type_and_imported_context_helpers_cover_builtin_and_context_paths() {
                 ("Show".to_string(), ImportedBinding::Trait(remote_trait)),
                 (
                     "tools".to_string(),
-                    ImportedBinding::Module(registry_root.clone()),
+                    ImportedBinding::Module(registry_root.clone().into()),
                 ),
             ]),
-            module_registry: BTreeMap::from([("pkg.tools".to_string(), registry_root)]),
+            module_registry: BTreeMap::from([("pkg.tools".to_string(), registry_root.into())]),
             is_entry_module: true,
         },
     )
@@ -24721,9 +24741,9 @@ fn imported_module_functions_are_first_class_values() {
             module_name: "<main>".to_string(),
             imported_bindings: BTreeMap::from([(
                 "tools".to_string(),
-                ImportedBinding::Module(namespace.clone()),
+                ImportedBinding::Module(namespace.clone().into()),
             )]),
-            module_registry: BTreeMap::from([("pkg.tools".to_string(), namespace)]),
+            module_registry: BTreeMap::from([("pkg.tools".to_string(), namespace.into())]),
             is_entry_module: true,
         },
     )
@@ -24780,7 +24800,7 @@ fn nested_imported_module_functions_are_first_class_values() {
         name: "function_value_imported_support".to_string(),
         path: "function_value_imported_support".to_string(),
         source_path: None,
-        modules: BTreeMap::from([("helpers".to_string(), helpers.clone())]),
+        modules: BTreeMap::from([("helpers".to_string(), helpers.clone().into())]),
         functions: BTreeMap::new(),
         extern_functions: BTreeMap::new(),
         opaque_handles: BTreeMap::new(),
@@ -24808,13 +24828,13 @@ fn nested_imported_module_functions_are_first_class_values() {
             module_name: "<main>".to_string(),
             imported_bindings: BTreeMap::from([(
                 "function_value_imported_support".to_string(),
-                ImportedBinding::Module(support.clone()),
+                ImportedBinding::Module(support.clone().into()),
             )]),
             // The real package loader registers the compiled leaf module;
             // the synthetic import-root namespace lives only in bindings.
             module_registry: BTreeMap::from([(
                 "function_value_imported_support.helpers".to_string(),
-                helpers,
+                helpers.into(),
             )]),
             is_entry_module: true,
         },
@@ -25319,9 +25339,9 @@ def main():
             module_name: "<main>".to_string(),
             imported_bindings: BTreeMap::from([(
                 "tools".to_string(),
-                ImportedBinding::Module(namespace.clone()),
+                ImportedBinding::Module(namespace.clone().into()),
             )]),
-            module_registry: BTreeMap::from([("pkg.tools".to_string(), namespace)]),
+            module_registry: BTreeMap::from([("pkg.tools".to_string(), namespace.into())]),
             is_entry_module: true,
         },
     )
@@ -29581,6 +29601,7 @@ def main():
             span: Span::new(41, 1),
         })],
         &BTreeMap::from([("branch_only".to_string(), Span::new(40, 1))]),
+        None,
         &mut ancestor_locals,
     );
     assert!(ancestor_locals["branch_only"].view.is_none());
@@ -31566,7 +31587,7 @@ fn rng_clone_obligations_with_unresolved_type_parameters_are_rejected_before_inf
 #[test]
 fn opaque_handle_operands_reach_the_binary_operator_equality_gate() {
     let namespace = public_ffi_handle_namespace("ffi_types");
-    let module_registry = BTreeMap::from([("ffi_types".to_string(), namespace)]);
+    let module_registry = BTreeMap::from([("ffi_types".to_string(), namespace.into())]);
     let type_names = TypeDefinitions::default();
     let type_arities = BTreeMap::new();
     let classes = BTreeMap::new();
@@ -35220,6 +35241,76 @@ def main():
 fn places_held_by_a_match_or_an_element_view_are_refused_by_the_checker() {
     // Each of these was accepted and then refused by the build.
     let cases = [
+        (
+            r#"class Cell:
+    n: int64
+
+class Row:
+    cells: list[Cell]
+
+def mix(left: mut Cell, right: Cell):
+    left.n += right.n
+
+def two_cells(rows: mut list[Row]):
+    mix(rows[0].cells[0], rows[0].cells[1])
+
+def main():
+    pass
+"#,
+            "overlaps mutable borrow for parameter `left`",
+        ),
+        (
+            r#"def view_walked(rows: mut list[list[int64]]):
+    for row in mut rows:
+        view all = rows
+
+def main():
+    pass
+"#,
+            "cannot read `rows` while `for ... in mut rows` holds mutable access to it",
+        ),
+        (
+            r#"class Leaf:
+    n: int64
+
+class Node:
+    leaf: Leaf | None
+
+def drop_viewed(nodes: mut list[Node]):
+    match nodes[0].leaf:
+        case Leaf as leaf:
+            nodes[0].leaf = None
+            print(leaf.n)
+        case None:
+            pass
+
+def main():
+    pass
+"#,
+            "while a binding of `match` views `nodes[0].leaf`",
+        ),
+        (
+            r#"enum Kind:
+    Num(n: int64)
+    Empty
+
+class Node:
+    kind: Kind
+    n: int64
+
+def write_beside(nodes: mut list[Node]):
+    view mut node = nodes[1]
+    match mut node.kind:
+        case Kind.Num(n):
+            nodes[1].n = n
+        case _:
+            nodes[1].n = 0
+
+def main():
+    pass
+"#,
+            "while mutable element view `node` of `nodes[1]` remains live",
+        ),
         (
             r#"class Node:
     leaves: list[int64]

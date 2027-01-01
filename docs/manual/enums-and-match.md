@@ -403,6 +403,7 @@ A local bound to a shared binding, as in `kept = message`, shares the value with
 - Overlapping nested mutable matches are rejected.
 - When the scrutinee is a list element, a dictionary entry, or a field inside one, an arm that binds a payload may not read or write the matched place or its collection. Use the binding.
 - `case T as name` over a union holds the member until the last use of `name`. After it, the arm may read or replace the place it matched.
+- Under a bare `match` on a list element or dictionary entry, `case int64 as n` reads the number when the arm begins, so the arm may change the element at once. A non-copy member, as in `case Leaf as leaf`, is viewed, and changing the element before the last use of `leaf` reports `AU3002`.
 - A payload binding becomes stale if the exact matched place, its root, or an ancestor field is reassigned.
 - A write to a proven-disjoint sibling field keeps the binding valid.
 

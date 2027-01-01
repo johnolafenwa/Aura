@@ -1,0 +1,127 @@
+# A tuple of numbers is a dict's key without a box wherever it comes from, and
+# a loop over a dict's entries reads tuple keys and copy-class values where
+# the dict keeps them. The loop sees the entries of its start.
+copy class Total:
+    count: int64
+    amount: float64
+
+
+copy class Box:
+    low: Total
+    tag: int32
+
+
+class Table:
+    totals: dict[(int64, int64), Total]
+    key: (int64, int64)
+
+
+def add(totals: mut dict[(int64, int64), Total], key: (int64, int64), more: Total):
+    match mut totals.lookup(key):
+        case Lookup.Found(total):
+            total.count += more.count
+            total.amount += more.amount
+        case Lookup.Missing:
+            totals[key] = more
+
+
+def bump(counts: mut dict[(int64, bool), int64], key: (int64, bool)):
+    if key in counts:
+        counts[key] += 1
+    else:
+        counts[key] = 1
+
+
+def nested(seen: mut set[(int64, int32, float64)], key: (int64, int32, float64)) -> bool:
+    if key in seen:
+        return true
+    seen.add(key)
+    return false
+
+
+def swap(pairs: mut dict[(int64, int64), (int64, int64)], key: (int64, int64)):
+    pairs[key] = (key[1], key[0])
+    pairs[(key[1], key[0])] = key
+
+
+def main():
+    mut totals: dict[(int64, int64), Total] = {}
+    for i in range(40):
+        add(totals, (i % 4, i % 3), Total(count=1, amount=(i as float64)))
+    print(len(totals))
+    mut order: list[(int64, int64, int64)] = []
+    for key, total in totals.items():
+        order.append((-total.count, key[1], key[0]))
+    order.sort()
+    print(f"{order[0]} {order[-1]} {len(order)}")
+    order.sort(reverse=true)
+    print(f"{order[0]} {order[-1]}")
+    for key in totals.keys():
+        print(f"{key} {totals[key].count} {totals[key].amount}")
+    mut sum = 0.0
+    for total in totals.values():
+        sum += total.amount
+    print(sum)
+
+    # A loop walks what the dict held when it began.
+    for key, total in totals.items():
+        totals[(key[0] + 100, key[1])] = Total(count=total.count * 2, amount=0.0)
+        totals[key] = Total(count=0, amount=0.0)
+    print(f"{len(totals)} {totals[(100, 0)].count} {totals[(0, 0)].count}")
+    for key, total in totals.items():
+        if total.count == 0:
+            _ = totals.remove(key)
+    print(f"{len(totals)} {(0, 0) in totals} {(103, 2) in totals}")
+
+    mut table = Table(totals={}, key=(5, -5))
+    add(table.totals, table.key, Total(count=3, amount=0.5))
+    table.totals[table.key].count += 1
+    found = table.totals[table.key]
+    print(f"{found.count} {found.amount} {table.key in table.totals}")
+
+    mut counts: dict[(int64, bool), int64] = {}
+    for i in range(10):
+        bump(counts, (i % 2, i > 4))
+    for key, count in counts.items():
+        print(f"{key} {count} {counts[key]}")
+    mut seen: set[(int64, int32, float64)] = set[(int64, int32, float64)]()
+    print(f"{nested(seen, (1, 2, 0.0))} {nested(seen, (1, 2, -0.0))} {nested(seen, (1, 3, 0.0))}")
+
+    mut pairs: dict[(int64, int64), (int64, int64)] = {}
+    swap(pairs, (1, 2))
+    swap(pairs, (3, 3))
+    swap(pairs, (2, 1))
+    for key, value in pairs.items():
+        print(f"{key} {value}")
+    one = pairs[(1, 2)]
+    print(f"{one[0]} {one[1]}")
+
+    mut boxes: dict[str, Box] = {}
+    boxes["a"] = Box(low=Total(count=1, amount=2.5), tag=9)
+    boxes["b"] = Box(low=Total(count=4, amount=5.5), tag=8)
+    for name, box in boxes.items():
+        print(f"{name} {box.low.count} {box.low.amount} {box.tag} {boxes[name].tag}")
+    mut by_number: dict[int64, Total] = {}
+    for i in range(20):
+        by_number[i * i] = Total(count=i, amount=0.0)
+    print(f"{by_number[81].count} {by_number[361].count}")
+    mut wide: dict[(int64, int64), int128] = {}
+    wide[(1, 1)] = 170141183460469231731687303715884105727
+    for key, value in wide.items():
+        print(f"{key} {value} {wide[key]}")
+    mut deep: dict[((int64, int64), int64), Total] = {}
+    deep[((1, 2), 3)] = Total(count=6, amount=0.0)
+    for key, total in deep.items():
+        print(f"{key[0][1]} {key[1]} {total.count} {deep[key].count}")
+
+    # Two tuples that differ only in order, sign, or length of the numbers.
+    mut near: dict[(int64, int64), int64] = {}
+    for a in range(-20, 20):
+        for b in range(-20, 20):
+            near[(a, b)] = a * 100 + b
+    mut wrong = 0
+    for a in range(-20, 20):
+        for b in range(-20, 20):
+            if near[(a, b)] != a * 100 + b:
+                wrong += 1
+    print(f"{len(near)} {wrong}")

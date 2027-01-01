@@ -1,0 +1,6 @@
+error[AU4003]: list index `2` is out of bounds for length `2`
+ --> crates/aura-compiler/tests/fixtures/run-fail/field_row_out_of_range.au:11:23
+   |
+11 |             self.rows[i][j] = j
+   |                       ^
+  = note: Aura call chain (innermost first): Matrix.fill at 9:5 -> main at 13:1

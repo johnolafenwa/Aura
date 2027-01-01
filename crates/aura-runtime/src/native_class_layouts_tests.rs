@@ -24,7 +24,7 @@ use crate::native_runtime::{
     aura_direct_register_plain_layouts, aura_direct_release_value, aura_direct_retain_value,
     aura_direct_vec_push_in_place, boxed_value, list_view_of, register_plain_layout,
     share_direct_value, value_mut, value_ref, with_direct_task_runtime_scope,
-    with_task_runtime_error_capture, DirectPlainLayoutEntry, ElementBox, OpaqueValue,
+    with_task_runtime_error_capture, DirectPlainLayoutEntry, ElementBox, FieldRead, OpaqueValue,
     UNREGISTERED_PLAIN_ACCESS,
 };
 use crate::runtime_value::{
@@ -35,7 +35,7 @@ use crate::runtime_value::{
 /// code generator gives classes.
 const FIRST_TEST_ACCESS: u32 = FIRST_CLASS_ACCESS + 0x1000_0000;
 
-fn int64(value: i64) -> Value {
+pub(super) fn int64(value: i64) -> Value {
     Value::Int(IntegerValue::from_i64(value))
 }
 
@@ -46,7 +46,7 @@ fn int32(value: i64) -> Value {
     )
 }
 
-fn ints(values: &[i64]) -> Value {
+pub(super) fn ints(values: &[i64]) -> Value {
     Value::Vec(VecValue {
         element_type: crate::runtime_value::SharedType::from(Type::named("int64")),
         elements: ListElements::from(values.iter().map(|value| int64(*value)).collect::<Vec<_>>()),
@@ -54,7 +54,7 @@ fn ints(values: &[i64]) -> Value {
     })
 }
 
-fn text(value: &str) -> Value {
+pub(super) fn text(value: &str) -> Value {
     Value::String(value.to_string().into())
 }
 
@@ -147,7 +147,7 @@ fn typed_book(prefix: &str, access: u32) -> TypedFields {
     TypedFields::from_map(layout(prefix, access), book_fields(prefix)).expect("every field fits")
 }
 
-fn instance(class_name: &str, fields: InstanceFields) -> Value {
+pub(super) fn instance(class_name: &str, fields: InstanceFields) -> Value {
     Value::Instance(InstanceValue {
         class_name: crate::runtime_value::RuntimeName::from(class_name.to_string()),
         fields,
@@ -155,7 +155,7 @@ fn instance(class_name: &str, fields: InstanceFields) -> Value {
 }
 
 /// The message of the runtime error `work` stops with.
-fn runtime_failure(work: impl FnOnce() + Send + 'static) -> String {
+pub(super) fn runtime_failure(work: impl FnOnce() + Send + 'static) -> String {
     run_lightweight_root_task(move || {
         with_direct_task_runtime_scope(|| {
             Ok(with_task_runtime_error_capture(|| {
@@ -169,7 +169,7 @@ fn runtime_failure(work: impl FnOnce() + Send + 'static) -> String {
 }
 
 /// Runs `work` in a task, as generated code runs.
-fn in_task(work: impl FnOnce() + Send + 'static) {
+pub(super) fn in_task(work: impl FnOnce() + Send + 'static) {
     run_lightweight_root_task(move || {
         with_direct_task_runtime_scope(|| {
             work();
@@ -501,12 +501,12 @@ fn typed_fields_read_as_their_map_reads() {
     );
     // A box lends its value; an inline field is read out of the block.
     assert!(
-        matches!(typed.get("title"), Some(Cow::Borrowed(Value::String(title))) if title == "t")
+        matches!(typed.get("title"), Some(FieldRead::Borrowed(Value::String(title))) if title == "t")
     );
-    assert!(matches!(typed.get("small"), Some(Cow::Owned(_))));
+    assert!(matches!(typed.get("small"), Some(FieldRead::Owned(_))));
     assert_eq!(typed.get("missing"), None);
     assert_eq!(
-        typed.get("meta").map(Cow::into_owned),
+        typed.get("meta").map(FieldRead::into_owned),
         Some(meta(prefix, "m", 1))
     );
     assert_eq!(format!("{typed:?}"), format!("{map:?}"));
@@ -540,8 +540,14 @@ fn typed_fields_change_where_they_lie() {
     let mut typed = typed_book(prefix, FIRST_TEST_ACCESS + 20);
     typed.insert("small", int32(9)).expect("an int32 fits");
     typed.insert("title", text("u")).expect("a str fits");
-    assert_eq!(typed.get("small").map(Cow::into_owned), Some(int32(9)));
-    assert_eq!(typed.get("title").map(Cow::into_owned), Some(text("u")));
+    assert_eq!(
+        typed.get("small").map(FieldRead::into_owned),
+        Some(int32(9))
+    );
+    assert_eq!(
+        typed.get("title").map(FieldRead::into_owned),
+        Some(text("u"))
+    );
     let refused = typed
         .insert("small", text("x"))
         .expect_err("a str is not an int32");
@@ -563,7 +569,7 @@ fn typed_fields_change_where_they_lie() {
         })
         .expect("a field");
     assert_eq!(
-        typed.get("items").map(Cow::into_owned),
+        typed.get("items").map(FieldRead::into_owned),
         Some(ints(&[1, 2, 3]))
     );
     typed
@@ -577,19 +583,22 @@ fn typed_fields_change_where_they_lie() {
         })
         .expect("a field");
     assert_eq!(
-        typed.get("meta").map(Cow::into_owned),
+        typed.get("meta").map(FieldRead::into_owned),
         Some(meta(prefix, "m", 5))
     );
     // An edit that moves the value out leaves the field zeroed.
     typed
         .with_field_mut("small", |small| std::mem::replace(small, Value::Unit))
         .expect("a field");
-    assert_eq!(typed.get("small").map(Cow::into_owned), Some(int32(0)));
+    assert_eq!(
+        typed.get("small").map(FieldRead::into_owned),
+        Some(int32(0))
+    );
 
     // Paths reach through classes and tuples held inline.
     assert_eq!(typed.take_path(&["meta", "count"]), Some(Some(int64(5))));
     assert_eq!(
-        typed.get("meta").map(Cow::into_owned),
+        typed.get("meta").map(FieldRead::into_owned),
         Some(meta(prefix, "m", 0))
     );
     typed
@@ -657,7 +666,10 @@ fn typed_fields_change_where_they_lie() {
     assert!(!copy.contains_key("title"));
     assert!(!copy.into_map().contains_key("title"));
     typed.insert("title", text("v")).expect("fills the slot");
-    assert_eq!(typed.get("title").map(Cow::into_owned), Some(text("v")));
+    assert_eq!(
+        typed.get("title").map(FieldRead::into_owned),
+        Some(text("v"))
+    );
 
     // Every field moved out leaves nothing to drop.
     let mut empty = TypedFields::new(typed.layout());
@@ -665,7 +677,10 @@ fn typed_fields_change_where_they_lie() {
         assert_eq!(empty.remove(name), None);
     }
     assert_eq!(empty.len(), 5);
-    assert_eq!(empty.get("small").map(Cow::into_owned), Some(int32(0)));
+    assert_eq!(
+        empty.get("small").map(FieldRead::into_owned),
+        Some(int32(0))
+    );
 }
 
 #[test]
@@ -705,7 +720,7 @@ fn a_typed_instance_box_shows_its_block_while_confined() {
         .expect("typed")
         .get("items")
         .expect("present");
-    let Cow::Borrowed(items) = items else {
+    let FieldRead::Borrowed(items) = items else {
         panic!("a box lends its value");
     };
     assert_eq!(*items, ints(&[1, 2, 3, 4]));
@@ -765,11 +780,11 @@ fn generated_code_builds_and_writes_typed_instances() {
             panic!("an instance");
         };
         assert_eq!(
-            book.fields.get("items").map(Cow::into_owned),
+            book.fields.get("items").map(FieldRead::into_owned),
             Some(ints(&[2]))
         );
         assert_eq!(
-            book.fields.get("title").map(Cow::into_owned),
+            book.fields.get("title").map(FieldRead::into_owned),
             Some(text("t"))
         );
 
@@ -983,11 +998,14 @@ fn boxed_book(prefix: &str, access: u32) -> *mut OpaqueValue {
     ))
 }
 
-fn field_of(boxed: *mut OpaqueValue, name: &str) -> Value {
+pub(super) fn field_of(boxed: *mut OpaqueValue, name: &str) -> Value {
     let Value::Instance(book) = (unsafe { value_ref(boxed) }) else {
         panic!("an instance");
     };
-    book.fields.get(name).map(Cow::into_owned).expect("present")
+    book.fields
+        .get(name)
+        .map(FieldRead::into_owned)
+        .expect("present")
 }
 
 #[test]
@@ -1442,7 +1460,6 @@ fn edits_of_kept_instances_take_the_value_form_first() {
         let values = ListElements::from(kept.to_vec());
         type Edit = fn(&mut ListElements) -> Value;
         let edits: Vec<(&str, Edit)> = vec![
-            ("pop", |list| list.pop().unwrap_or(Value::Unit)),
             ("remove", |list| list.remove(1)),
             ("replace", |list| list.replace(0, Value::Bool(true))),
             ("insert", |list| {
@@ -1542,6 +1559,59 @@ fn edits_of_kept_instances_take_the_value_form_first() {
         let mut cleared = kept.clone();
         cleared.clear();
         assert!(cleared.is_empty());
+        unsafe { aura_direct_release_value(list) };
+    });
+}
+
+#[test]
+fn pops_and_half_moves_keep_instances_where_they_lie() {
+    in_task(|| {
+        let prefix = "Popped";
+        let meta = register_class_layout(descriptor(prefix, "Meta"), FIRST_TEST_ACCESS + 85)
+            .expect("the class is laid out");
+        let cell = cell_of(meta);
+        let list = meta_list(prefix);
+        for (name, count) in [("a", 1), ("b", 2), ("a long name in a box", 3), ("d", 4)] {
+            push_meta(list, cell, name, count);
+        }
+        let kept = list_elements(list);
+        let values = ListElements::from(kept.to_vec());
+        let in_place = |list: &ListElements| matches!(list, ListElements::Instances(_));
+
+        // Every pop from storage another list shares, then from its own.
+        let mut left = kept.clone();
+        let mut right = values.clone();
+        assert_eq!(left.remove(3), right.remove(3));
+        while !right.is_empty() {
+            assert_eq!(left.pop(), right.pop());
+            assert_eq!(left, right);
+            assert!(in_place(&left));
+        }
+        assert_eq!(left.pop(), None);
+
+        // The first half moves in reverse into an empty list, then behind
+        // the instances already there, and into a list of values.
+        for start in [
+            ListElements::new(),
+            kept.clone(),
+            ListElements::from(vec![int64(9)]),
+        ] {
+            for count in 0..=kept.len() {
+                let mut left = kept.clone();
+                let mut right = values.clone();
+                let mut into = start.clone();
+                let mut expected = start.to_vec();
+                left.turn_over(count, &mut into);
+                expected.extend((0..count).rev().map(|index| values.at(index).into_owned()));
+                right.take_range(0, count);
+                assert_eq!(left, right);
+                assert_eq!(into, expected);
+                if start.is_empty() || in_place(&start) {
+                    assert!(in_place(&left) && in_place(&into));
+                }
+            }
+        }
+        assert_eq!(kept, values);
         unsafe { aura_direct_release_value(list) };
     });
 }
@@ -1707,7 +1777,7 @@ fn shared_typed_fields_support_overlapping_and_concurrent_reads() {
     let typed = typed_book("SharedRead", FIRST_TEST_ACCESS + 90);
     let first = typed.get("title");
     let second = typed.get("title");
-    assert_eq!(first, Some(Cow::Borrowed(&text("t"))));
+    assert_eq!(first, Some(FieldRead::Borrowed(&text("t"))));
     assert_eq!(second, first);
     assert!(typed.contains_key("title"));
     assert_eq!(typed.len(), 7);
@@ -1855,7 +1925,7 @@ fn deep_instances_copy_and_drop_without_recursion() {
                     "level {levels}"
                 );
                 at = match typed.get("next") {
-                    Some(Cow::Borrowed(next)) => next,
+                    Some(FieldRead::Borrowed(next)) => next,
                     _ => panic!("the next link lies in a box"),
                 };
             }
@@ -2015,5 +2085,44 @@ fn a_lend_reports_what_it_cannot_put_in_place() {
             }
         });
         assert!(message.contains("null field value"), "{message}");
+    }
+}
+
+#[test]
+fn an_object_of_a_generic_class_in_a_field_reads_in_the_layout_of_its_own_type() {
+    let class = |params: &[&str], fields: Vec<(&str, Type)>| ClassDefinition {
+        type_params: params.iter().map(|name| name.to_string()).collect(),
+        fields: fields
+            .into_iter()
+            .map(|(name, ty)| (name.to_string(), ty))
+            .collect(),
+    };
+    let cell = |argument: &str| Type::Named("UseCell".to_string(), vec![Type::named(argument)]);
+    let env = LayoutEnv {
+        classes: [
+            (
+                "UseCell".to_string(),
+                class(&["T"], vec![("value", Type::TypeParam("T".to_string()))]),
+            ),
+            (
+                "UsePair".to_string(),
+                class(&[], vec![("number", cell("int64")), ("label", cell("str"))]),
+            ),
+        ]
+        .into(),
+        enums: Default::default(),
+    };
+    let register = |ty: &Type, access: u32| {
+        let descriptor = encode_descriptor(ty, &env).expect("a layout");
+        register_class_layout(&descriptor, FIRST_TEST_ACCESS + access).expect("a class layout")
+    };
+    // Both uses have the class name `UseCell`; only the type tells them apart.
+    let number = register(&cell("int64"), 950);
+    let label = register(&cell("str"), 951);
+    let pair = register(&Type::named("UsePair"), 952);
+    for (field, own) in [("number", number), ("label", label)] {
+        let (_, id) = pair.path(&[field]).expect("the pair has the field");
+        let nested = pair.nested_class(id).expect("the use has a layout");
+        assert!(std::ptr::eq(nested, own), "{field}");
     }
 }

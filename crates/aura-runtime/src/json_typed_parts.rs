@@ -43,18 +43,18 @@ pub const TYPED_PARTS: &str = "json::__aura_typed_parts";
 /// How many shapes a thread keeps read.
 const KEPT_SHAPES: usize = 16;
 
-struct Field {
-    name: String,
-    shape: usize,
+pub(crate) struct Field {
+    pub(crate) name: String,
+    pub(crate) shape: usize,
     has_default: bool,
 }
 
-struct Variant {
-    name: String,
-    fields: Vec<Field>,
+pub(crate) struct Variant {
+    pub(crate) name: String,
+    pub(crate) fields: Vec<Field>,
 }
 
-enum Shape {
+pub(crate) enum Shape {
     Bool,
     Int { low: i64, high: i64 },
     Float64,
@@ -165,7 +165,7 @@ thread_local! {
 }
 
 /// The shape table `text` spells, most recently used first.
-fn shapes_of(text: &str) -> Option<Rc<Vec<Shape>>> {
+pub(crate) fn shapes_of(text: &str) -> Option<Rc<Vec<Shape>>> {
     SHAPES.with_borrow_mut(|kept| {
         if let Some(at) = kept.iter().position(|(known, _)| **known == *text) {
             kept[..=at].rotate_right(1);

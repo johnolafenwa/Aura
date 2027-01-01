@@ -1,0 +1,21 @@
+0 15 367.5 14 true
+1 15 375.0 14 true
+2 14 332.5 13 false
+3 314 639.5 250 false
+4 14 346.5 13 false
+5 14 353.5 13 false
+6 14 360.5 13 false
+7 missing
+14 339.5 13 false | 314 639.5 250 false
+24 0.5 13 false
+a 2 0.0 0 false | 2 2.5 9 true | 5
+b 0 0.0 0 false | 0 0.0 0 false | 7
+c 0 0.0 0 false | 0 0.0 0 false | 7
+pen three pens 3 [1, 2, 3]
+ink ink 1 [1]
+0 0 36 -60 -19
+0 1 30 -44 -9
+0 2 24 -34 -5
+1 0 27 -39 -7
+1 1 40 -69 -24
+1 2 33 -49 -11

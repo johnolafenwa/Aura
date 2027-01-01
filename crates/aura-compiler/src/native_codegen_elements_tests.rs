@@ -1929,3 +1929,35 @@ fn an_element_of_a_lent_payloads_part_is_copied_before_the_part_goes() {
     assert_eq!(found.payloads.len(), 1, "{found:?}");
     assert!(element_of_a_part(&first, &found).1, "{found:?}");
 }
+
+/// A lend for one read leaves the list where it is, whatever the list
+/// holds; a lend for a call or a change does not count as one.
+#[test]
+fn a_field_lent_for_one_read_is_only_read() {
+    let mir = lower_source_to_mir(FIELD_READS).expect("the source should lower");
+    let module =
+        crate::native_codegen::validated_for_emission(&mir).expect("the source should validate");
+    let fill = module
+        .functions
+        .iter()
+        .find(|function| function.name == "Book.fill")
+        .expect("the module has `Book.fill`");
+    let temps = crate::native_codegen::classes::field_lend_temps(fill, |_| false);
+    // The element write is the one lend that changes the list.
+    let read = super::field_lends_only_read(fill, &temps);
+    assert_eq!(read.len(), temps.len() - 1, "{read:?}");
+    assert!(super::field_lends_only_read(fill, &std::collections::HashSet::new()).is_empty());
+
+    let module = lower_source_to_mir(include_str!(
+        "../tests/fixtures/run-pass/element_fields_read_in_nested_loops.au"
+    ))
+    .expect("the source should lower");
+    let lengths = module
+        .functions
+        .iter()
+        .find(|function| function.name == "lengths")
+        .expect("the function should exist");
+    let temps = crate::native_codegen::classes::field_lend_temps(lengths, |_| false);
+    assert!(!temps.is_empty());
+    assert_eq!(super::field_lends_only_read(lengths, &temps), temps);
+}

@@ -184,7 +184,7 @@ Views follow these access and overlap rules:
 - A shared view permits reads.
 - A mutable view is exclusive. It blocks every overlapping source access except through itself or a contained reborrow.
 - Ancestors overlap descendants. Distinct fixed fields and tuple positions are disjoint.
-- Two element or entry views of one collection are disjoint only when both selectors are literals of different values. A selector read from a variable overlaps every element.
+- Two element or entry views of one collection are disjoint only when both selectors are literals of different values. A selector read from a variable overlaps every element. An element inside another element, such as `rows[0].cells[1]`, overlaps every other element of `rows[0].cells`.
 - A structural mutation of the collection overlaps every element view.
 - An element of a collection that is itself inside an element is tracked with its whole collection. Lending `rows[0].cells[1]` to a `mut` parameter, a mutating method, or a mutable view overlaps every view of `rows[0].cells`.
 

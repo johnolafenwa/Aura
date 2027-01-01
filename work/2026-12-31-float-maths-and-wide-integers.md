@@ -50,3 +50,20 @@ slow builds. This work fixes four of them for every program.
   place of 0.75 s. Bounds checks are not the main cost of `lu_solve`.
 - `lu_solve` of the Rust suite states no row length, so its inner loop keeps its
   checks. Its proofs take 28 s in place of 69 s.
+
+## Follow-Up: Rows Of Nested Lists
+
+- Cause of the slow `lu_solve`: each pass of the inner loop found both rows again,
+  and the loop was not vectorized (ADR-0419).
+- Suite, medium size, one machine: `lu_solve` 3,760 ms before, 417 ms after, ordinary
+  Rust 387 ms, expert Rust 95 ms. `rayon_life` 104 ms before, 80 ms after (small size).
+- A loop over two row views of 1,000 elements, 300 million passes: 0.14 s. Before, 3
+  million passes took 1.6 s, because each read copied the row.
+- A row passed to a function that changes it now stays in its list for the call: a
+  test of `axpy(a[i], b, m)` took 0.52 s before and 0.055 s after (flat list 0.050 s).
+- Rows in a field, `self.rows[i][j]`, are found once too: a test of matrix methods took
+  0.50 s before and 0.059 s after.
+- A loop that also writes a scalar field, `self.total += self.rows[i][j]`, has a copy
+  too: 0.17 s before, 0.07 s after. When it also changes the row: 0.63 s, then 0.07 s.
+- Open: `add_scaled(a[1], a[1].copy(), 1)`, with a `mut` first parameter, passes `aura
+  check` and then fails to build with AU2999 (invalid MIR loan). Older than this work.

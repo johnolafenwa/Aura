@@ -1,0 +1,39 @@
+# One call lends two parts of an object it reaches through one mutable view.
+class Leaf:
+    n: int64
+    xs: list[int64]
+
+
+class Node:
+    leaf: Leaf
+    leaves: list[Leaf]
+    by: dict[str, Leaf]
+
+
+def take(leaf: mut Leaf, other: Leaf) -> int64:
+    leaf.n = leaf.n + other.n
+    return leaf.n
+
+
+def give(other: Leaf, leaf: mut Leaf) -> int64:
+    leaf.n = leaf.n + other.n
+    return leaf.n
+
+
+def both(left: mut Leaf, right: mut Leaf):
+    left.n += right.n
+    right.n = left.n * 2
+
+
+def main():
+    mut node = Node(leaf=Leaf(n=1, xs=[1]), leaves=[Leaf(n=2, xs=[1, 2]), Leaf(n=5, xs=[3])], by={"a": Leaf(n=7, xs=[]), "b": Leaf(n=8, xs=[])})
+    view mut a = node
+    print(take(a.leaves[1], a.leaf))
+    print(take(a.leaf, a.leaves[1]))
+    print(take(a.leaves[0], a.leaves[1]))
+    print(give(a.leaves[0], a.leaves[1]))
+    print(give(a.leaf, a.leaves[len(a.leaf.xs) - 1]))
+    both(a.leaves[0], a.leaves[1])
+    both(a.by["a"], a.by["b"])
+    both(a.leaf, a.by["b"])
+    print((a.leaf.n, a.leaves[0].n, a.leaves[1].n, a.by["a"].n, a.by["b"].n))

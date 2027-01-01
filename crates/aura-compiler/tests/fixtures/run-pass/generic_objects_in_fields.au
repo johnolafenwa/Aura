@@ -1,0 +1,106 @@
+# Calls on an instance of a generic class that another object holds.
+from collections import Deque, SortedMap
+
+
+class Pair[K, V]:
+    keys: list[K]
+    value: V
+    changes: int64
+
+    def put(mut self, key: own K, value: own V):
+        self.keys.append(key)
+        self.value = value
+        self.changes += 1
+
+    def renew(mut self, value: own V):
+        self = Pair[K, V](keys=[], value=value, changes=0)
+
+    def put_checked(mut self, key: own K, limit: int64) -> int64:
+        self.keys.append(key)
+        self.changes += 1
+        assert self.changes <= limit
+        return self.changes
+
+    def count(self) -> int64:
+        return len(self.keys) + self.changes
+
+
+class Nest[T]:
+    inner: Pair[T, int64]
+    many: list[T]
+
+
+class Room:
+    times: Deque[int64]
+    names: Deque[str]
+    prices: SortedMap[int64, str]
+    pair: Pair[str, float64]
+    other: Pair[int64, str]
+    nest: Nest[str]
+
+
+def touch(pair: mut Pair[str, float64], key: str):
+    pair.put(key.clone(), 2.5)
+
+
+def room() -> Room:
+    return Room(
+        times=Deque[int64](),
+        names=Deque[str](),
+        prices=SortedMap[int64, str](),
+        pair=Pair[str, float64](keys=[], value=0.5, changes=0),
+        other=Pair[int64, str](keys=[], value="none", changes=0),
+        nest=Nest[str](inner=Pair[str, int64](keys=[], value=0, changes=0), many=[]),
+    )
+
+
+def fill(room: mut Room, n: int64):
+    for i in range(n):
+        room.times.push_back(i)
+        room.names.push_back("n" + str(i))
+        room.prices.set(n - i, "p" + str(i))
+        room.pair.put("k" + str(i), 1.5)
+        room.other.put(i, "v" + str(i))
+        room.nest.inner.put("s" + str(i), i)
+        room.nest.many.append("m")
+        touch(room.pair, "t")
+
+
+def show(room: Room):
+    print(f"{room.times.len()} {room.names.len()} {room.prices.len()}")
+    print(f"{room.pair.count()} {room.pair.value} {room.other.count()} {room.other.value}")
+    print(f"{room.nest.inner.count()} {room.nest.inner.value} {len(room.nest.many)}")
+    for key in room.pair.keys:
+        print(key)
+    for key in room.nest.inner.keys:
+        print(key)
+
+
+def main():
+    mut one = room()
+    fill(one, 3)
+    show(one)
+    print(one.times.pop_front())
+    print(one.times.pop_back())
+    print(one.names.pop_front())
+    print(one.times.len() + one.names.len())
+    one.pair.renew(9.5)
+    one.other.renew("fresh")
+    show(one)
+
+    # Two lists that share their rooms change apart.
+    mut rooms = [room(), room()]
+    for item in mut rooms:
+        fill(item, 2)
+    mut copied = rooms.copy()
+    copied[0].pair.put("only here", 7.0)
+    copied[1].times.push_back(50)
+    copied[1].nest.inner.put("only there", 8)
+    for item in rooms:
+        show(item)
+    for item in copied:
+        show(item)
+
+    print(one.pair.put_checked("a", 2))
+    print(one.pair.put_checked("b", 2))
+    print(one.pair.count())

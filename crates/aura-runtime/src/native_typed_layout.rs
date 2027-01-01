@@ -25,14 +25,15 @@ use aura_core::layout::{
 use aura_core::types::Type;
 
 use super::nested_boxes::{copy_nested_box, release_nested_box};
+use super::union_payloads::UnionPayload;
 use super::{
     canonical_runtime_type_name, consume_owned_untracked_value, element_boxed_value,
     is_unknown_runtime_type, retag_value, runtime_error, set_explicit_runtime_type_tag,
     shared_runtime_type_tag, value_type_name, ElementBox, OpaqueValue, RuntimeTypeTag,
 };
 use crate::runtime_value::{
-    nominal_runtime_base_name, union_value, EnumVariantValue, InstanceFields, InstanceValue,
-    TupleValue, Value, DIRECT_RUNTIME_TYPE_FIELD,
+    nominal_runtime_base_name, shared_union_value, union_value, EnumVariantValue, InstanceFields,
+    InstanceValue, TupleValue, Value, DIRECT_RUNTIME_TYPE_FIELD,
 };
 
 /// The layout of one type, with every layout it reaches.
@@ -178,6 +179,24 @@ impl PlainLayout {
     /// The bytes one value takes, without the padding to whole words.
     pub fn size(&self) -> usize {
         self.layout.table.get(self.layout.root).size as usize
+    }
+
+    /// Whether the layout is a tuple of `int64`s, whose words are its
+    /// elements in order.
+    pub fn is_int64_tuple(&self) -> bool {
+        let table = &self.layout.table;
+        let LayoutKind::Struct {
+            class: None,
+            fields,
+        } = &table.get(self.layout.root).kind
+        else {
+            return false;
+        };
+        fields.len() == self.stride_words()
+            && fields.iter().enumerate().all(|(index, field)| {
+                field.offset == 8 * index as u64
+                    && table.get(field.layout).kind == LayoutKind::Scalar(ScalarLayout::Int64)
+            })
     }
 
     /// Whether `value` has this layout's shape, all the way down.
@@ -752,6 +771,40 @@ pub(super) fn field_box_for(value: Value, ty: &Type) -> ElementBox {
     unsafe { ElementBox::from_raw(untracked_box(value, ty)) }
 }
 
+/// The box an optional field of the union type `ty` keeps for `value`, or
+/// `None` for `None`, member `none` of the union.
+pub(super) fn optional_box(value: Value, ty: &Type, none: usize) -> Option<ElementBox> {
+    let payload = match value {
+        Value::Union(union) => {
+            let crate::runtime_value::UnionValue {
+                member_index,
+                payload,
+                ..
+            } = *union;
+            if member_index == none {
+                return None;
+            }
+            payload
+        }
+        Value::Unit => return None,
+        member => member.into(),
+    };
+    Some(payload.into_field(|payload| {
+        let Type::Union(union) = ty else {
+            unreachable!("an optional layout is of a union");
+        };
+        field_box_for(payload, &union.members[1 - none])
+    }))
+}
+
+/// The value of an optional field of the union type `ty` that keeps `boxed`.
+pub(super) fn optional_value(ty: Arc<Type>, none: usize, boxed: Option<ElementBox>) -> Value {
+    match boxed {
+        Some(boxed) => shared_union_value(ty, 1 - none, UnionPayload::from_field(boxed)),
+        None => shared_union_value(ty, none, Value::Unit),
+    }
+}
+
 /// Whether `value` has the shape of `id`'s layout, all the way down.
 pub(super) fn fits(table: &LayoutTable, id: LayoutId, value: &Value) -> bool {
     check(table, id, value).is_ok()
@@ -905,6 +958,7 @@ fn check(table: &LayoutTable, id: LayoutId, value: &Value) -> Result<(), String>
     };
     match (&layout.kind, value) {
         (LayoutKind::Unit, Value::Unit) | (LayoutKind::Handle, _) => Ok(()),
+        (LayoutKind::Optional { .. }, Value::Union(_)) => Ok(()),
         (LayoutKind::Scalar(ScalarLayout::Bool), Value::Bool(_)) => Ok(()),
         (LayoutKind::Scalar(ScalarLayout::Float32 | ScalarLayout::Float64), Value::Float(_)) => {
             Ok(())
@@ -1048,6 +1102,10 @@ unsafe fn write(table: &LayoutTable, id: LayoutId, value: Value, dst: *mut u8) {
             (LayoutKind::Handle, value) => {
                 dst.cast::<*mut OpaqueValue>()
                     .write(untracked_box(value, &layout.ty));
+            }
+            (LayoutKind::Optional { none }, value) => {
+                let boxed = optional_box(value, &layout.ty, *none);
+                dst.cast::<Option<ElementBox>>().write(boxed);
             }
             (LayoutKind::Indirect(target), value) => {
                 let block = allocate_block(table, *target);
@@ -1201,6 +1259,16 @@ unsafe fn visit(table: &LayoutTable, id: LayoutId, src: *mut u8, mode: Visit) ->
                     Visit::Take => consume_owned_untracked_value(boxed),
                 }
             }
+            LayoutKind::Optional { none } => {
+                let boxed = src.cast::<*mut OpaqueValue>().read();
+                let boxed = match mode {
+                    Visit::Copy => clone_handle(boxed),
+                    Visit::Take => boxed,
+                };
+                let boxed =
+                    std::ptr::NonNull::new(boxed).map(|boxed| ElementBox::from_raw(boxed.as_ptr()));
+                optional_value(Arc::new(layout.ty.clone()), *none, boxed)
+            }
             LayoutKind::Indirect(target) => {
                 let block = src.cast::<*mut u8>().read();
                 let value = visit(table, *target, block, mode);
@@ -1294,7 +1362,9 @@ unsafe fn drop_in_place(table: &LayoutTable, id: LayoutId, ptr: *mut u8) {
     unsafe {
         match &layout.kind {
             LayoutKind::Unit | LayoutKind::Scalar(_) => {}
-            LayoutKind::Handle => release_nested_box(ptr.cast::<*mut OpaqueValue>().read()),
+            LayoutKind::Handle | LayoutKind::Optional { .. } => {
+                release_nested_box(ptr.cast::<*mut OpaqueValue>().read())
+            }
             LayoutKind::Indirect(target) => {
                 let block = ptr.cast::<*mut u8>().read();
                 drop_in_place(table, *target, block);
@@ -1342,7 +1412,7 @@ unsafe fn clone_into(table: &LayoutTable, id: LayoutId, src: *const u8, dst: *mu
         match &layout.kind {
             LayoutKind::Unit => {}
             LayoutKind::Scalar(_) => std::ptr::copy_nonoverlapping(src, dst, layout.size as usize),
-            LayoutKind::Handle => {
+            LayoutKind::Handle | LayoutKind::Optional { .. } => {
                 let copy = clone_handle(src.cast::<*mut OpaqueValue>().read());
                 dst.cast::<*mut OpaqueValue>().write(copy);
             }
