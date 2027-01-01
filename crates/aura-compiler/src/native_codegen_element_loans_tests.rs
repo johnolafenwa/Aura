@@ -575,3 +575,26 @@ fn a_method_called_on_a_dict_entry_reads_it_where_it_lies() {
     // Nor is the entry held for a call that may do more than read it.
     assert!(super::entry_copy_loans(function, dict, |_| false).is_empty());
 }
+
+#[test]
+fn a_counter_that_starts_at_its_step_takes_a_zero_entry_on_a_miss() {
+    let source = include_str!("../tests/fixtures/run-pass/text_counter_updates.au");
+    let seeded = |source: &str| {
+        let module = lower_source_to_mir(source).expect("the source should lower");
+        let bump = module
+            .functions
+            .iter()
+            .find(|function| function.name == "bump")
+            .expect("the function should exist");
+        super::fused_entry_probes(bump)
+            .values()
+            .filter(|probe| probe.zero_seeded)
+            .count()
+    };
+    assert_eq!(seeded(source), 1);
+    // A miss that starts somewhere else can't add to zero.
+    assert_eq!(
+        seeded(&source.replace("counts[key] = 3", "counts[key] = 4")),
+        0
+    );
+}

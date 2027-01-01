@@ -226,3 +226,20 @@ def main():
         0
     );
 }
+
+#[test]
+fn proved_range_sums_compile_to_their_closed_forms() {
+    if !has_solver() {
+        return;
+    }
+    let module = prove(include_str!(
+        "../tests/fixtures/run-pass/proved_range_sums.au"
+    ));
+    let planned = module
+        .functions
+        .iter()
+        .filter(|function| !plans(&module, function).is_empty())
+        .count();
+    assert!(planned >= 5, "{planned} sums are planned");
+    crate::native_codegen::emit_host_object(&module).expect("the sums should compile");
+}
