@@ -269,6 +269,17 @@ impl FunctionCompiler<'_> {
                 &[slot, ptr, len, at],
             );
             self.builder.jump(join_block, &[]);
+        } else if let Some((list, position, span)) =
+            self.appended_element(append.place, &root, &elements)?
+        {
+            let list = self.load_loan_list(&list, walk_block)?;
+            let index = self.builder.use_var(position);
+            let (line, column) = self.span_operands(span);
+            self.builder.call(
+                self.runtime[RuntimeFn::VecAppendText],
+                &[list, index, ptr, len, at, line, column],
+            );
+            self.builder.jump(join_block, &[]);
         } else {
             self.builder.jump(walk_block, &[]);
         }
@@ -352,6 +363,26 @@ impl FunctionCompiler<'_> {
             _ => return Ok(None),
         };
         Ok(Some((ptr, len, span)))
+    }
+
+    /// The list whose own element `place` is, with the position and the span
+    /// of the selection, when generated code can reach the list: a local, a
+    /// field of one, or the element a followed loan reaches. A list of
+    /// strings keeps them unboxed, so its elements have no slot.
+    fn appended_element(
+        &mut self,
+        place: &str,
+        root: &str,
+        elements: &[DirectElementSelector],
+    ) -> std::result::Result<Option<(element_loans::LoanList, Var, Span)>, String> {
+        let [element] = elements else {
+            return Ok(self.nested_text(place));
+        };
+        if element.kind != DirectElementKind::List || !element.projection.is_empty() {
+            return Ok(None);
+        }
+        let list = self.loan_list(root, "list")?;
+        Ok(list.map(|list| (list, element.variable, element.span)))
     }
 
     /// The address of the box slot that holds the text, where generated code

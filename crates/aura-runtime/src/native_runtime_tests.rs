@@ -40151,3 +40151,54 @@ fn a_text_grows_in_its_box_slot() {
     unsafe { super::aura_direct_str_slot_append(&mut slot, own.0, own.1, 0) };
     assert_eq!(slot.value(), &Value::String("abcdabcd".into()));
 }
+
+#[test]
+fn a_text_grows_in_the_list_that_keeps_it() {
+    let texts = |list: *mut super::OpaqueValue| {
+        let held = unsafe { super::with_value(list, Value::clone) };
+        let Value::Vec(vector) = held else {
+            panic!("a list, not {held:?}");
+        };
+        (0..vector.elements.len())
+            .map(|at| vector.elements.get(at).expect("in range").render())
+            .collect::<Vec<_>>()
+    };
+    let long = "l".repeat(80);
+    for element in ["str", "Unknown"] {
+        let values = vec![
+            Value::String("ab".into()),
+            Value::String(long.clone().into()),
+        ];
+        let list = super::boxed_value(Value::Vec(VecValue::new(
+            Type::named(element),
+            values.into(),
+        )));
+        let append = |index: i64, ptr: *const u8, len: usize| {
+            super::aura_direct_vec_append_text(list, index, ptr, len, 0, 0, 0);
+        };
+        append(0, "é".as_ptr(), 2);
+        append(-1, long.as_ptr(), long.len());
+        assert_eq!(texts(list), ["abé".to_string(), long.repeat(2)]);
+        // Bytes of the list's own text are read before it grows.
+        let own = unsafe {
+            super::with_value(list, |value| match value {
+                Value::Vec(vector) => match &*vector.elements.get(0).expect("the first") {
+                    Value::String(text) => (text.as_str().as_ptr(), text.len()),
+                    other => panic!("a text, not {other:?}"),
+                },
+                other => panic!("a list, not {other:?}"),
+            })
+        };
+        append(0, own.0, own.1);
+        assert_eq!(texts(list)[0], "abéabé");
+        // A list two boxes hold keeps its text for the other one.
+        let other = super::aura_direct_clone_value(list);
+        append(0, "!".as_ptr(), 1);
+        assert_eq!(texts(list)[0], "abéabé!");
+        assert_eq!(texts(other)[0], "abéabé");
+        unsafe {
+            release_value(other);
+            release_value(list);
+        }
+    }
+}

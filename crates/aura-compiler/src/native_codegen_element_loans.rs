@@ -3354,7 +3354,7 @@ impl FunctionCompiler<'_> {
     /// element of a list that a followed loan reaches, such as `text` in
     /// `for row in mut rows: for text in mut row:`. The loan itself is not
     /// followed: a list of strings keeps them unboxed.
-    fn nested_text(&self, loan: &str) -> Option<(LoanList, Var, Span)> {
+    pub(super) fn nested_text(&self, loan: &str) -> Option<(LoanList, Var, Span)> {
         let parent = self.native_loan_uses.get(loan)?.parent.as_ref()?;
         let NativeLoan {
             address,

@@ -1,0 +1,10 @@
+[name 0!, name 1!, name 2!, name 3!éplain]
+[name 0, name 1, name 2, name 3]
+[name 0!, name 1!name 1!, name 2!, name 3!éplain]
+name 1!
+13
+[[aß and a tail longer than the sixty-four bytes an append copies on the stack, bß and a tail longer than the sixty-four bytes an append copies on the stack], [], [a rather long text that is not kept in placeß and a tail longer than the sixty-four bytes an append copies on the stack]]
+a rather long text that is not kept in place
+[0,2,4,6,8,, x1,3,5,7,]
+t.........
+2000

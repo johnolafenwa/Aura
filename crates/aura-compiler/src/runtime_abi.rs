@@ -584,6 +584,7 @@ runtime_functions! {
     EnumUnitCell => ("aura_direct_enum_unit_cell", [I64, I64, I64], Some(I64)),
     EnumNewChildren => ("aura_direct_enum_new_children", [I64, I64, I64, I64], Some(I64)),
     EnumNewTypedBoxes => ("aura_direct_enum_new_typed_boxes", [I64, I64, I64, I64], Some(I64)),
+    VecAppendText => ("aura_direct_vec_append_text", [I64, I64, I64, I64, I64, I64, I64], None),
     StrSlotAppend => ("aura_direct_str_slot_append", [I64, I64, I64, I64], None),
     InstancePutField => ("aura_direct_instance_put_field", [I64, I64], None),
     InstancePutOptional => ("aura_direct_instance_put_optional", [I64, I64], None),

@@ -1,0 +1,52 @@
+# Appends to the texts a list keeps: in a loop, through a view of one
+# position, and in a list an object or another list holds.
+class Page:
+    lines: list[str]
+    title: str
+
+def mark(names: mut list[str]):
+    for name in mut names:
+        name += "!"
+
+def mark_rows(rows: mut list[list[str]], suffix: str):
+    for row in mut rows:
+        for name in mut row:
+            name = name + suffix
+
+def fill(page: mut Page, n: int64):
+    for i in range(n):
+        view mut line = page.lines[i % 2]
+        line += f"{i},"
+        page.title += "."
+
+def add(names: mut list[str], i: int64, piece: str):
+    view mut name = names[i]
+    name += piece
+
+def main():
+    mut names = [f"name {i}" for i in range(4)]
+    before = names[:]
+    mark(names)
+    add(names, -1, "é")
+    add(names, -1, "plain")
+    print(names)
+    print(before)
+    other = names[1].clone()
+    add(names, 1, other)
+    print(names)
+    print(other)
+    print(names[3].len())
+    mut rows = [["a", "b"], [], ["a rather long text that is not kept in place"]]
+    kept = rows[2][0].clone()
+    mark_rows(rows, "ß")
+    mark_rows(rows, " and a tail longer than the sixty-four bytes an append copies on the stack")
+    print(rows)
+    print(kept)
+    mut page = Page(lines=["", "x"], title="t")
+    fill(page, 9)
+    print(page.lines)
+    print(page.title)
+    mut long = [""]
+    for _i in range(1000):
+        add(long, 0, "ab")
+    print(long[0].len())

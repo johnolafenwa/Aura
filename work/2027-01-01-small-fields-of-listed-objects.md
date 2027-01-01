@@ -18,3 +18,13 @@ unless the same loan is changed by the call.
 Seconds for the medium size, same machine, answers as expected:
 settlement_sim 2.1 to 0.57, rill_compiler at 1,000 functions 0.44 to 0.29,
 document_layout at size 100 0.067 to 0.034 (the start-up included).
+
+## Texts a list keeps
+
+`for name in mut names: name += "!"` appended through the runtime's walk of an
+element path, which parses the path and matches each step, about 830
+instructions an append. A list of strings keeps them unboxed, so its elements
+have no box slot to append in. Generated code now gives the list and the
+position to `aura_direct_vec_append_text`, for a list in a local, in a field,
+or in an element a followed loan reaches: about 320 instructions, and 200,000
+appends take 3 to 5 ms in place of 9 to 13 ms.

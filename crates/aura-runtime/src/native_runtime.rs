@@ -20267,6 +20267,98 @@ pub unsafe extern "C-unwind" fn aura_direct_str_slot_append(
     })
 }
 
+/// [`aura_direct_element_path_append_str`] for the `str` at `index` of the
+/// list `vec`: `names[i] += piece`, or `name += piece` in
+/// `for name in mut names`. The position is found in the list's own storage
+/// when the list is confined to this thread and unshared.
+#[cfg_attr(not(coverage), no_mangle)]
+pub extern "C-unwind" fn aura_direct_vec_append_text(
+    vec: *mut OpaqueValue,
+    index: i64,
+    ptr: *const u8,
+    len: usize,
+    at: i64,
+    line: i64,
+    column: i64,
+) {
+    task_runtime_boundary(|| {
+        // SAFETY: generated code supplies a live box with the access needed
+        // for a store. No borrow of its elements remains.
+        if let Some(appended) = unsafe { append_confined_text(vec, index, ptr, len) } {
+            if let Err(error) = appended {
+                runtime_diagnostic_error_at(error, packed_span(at));
+            }
+            return;
+        }
+        aura_direct_element_path_append_str(
+            vec,
+            b"[i]".as_ptr(),
+            3,
+            &index,
+            1,
+            ptr,
+            len,
+            at,
+            line,
+            column,
+        );
+    })
+}
+
+/// Appends the text at `ptr` to the string at `index` of a list whose
+/// storage [`confined_text_storage`] reaches, or `None`, with nothing
+/// changed, for any other list or position.
+///
+/// # Safety
+///
+/// As [`replace_confined_text`], and the `len` bytes at `ptr` are UTF-8.
+unsafe fn append_confined_text(
+    vec: *mut OpaqueValue,
+    index: i64,
+    ptr: *const u8,
+    len: usize,
+) -> Option<std::result::Result<(), Diagnostic>> {
+    // SAFETY: the caller's contract.
+    let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+    // The bytes may lie in the text that grows, in its storage or in the
+    // element itself when it is short.
+    let mut short = [0u8; 64];
+    let long;
+    let added = match short.get_mut(..len) {
+        Some(copy) => {
+            copy.copy_from_slice(bytes);
+            &*copy
+        }
+        None => {
+            long = bytes.to_vec();
+            long.as_slice()
+        }
+    };
+    let (added, ascii) = literal_part(added);
+    // SAFETY: the caller's contract.
+    let (header, storage) = unsafe { confined_text_storage(vec) }?;
+    let len = match &storage {
+        TextStorage::Texts(values) => values.len(),
+        TextStorage::Values(values) => values.len(),
+    };
+    let position = normalize_vec_index(index, len).filter(|&position| position < len)?;
+    let text = match storage {
+        TextStorage::Texts(values) => &mut values[position],
+        TextStorage::Values(values) => match &mut values[position] {
+            Value::String(text) => text,
+            _ => return None,
+        },
+    };
+    let appended = append_text_checked_with(text, added, ascii);
+    header
+        .shape_tag
+        .store(std::ptr::null_mut(), Ordering::Relaxed);
+    if header.list_access.load(Ordering::Relaxed) == DirectListAccess::Str as u32 {
+        header.keep_str_view(position);
+    }
+    Some(appended)
+}
+
 /// The span whose line and column are the two halves of `at`.
 fn packed_span(at: i64) -> Option<Span> {
     runtime_span(at >> 32, at & 0xffff_ffff)
