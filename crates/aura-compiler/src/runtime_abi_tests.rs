@@ -388,6 +388,8 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
             RuntimeFn::SetContainsView,
             RuntimeFn::SetInsertView,
             RuntimeFn::SetIndexScalar,
+            // A text added to an element, which no list method names.
+            RuntimeFn::VecAppendText,
         ]
     );
 }
