@@ -200,22 +200,26 @@ def build(directory, programs, aura, work, target_cpu, rust_target, tools_python
             return str(error)
         return None
 
-    commands, problems = {}, {}
+    # Building a large application can take 9 GB, so those are built one at a time.
+    large = [name for name in programs if programs[name]['tier'] == 'application']
+    small = [name for name in programs if name not in large]
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
-        for name, problem in zip(programs, pool.map(compile_aura, programs)):
-            if problem:
-                problems[name] = problem
-                continue
-            program = programs[name]
-            commands[name] = {'aura': [str(work / name)]}
-            for variant, details in program.get('rust', {}).items():
-                binary = str(rust_target / 'release' / details['bin'])
-                # One binary holds every feature test, and takes the test's name first.
-                commands[name][variant] = [binary, *([name] if program['tier'] == 'feature'
-                                                     else [])]
-            if tools_python and 'tool' in program:
-                commands[name]['tool'] = [str(tools_python), str(
-                    directory / 'programs' / name / program['tool']['script'])]
+        built = dict(zip(small, pool.map(compile_aura, small)))
+    built |= {name: compile_aura(name) for name in large}
+
+    commands = {}
+    problems = {name: built[name] for name in programs if built[name]}
+    for name, program in programs.items():
+        if name in problems:
+            continue
+        commands[name] = {'aura': [str(work / name)]}
+        for variant, details in program.get('rust', {}).items():
+            binary = str(rust_target / 'release' / details['bin'])
+            # One binary holds every feature test, and takes the test's name first.
+            commands[name][variant] = [binary, *([name] if program['tier'] == 'feature' else [])]
+        if tools_python and 'tool' in program:
+            commands[name]['tool'] = [str(tools_python), str(
+                directory / 'programs' / name / program['tool']['script'])]
     return commands, problems
 
 
