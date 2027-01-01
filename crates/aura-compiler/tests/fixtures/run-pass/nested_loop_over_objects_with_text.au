@@ -1,0 +1,24 @@
+# The inner loop reads only a text field of `call`, which comes from a copy of
+# `calls` that is freed before the read, unless the loop owns the element.
+class Call:
+    id: str
+
+
+class Trace:
+    calls: list[Call]
+
+
+def main():
+    traces = [
+        Trace(calls=[Call(id="a"), Call(id="bc")]),
+        Trace(calls=[]),
+        Trace(calls=[Call(id="def")]),
+    ]
+    for trace in traces:
+        for call in trace.calls:
+            print(call.id)
+    mut total = 0
+    for trace in traces:
+        for call in trace.calls:
+            total += call.id.byte_len()
+    print(total)
