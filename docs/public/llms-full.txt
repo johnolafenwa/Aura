@@ -35239,6 +35239,15 @@ The same holds for each such object inside a value that crosses a boundary:
   boundary: the values of a `dict`, the elements of a nested comprehension,
   rows of a list of lists, and an object deeper than the encoding follows
 
+A call through a function value, or on a trait object, does not show the
+verifier which function runs. A function that takes `list[Account]` and is
+used as a value, and a value whose fields hold an `Account` and that becomes
+a trait object, therefore leave an open check when the invariants of the
+objects inside are not proved. Such a function counts as runtime-checked. A
+build goes on at the level `contracts` and keeps every check of the whole
+program, so a broken invariant stops the run where it does harm, as in `aura
+run`. Level `strict` refuses the build.
+
 A method of an `impl Trait for Class:` block cannot be `public`, so no run
 checks the class invariants around it. The verifier treats it like a public
 method anyway. Its proof assumes the invariants on entry, and a `mut self`
@@ -35550,7 +35559,7 @@ trusted body, or fails its function.
 | Status | Meaning | At run time |
 | --- | --- | --- |
 | proved | Every check and contract clause of the function is proved. | `aura build` leaves its proved checks out. |
-| runtime-checked | An implicit check (overflow, division, list index, `dict` key, `min` or `max` of an empty collection) is not proved or depends on a step the verifier does not model, or the body is a [`todo` stub](#stubs). Also a `requires` of a standard library function, an `Array` or `tensor` bounds or shape rule, or a [wait](#waits), that a call does not prove: the library checks it when the call runs. See [Library Contracts](/manual/library-contracts). Also the `requires` of a decorated function where its decorators receive the body, which the body checks when it runs. | Those checks stop a run that breaks them. |
+| runtime-checked | An implicit check (overflow, division, list index, `dict` key, `min` or `max` of an empty collection) is not proved or depends on a step the verifier does not model, or the body is a [`todo` stub](#stubs). Also a `requires` of a standard library function, an `Array` or `tensor` bounds or shape rule, or a [wait](#waits), that a call does not prove: the library checks it when the call runs. See [Library Contracts](/manual/library-contracts). Also the `requires` of a decorated function where its decorators receive the body, which the body checks when it runs. Also the class invariants of [objects inside a value](#what-it-proves) that a function value or a trait object takes. | Those checks stop a run that breaks them. |
 | trusted | The function is marked [`@trusted("reason")`](#trusted-functions). Its body is not proved. | Its contract is checked on entry and return. |
 | failed | A written check is not proved: an `ensures`, `requires` at a call of your own code, `assert`, loop `invariant`, `decreases`, or class invariant failed, is not modeled, or is undecided. Also a contract that can never hold, a check the solvers of a cross-check disagree about, and a [`@verified`](#functions-that-must-verify) function with any check that is not proved. | The checks stay, and a run that breaks one stops. |
 

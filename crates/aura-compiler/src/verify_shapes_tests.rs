@@ -1596,6 +1596,7 @@ def main() -> int32:
         return;
     };
     assert!(!report.is_proved(), "{report:#?}");
+    assert_runtime_checked(&report, "pick");
 }
 
 #[test]
@@ -1637,4 +1638,15 @@ def main() -> int32:
         ["class invariant holds for `Holder.counter` in the value a trait object takes: `self.count >= 0`"],
         "{report:#?}"
     );
+    assert_runtime_checked(&report, "main");
+}
+
+/// A build goes on, since `name` leaves the open check to the run.
+fn assert_runtime_checked(report: &Report, name: &str) {
+    let status = report
+        .function_reports
+        .iter()
+        .find(|function| function.name == name)
+        .map(|function| function.status);
+    assert_eq!(status, Some(FunctionStatus::RuntimeChecked), "{report:#?}");
 }

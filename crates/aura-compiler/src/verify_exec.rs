@@ -486,7 +486,7 @@ pub(super) struct Obligation {
     /// A `requires` of a standard library function at a call from code
     /// outside that module (ADR-0238). Unproved, it stays the library's
     /// run-time check, as an index check does, so it does not make the
-    /// caller failed.
+    /// caller failed. Also a check [`Exec::leave_to_run`] marked.
     pub(super) library: bool,
     /// Lazy facts stated after the check was reached that hold at it: what
     /// a loop's earlier passes did, stated once the pass the check is in
@@ -1210,6 +1210,18 @@ impl<'a> Exec<'a> {
         }
     }
 
+    /// Leaves the checks made since there were `before` of them to the run.
+    /// A correct program may have no way to prove one, so an open one does
+    /// not stop a build. The run checks a `requires` itself. For an erased
+    /// one, a build removes no check at all (see `erased_open` in
+    /// `verify_module`), so whatever was proved from it is checked when the
+    /// program runs.
+    pub(super) fn leave_to_run(&mut self, before: usize) {
+        for obligation in &mut self.obligations[before..] {
+            obligation.library = true;
+        }
+    }
+
     /// Sets whether each check is copied for the site whose trap it is, and
     /// returns what it was.
     pub(super) fn set_trap_site(&mut self, trap_site: bool) -> bool {
@@ -1830,6 +1842,20 @@ impl<'a> Exec<'a> {
         }
     }
 
+    /// Reports what the function values among `args` need, for a call that
+    /// may keep them and whose step may not read them, such as
+    /// `list.insert` or the `yield` of a generator. What is open there does
+    /// not stop a build.
+    fn oblige_handed_on(&mut self, state: &mut State, args: &[MirArg]) {
+        let before = self.obligations.len();
+        for arg in args {
+            let value = self.operand_value(state, &arg.value, None);
+            let pc = state.pc.clone();
+            self.oblige_escape(&value, &pc);
+        }
+        self.leave_to_run(before);
+    }
+
     /// What a function value passed as `param` of `callee` needs: one
     /// passed as a callable alias with a contract meets it, and one passed
     /// as anything else is no longer followed.
@@ -1981,17 +2007,24 @@ impl<'a> Exec<'a> {
             );
             self.library_call = library_call;
         }
+        let assumes = |holds: &dyn Fn(&Type) -> bool| {
+            self.cx
+                .function(name)
+                .is_some_and(|func| func.params.iter().any(|param| holds(&param.ty)))
+        };
+        let takes_object = self.guarded_invariant(name).is_some()
+            || assumes(
+                &|ty| matches!(ty, Type::Named(class, _) if self.cx.class_invariant(class).is_some_and(|(_, clauses)| !clauses.is_empty())),
+            );
         // A `None | Account` or a `list[Account]` holds objects as well.
-        let has_param_invariant = self.guarded_invariant(name).is_some()
-            || self.cx.function(name).is_some_and(|func| {
-                func.params
-                    .iter()
-                    .any(|param| self.may_hold_objects(&param.ty))
-            });
-        if has_param_invariant {
+        // No call through the value proves those, even for a correct
+        // program, so the check is left to the run.
+        let holds_objects = assumes(&|ty| self.may_hold_objects(ty));
+        if takes_object || holds_objects {
             let span = self.span;
             let erasing = self.erasing;
             self.erasing = true;
+            let before = self.obligations.len();
             self.oblige(
                 ObligationKind::ClassInvariant,
                 span,
@@ -2005,6 +2038,9 @@ impl<'a> Exec<'a> {
                         .into(),
                 ),
             );
+            if !takes_object {
+                self.leave_to_run(before);
+            }
             self.erasing = erasing;
         }
     }
@@ -5023,6 +5059,9 @@ impl<'a> Exec<'a> {
             None => Val::Opaque,
         };
         self.oblige_waits(state, callee, args);
+        if matches!(callee, CallTarget::Runtime { .. }) {
+            self.oblige_handed_on(state, args);
+        }
         if let Some(value) = self.modeled_call(state, callee, args, target_type.as_ref()) {
             return value;
         }
@@ -5251,6 +5290,7 @@ impl<'a> Exec<'a> {
                 if let Some(result) = self.union_call(state, callee, args, target) {
                     return result;
                 }
+                self.oblige_handed_on(state, args);
                 self.unmodeled(call_name(callee), |exec| {
                     if let Some(place) = receiver_place {
                         exec.havoc_place(state, place);

@@ -446,7 +446,9 @@ impl<'a> Exec<'a> {
     pub(super) fn prove_held_objects(&mut self, state: &State, class: &str, value: &Val) {
         let ty = Type::Named(class.to_string(), Vec::new());
         let place = "in the value a trait object takes";
+        let before = self.obligations.len();
         self.prove_inner_invariants(state, &ty, value, (class, &Scope::All), place, self.span);
+        self.leave_to_run(before);
     }
 
     /// Assumes the invariants of each object inside `value`.

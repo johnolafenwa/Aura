@@ -272,7 +272,9 @@ pub struct ObligationReport {
     pub id: String,
     /// A `requires` of a standard library function at a call from outside
     /// its module. Unproved, it is a run-time check of the library, not a
-    /// broken contract of the caller (ADR-0238).
+    /// broken contract of the caller (ADR-0238). Also a class invariant of
+    /// an object that a function value or a trait object hands on: unproved,
+    /// it keeps every check of the program.
     pub library: bool,
 }
 

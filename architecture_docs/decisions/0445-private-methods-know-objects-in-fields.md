@@ -58,4 +58,8 @@ false `ensures`.
 - A private method called from a trait implementation method of a class
   without invariants of its own assumes nothing.
 - A program that passes a function taking a list of objects as a value has a
-  check that is not proved, and keeps its run-time checks.
+  check that is not proved. A correct program may have no way to prove it, so
+  the check is runtime-checked and a build goes on at the level `contracts`.
+  One such check keeps every check of the program, so a broken invariant
+  still stops the run. Level `strict` refuses the build. To prove the
+  invariants at each call through a value would lift this cost later.
