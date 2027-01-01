@@ -39,27 +39,27 @@ The design is in
 ## Results
 
 Milliseconds at the small size on an Intel machine with 4 processors. "Before" is
-the second speed branch at ad463ba18. The last column compares the new time with ordinary
-Rust; it was measured at a smaller size while tests ran beside it, so read it as
-approximate.
+the second speed branch at ad463ba18. The last column compares the merged branch with
+ordinary Rust at four times that size, best of three runs; tests ran beside it, so read
+it as approximate.
 
 | Feature test | Before | After | Times Rust |
 | --- | ---: | ---: | ---: |
-| `enum_list_payload_write` | 166 | 46.5 | 4.3 |
+| `enum_list_payload_write` | 166 | 46.5 | 4.5 |
 | `enum_state_machine` | 933 | 14.0 | 1.2 |
-| `generic_largest` | 1,333 | 45.1 | 2.8 |
-| `generic_pair` | 163 | 29.5 | 2.3 |
-| `generic_result_wrapper` | 202 | 12.4 | 1.2 |
-| `generic_tree_map` | 278 | 9.8 | 2.9 |
-| `heap_of_objects` | 1,011 | 103 | 7.9 |
-| `iterator_generic_sum` | 578 | 27.7 | 4.0 |
+| `generic_largest` | 1,333 | 45.1 | 2.6 |
+| `generic_pair` | 163 | 29.5 | 2.4 |
+| `generic_result_wrapper` | 202 | 12.4 | 1.1 |
+| `generic_tree_map` | 278 | 9.8 | 1.3 |
+| `heap_of_objects` | 1,011 | 103 | 11.9 |
+| `iterator_generic_sum` | 578 | 27.7 | 2.9 |
 | `object_linked_by_index` | 1,081 | 12.4 | 1.0 |
-| `optional_list` | 427 | 16.4 | 1.1 |
-| `result_in_list` | 151 | 15.4 | 1.5 |
-| `result_try_chain` | 1,419 | 10.3 | 1.7 |
-| `sorted_set_window` | 1,814 | 274 | 22.6 |
-| `union_number_or_text` | 197 | 110 | 7.4 |
-| `union_of_objects` | 169 | 55 | 10.0 |
+| `optional_list` | 427 | 16.4 | 1.2 |
+| `result_in_list` | 151 | 15.4 | 1.3 |
+| `result_try_chain` | 1,419 | 10.3 | 1.0 |
+| `sorted_set_window` | 1,814 | 274 | 34.2 |
+| `union_number_or_text` | 197 | 110 | 9.4 |
+| `union_of_objects` | 169 | 55 | 10.5 |
 
 A heap of objects with a hand-written `Ord` and an enum field went from 627 to
 26 ms, and a loop over a set of numbers from 343 to 38 ms.
@@ -105,7 +105,7 @@ that updates them:
 > - `match mut` on an enum in a variable or a field changes a list or a text in it
 >   without building the enum again. Matching the elements of a list such as
 >   `list[int64 | str]` copies nothing.
-> - Heaps and sorted sets of a class with its own `Ord` are 6 to 25 times faster,
+> - Heaps and sorted sets of a class with its own `Ord` are 6 to 24 times faster,
 >   and a loop over a set of numbers about 9 times.
 > - `values[0].clone()` on a list of unions compiles when the variable it is
 >   stored in has no declared type.
