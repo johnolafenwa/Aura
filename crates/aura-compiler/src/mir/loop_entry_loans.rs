@@ -299,10 +299,8 @@ fn plan(
         }
     }
     if left.iter().any(|(block, _)| {
-        !matches!(
-            blocks[*block].terminator,
-            Terminator::Goto(_) | Terminator::Branch { .. }
-        )
+        // A block that only jumps on stays in the loop it is part of.
+        !matches!(blocks[*block].terminator, Terminator::Branch { .. })
     }) {
         return None;
     }
@@ -372,22 +370,17 @@ fn apply(function: &mut MirFunction, plan: Plan) {
         // Both ways out of one block lead to the one block that ends the loan
         // only when they lead to the same place, so number them.
         let label = format!("{label}_{}", function.blocks.len());
-        let retarget = |next: &mut String| {
-            if *next == target {
-                next.clone_from(&label);
+        if let Terminator::Branch {
+            then_label,
+            else_label,
+            ..
+        } = &mut function.blocks[block].terminator
+        {
+            for next in [then_label, else_label] {
+                if *next == target {
+                    next.clone_from(&label);
+                }
             }
-        };
-        match &mut function.blocks[block].terminator {
-            Terminator::Goto(next) => retarget(next),
-            Terminator::Branch {
-                then_label,
-                else_label,
-                ..
-            } => {
-                retarget(then_label);
-                retarget(else_label);
-            }
-            _ => unreachable!("the plan names jumps and branches only"),
         }
         function.blocks.push(BasicBlock {
             label,

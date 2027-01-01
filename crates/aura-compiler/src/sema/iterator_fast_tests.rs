@@ -4,7 +4,8 @@
 
 use super::iterator_fast::{self, Facts, Scope};
 use super::iterator_fast_args::{specialize, WITH_PREFIX};
-use super::{Item, Module, ModuleContext};
+use super::{Item, Module, ModuleContext, Type};
+use crate::diag::{Diagnostic, Span};
 
 const HEADER: &str = "from iter import Generator\n\n\
 def upto(n: int64) -> Generator[int64]:\n    mut i = 0\n    while i < n:\n        yield i\n        i += 1\n\n\
@@ -218,6 +219,18 @@ fn type_keys_round_trip_and_reject_what_frames_cannot_name() {
     );
     assert_eq!(iterator_fast::parse_key("list[int64"), None);
     assert_eq!(iterator_fast::parse_key("list[int64]]"), None);
+    assert_eq!(iterator_fast::parse_key("(int64, str)"), None);
+    let int64 = Type::named("int64");
+    assert_eq!(
+        iterator_fast::type_name_key(&Type::Tuple(vec![int64.clone(), Type::named("str")]))
+            .as_deref(),
+        Some("(int64, str)")
+    );
+    let shapes = Type::Module("shapes".to_string());
+    assert_eq!(
+        iterator_fast::type_name_key(&Type::Tuple(vec![int64, shapes])),
+        None
+    );
 
     let scope = Scope::of(&module, true, &Facts::default());
     for (key, holds) in [
@@ -265,4 +278,88 @@ fn extended_forms_fall_back_to_the_basic_forms() {
         .map(|(module, _)| function_names(&module))
         .unwrap_or_default();
     assert!(!basic.contains(&"__aura_frame_new_each".to_string()));
+}
+
+#[test]
+fn an_error_refuses_the_generator_it_is_in_once() {
+    let module = parse(
+        "def count(n: int64) -> int64:\n    return n\n\n\
+         def made(n: int64) -> Generator[int64]:\n    return upto(n)\n\n\
+         class Meter:\n    top: int64\n\n    def readings(self) -> Generator[int64]:\n        return upto(self.top)\n\n\
+         def main():\n    for x in made(3):\n        print(x)\n",
+    );
+    let facts = Facts::default();
+    let refuse = |line: Option<usize>| {
+        let error = match line {
+            Some(line) => Diagnostic::at(Span::new(line, 1), "a fault"),
+            None => Diagnostic::new("no place"),
+        };
+        facts.refuse(&module, &error)
+    };
+    let line = HEADER.lines().count();
+    assert!(!refuse(None));
+    // `count` returns no generator, and `main` returns nothing.
+    assert!(!refuse(Some(line + 2)));
+    assert!(!refuse(Some(line + 13)));
+    // A second error in the same place finds the frame already refused.
+    assert!(refuse(Some(line + 5)));
+    assert!(!refuse(Some(line + 5)));
+    assert!(refuse(Some(line + 11)));
+}
+
+/// Whether `each`, with the given parameters and body, gets a frame.
+fn framed(params: &str, item: &str, body: &str, extended: bool) -> bool {
+    let module = parse(&format!(
+        "class R:\n    next: indirect R | None\n\n\
+         def links() -> list[R]:\n    return []\n\n\
+         def each({params}) -> Generator[{item}]:\n{body}\n\
+         def main():\n    pass\n"
+    ));
+    iterator_fast::expand(
+        &module,
+        &ModuleContext::default(),
+        extended,
+        &Facts::default(),
+    )
+    .is_some_and(|(module, _)| {
+        function_names(&module).contains(&"__aura_frame_new_each".to_string())
+    })
+}
+
+#[test]
+fn bodies_a_frame_cannot_hold_keep_the_generator() {
+    let xs = "xs: own list[int64]";
+    // The frame holds one field for a name, so the name has one type.
+    let plain = "    for v in xs:\n        yield v\n";
+    assert!(framed(xs, "int64", plain, true));
+    for source in ["v in xs", "v in range(3)", "v, x in enumerate(xs)"] {
+        let body = format!("    v = \"a\"\n    for {source}:\n        yield 1\n");
+        assert!(!framed(xs, "int64", &body, true), "{source}");
+    }
+    // Nested loops over one name.
+    let nested = "    for i in range(2):\n        for i in range(3):\n            yield i\n";
+    assert!(!framed("", "int64", nested, true));
+    // Parts of parts, and the links of a list a field cannot hold.
+    let parts = "    a, (b, c) = (1, (2, 3))\n    yield a + b + c\n";
+    assert!(!framed("", "int64", parts, true));
+    let inner = "    for (a, b), c in enumerate(rows):\n        yield 1\n";
+    assert!(!framed(
+        "rows: own list[(int64, int64)]",
+        "int64",
+        inner,
+        true
+    ));
+    assert!(!framed(
+        "",
+        "int64",
+        "    for r in links():\n        yield 1\n",
+        true
+    ));
+    // The first look takes two loops over one name, and the basic one leaves
+    // them and items that are not scalars.
+    let twice =
+        "    for i in range(2):\n        yield i\n    for i in range(3):\n        yield i\n";
+    assert!(!framed("", "int64", twice, false));
+    let lists = "    for i in range(2):\n        yield [i]\n";
+    assert!(!framed("", "list[int64]", lists, false));
 }

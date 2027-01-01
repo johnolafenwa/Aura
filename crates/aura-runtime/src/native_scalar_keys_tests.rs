@@ -240,6 +240,85 @@ fn a_class_with_other_fields_has_no_plan() {
 }
 
 #[test]
+fn a_class_key_of_narrow_scalars_has_the_words_of_its_boxed_form() {
+    let fields = [
+        ("a", Type::named("int8")),
+        ("b", Type::named("int16")),
+        ("c", Type::named("int32")),
+        ("d", Type::named("uint8")),
+        ("e", Type::named("uint16")),
+        ("f", Type::named("uint32")),
+        ("g", Type::named("bool")),
+        ("h", Type::named("float32")),
+    ];
+    let (layout, _) = layout_of("KeyNarrow", &fields, FIRST_TEST_ACCESS + 4);
+    let signed =
+        |value, kind| Value::Int(IntegerValue::from_typed_signed(value, kind).expect("fits"));
+    let unsigned =
+        |value, kind| Value::Int(IntegerValue::from_typed_unsigned(value, kind).expect("fits"));
+    let boxed = Value::Instance(InstanceValue {
+        class_name: "KeyNarrow".to_string().into(),
+        fields: BTreeMap::from([
+            ("a".to_string(), signed(-8, IntegerKind::Int8)),
+            ("b".to_string(), signed(-300, IntegerKind::Int16)),
+            ("c".to_string(), signed(-70_000, IntegerKind::Int32)),
+            ("d".to_string(), unsigned(200, IntegerKind::Uint8)),
+            ("e".to_string(), unsigned(60_000, IntegerKind::Uint16)),
+            (
+                "f".to_string(),
+                unsigned(4_000_000_000, IntegerKind::Uint32),
+            ),
+            ("g".to_string(), Value::Bool(true)),
+            ("h".to_string(), Value::Float(1.5)),
+        ])
+        .into(),
+    });
+    let typed = in_layout(layout, boxed.clone());
+    // SAFETY: the block is live and holds the plan's layout.
+    let words = unsafe { layout.key_plan().expect("a plan").words(typed.data()) };
+    let float = 1.5f64.to_bits() as i64;
+    assert_eq!(
+        words.words(),
+        [-8, -300, -70_000, 200, 60_000, 4_000_000_000, 1, float]
+    );
+    assert!(words.equals(&KeyWords::of(&boxed).expect("words")));
+    // Beside one more number they are too many words for one key.
+    let typed = Value::Instance(InstanceValue {
+        class_name: "KeyNarrow".to_string().into(),
+        fields: crate::runtime_value::InstanceFields::Typed(typed),
+    });
+    assert!(KeyWords::of(&typed).is_some_and(|words| words.words().len() == 8));
+    assert!(KeyWords::of(&tuple(vec![int(1), typed])).is_none());
+}
+
+#[test]
+fn a_key_has_the_words_of_a_union_member_and_no_deep_instances() {
+    let members = vec![Type::named("int64"), Type::named("bool")];
+    let union = Type::normalize_union(members, "main", &Default::default()).expect("a union");
+    let Type::Union(info) = &union else {
+        panic!("a union");
+    };
+    let member = info
+        .members
+        .iter()
+        .position(|member| *member == Type::named("int64"))
+        .expect("a member");
+    let union = crate::runtime_value::union_value(union, member, int(6));
+    let words = KeyWords::of(&tuple(vec![union, int(7)])).expect("words");
+    assert_eq!(words.words(), [6, 7]);
+    let nest = |depth| {
+        (0..depth).fold(int(1), |inner, _| {
+            Value::Instance(InstanceValue {
+                class_name: "KeyNest".to_string().into(),
+                fields: BTreeMap::from([("inner".to_string(), inner)]).into(),
+            })
+        })
+    };
+    assert!(KeyWords::of(&nest(8)).is_some());
+    assert!(KeyWords::of(&nest(9)).is_none());
+}
+
+#[test]
 fn a_tuple_key_of_any_scalars_is_one_key_in_every_form() {
     in_task(|| {
         use DirectScalarKind as Kind;
@@ -376,6 +455,81 @@ fn closing_an_entry_that_is_not_open_fails() {
     })
     .expect_err("the call should fail");
     assert!(failure.message.contains("not open"), "{}", failure.message);
+}
+
+#[test]
+fn an_entry_inside_a_list_opens_by_its_path() {
+    in_task(|| {
+        let mut entries = DictEntries::default();
+        entries.insert(int(4), tuple(vec![int(40)]));
+        let inner = Value::Map(MapValue {
+            key_type: SharedType::named("int64"),
+            value_type: SharedType::named("Unknown"),
+            entries,
+        });
+        let rows = boxed_value(Value::Vec(VecValue {
+            element_type: SharedType::named("Unknown"),
+            elements: vec![inner].into(),
+            str_view: Default::default(),
+        }));
+        let path = "[i].[k]";
+        let open = |row: i64, key: i64| {
+            let key = boxed_value(int(key));
+            let selectors = [row, key as i64];
+            let held = aura_direct_element_path_open(
+                rows,
+                path.as_ptr(),
+                path.len(),
+                selectors.as_ptr(),
+                2,
+                3,
+                9,
+            );
+            // SAFETY: the call only borrows the key.
+            unsafe { aura_direct_release_value(key) };
+            held
+        };
+        let held = open(0, 4);
+        // SAFETY: every box is live.
+        unsafe {
+            value_mut(held, |held| *held = int(41));
+            aura_direct_entry_close(held);
+            with_value(rows, |rows| {
+                assert!(rows.render().contains("41"), "{}", rows.render());
+            });
+            aura_direct_release_value(rows);
+        }
+    });
+}
+
+#[test]
+fn opening_an_entry_by_a_path_that_reaches_none_fails() {
+    for (path, expected) in [("[i]", "out of bounds"), ("", "empty element path")] {
+        let failure = run_lightweight_root_task(move || {
+            with_direct_task_runtime_scope(|| {
+                Ok(with_task_runtime_error_capture(|| {
+                    let rows = boxed_value(Value::Vec(VecValue {
+                        element_type: SharedType::named("int64"),
+                        elements: vec![int(1)].into(),
+                        str_view: Default::default(),
+                    }));
+                    let at = [5i64];
+                    aura_direct_element_path_open(
+                        rows,
+                        path.as_ptr(),
+                        path.len(),
+                        at.as_ptr(),
+                        path.len().min(1),
+                        3,
+                        9,
+                    );
+                    Value::Unit
+                }))
+            })
+        })
+        .expect_err("the call should fail");
+        assert!(failure.message.contains(expected), "{}", failure.message);
+    }
 }
 
 #[test]

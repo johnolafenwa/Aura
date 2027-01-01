@@ -1,7 +1,11 @@
 use super::{check_lanes_in, is_missed, lane_test, tested_lane};
 use crate::ast::BinaryOp;
 use crate::lower_source_to_mir;
-use crate::mir::{ArithmeticTrap, BasicBlock, Instruction, MirFunction, Rvalue, Terminator};
+use crate::mir::{
+    ArithmeticTrap, BasicBlock, CallTarget, Instruction, MirArg, MirFunction, Operand, Rvalue,
+    Terminator,
+};
+use crate::runtime_ops::{ListOp, RuntimeOp};
 
 const SOURCE: &str = r#"
 from simd import F32x8, F64x2
@@ -21,12 +25,16 @@ def fill(xs: mut list[float32], at: int64):
 def neighbors(xs: list[float64], i: int64) -> float64:
     return xs[i] + xs[i + 1]
 
+def far(xs: list[float64], i: int64, j: int64) -> float64:
+    return xs[i * 2] + xs[i + j] + xs[1 + 1]
+
 def main():
     mut xs: list[float32] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]
     fill(xs, 0)
     print(Row(weights=xs.copy()).lanes(0).sum())
     print(dot([1.0, 2.0], [3.0, 4.0], 0))
     print(neighbors([1.0, 2.0], 0))
+    print(far([1.0, 2.0, 3.0], 1, 1))
 "#;
 
 /// `name` of `SOURCE`, before and after the pass.
@@ -147,4 +155,138 @@ fn reads_that_only_happen_to_be_neighbors_stay_as_written() {
     let (written, tested) = checked("neighbors");
     assert_eq!(tests(&tested), Vec::new());
     assert_eq!(written.blocks.len(), tested.blocks.len());
+}
+
+#[test]
+fn reads_at_an_index_that_is_no_lane_stay_as_written() {
+    let (written, tested) = checked("far");
+    assert_eq!(tests(&tested), Vec::new());
+    assert_eq!(written.blocks.len(), tested.blocks.len());
+}
+
+#[test]
+fn lanes_already_tested_are_not_tested_again() {
+    let (_, once) = checked("fill");
+    let mut twice = once.clone();
+    check_lanes_in(&mut twice);
+    assert_eq!(twice.blocks.len(), once.blocks.len());
+    assert_eq!(tests(&twice), vec![(8, true, 8, 8)]);
+}
+
+/// A distance written in the sum itself, not in a temporary before it.
+#[test]
+fn a_lane_index_with_its_distance_in_the_sum_is_a_lane() {
+    let (mut dot, _) = checked("dot");
+    let mut changed = 0;
+    for block in &mut dot.blocks {
+        let mut numbers = std::collections::HashMap::new();
+        for instruction in &mut block.instructions {
+            let Instruction::Assign { target, value } = instruction else {
+                continue;
+            };
+            match value {
+                Rvalue::Use(Operand::Int(number)) => {
+                    numbers.insert(target.clone(), *number);
+                }
+                Rvalue::Binary {
+                    op: BinaryOp::Add,
+                    right,
+                    ..
+                } => {
+                    let Operand::Place(place) = &*right else {
+                        continue;
+                    };
+                    if let Some(number) = numbers.get(place) {
+                        *right = Operand::Int(*number);
+                        changed += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(changed > 0);
+    check_lanes_in(&mut dot);
+    assert_eq!(tests(&dot), vec![(2, false, 2, 2), (2, false, 2, 2)]);
+}
+
+#[test]
+fn a_call_without_the_marks_of_the_pass_is_no_lane_access() {
+    let (_, dot) = checked("dot");
+    let marked = |found: &dyn Fn(&Rvalue) -> bool| {
+        dot.blocks
+            .iter()
+            .flat_map(values)
+            .find(|value| found(value))
+            .expect("the pass should mark a call")
+            .clone()
+    };
+    let args = |value: &Rvalue| match value {
+        Rvalue::Call { args, .. } => args.clone(),
+        _ => Vec::<MirArg>::new(),
+    };
+    let mut test = args(&marked(&|value| lane_test(&args(value)).is_some()));
+    test[1].value = Operand::Bool(true);
+    assert!(lane_test(&test).is_none());
+
+    let access = marked(&|value| tested_lane(value).is_some());
+    let mut without_lane = access.clone();
+    if let Rvalue::Call { args, .. } = &mut without_lane {
+        args[0].value = Operand::Bool(true);
+    }
+    assert!(tested_lane(&without_lane).is_none());
+    let mut other_op = access;
+    if let Rvalue::Call {
+        callee: CallTarget::Runtime { op, .. },
+        ..
+    } = &mut other_op
+    {
+        *op = RuntimeOp::List(ListOp::Len);
+    }
+    assert!(tested_lane(&other_op).is_none());
+}
+
+/// An index whose sum has no known distance is not the lane of a group.
+#[test]
+fn a_sum_without_a_known_distance_is_no_lane() {
+    let (dot, _) = checked("dot");
+    for (left, right) in [
+        (Some(Operand::Int(1)), None),
+        (None, Some(Operand::Bool(true))),
+        (None, Some(Operand::Place("copy".to_string()))),
+    ] {
+        let mut dot = dot.clone();
+        for block in &mut dot.blocks {
+            let mut instructions = Vec::new();
+            for mut instruction in std::mem::take(&mut block.instructions) {
+                if let Instruction::Assign {
+                    value:
+                        Rvalue::Binary {
+                            op: BinaryOp::Add,
+                            left: first,
+                            right: second,
+                            ..
+                        },
+                    ..
+                } = &mut instruction
+                {
+                    // `copy` holds another local, not a number.
+                    instructions.push(Instruction::Assign {
+                        target: "copy".to_string(),
+                        value: Rvalue::Use(Operand::Place("other".to_string())),
+                    });
+                    if let Some(left) = &left {
+                        *first = left.clone();
+                    }
+                    if let Some(right) = &right {
+                        *second = right.clone();
+                    }
+                }
+                instructions.push(instruction);
+            }
+            block.instructions = instructions;
+        }
+        check_lanes_in(&mut dot);
+        assert_eq!(tests(&dot), Vec::new(), "{left:?} {right:?}");
+    }
 }

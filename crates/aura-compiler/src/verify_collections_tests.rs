@@ -1407,3 +1407,26 @@ fn a_pop_outside_the_list_is_open() {
     };
     assert_eq!(open_checks(&report).len(), 1, "{report:#?}");
 }
+
+/// The run stops unless an index the verifier knows nothing of is in the
+/// list, so the check stays open and the list is one shorter after it.
+#[test]
+fn a_pop_at_an_unknown_index_is_open_and_takes_one_element() {
+    for index in ["pick()", "max([n, 1])"] {
+        let Some(report) = verify(&format!(
+            "def take(xs: mut list[int64], n: int64, pick: def() -> int64) -> int64:
+    requires len(xs) == 3
+    x = xs.pop({index})
+    assert len(xs) == 2
+    return x
+"
+        )) else {
+            return;
+        };
+        let open = open_checks(&report);
+        assert!(
+            !open.is_empty() && open.iter().all(|check| check.starts_with("3 ")),
+            "{report:#?}"
+        );
+    }
+}
