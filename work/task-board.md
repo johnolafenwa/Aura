@@ -33,6 +33,7 @@ Last updated: 2027-01-01
   The report records the scheduling effect and the remaining work
   needed for a portable dictionary implementation.
 
+<<<<<<< ours
 ## Faster `float32` matrix products (complete)
 
 - Target: `Array[float32].matmul` level with the CPU library PyTorch uses,
@@ -116,6 +117,16 @@ Last updated: 2027-01-01
   and test runtimes that overwrite freed memory.
   [Work note](2026-12-31-nested-loop-elements.md)
 - Merged in #473.
+=======
+## Proved checks cost nothing (done)
+
+- Target: a release build leaves out the whole condition of a proved check,
+  and the `requires` that every caller proves.
+- Done: ADR-0350, ADR-0351, checkpoint 108, a differential program,
+  manual, book and changelog.
+  [Work note](2026-12-30-proved-checks-cost-nothing.md)
+- Merged in #469 on 2027-01-01. Nothing remains.
+>>>>>>> theirs
 
 ## Release 0.19.0-preview (in progress)
 
