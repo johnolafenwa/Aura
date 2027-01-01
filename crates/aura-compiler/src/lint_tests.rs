@@ -328,6 +328,23 @@ fn rules_inside_local_functions_and_lambdas_run() {
 }
 
 #[test]
+fn a_comparison_of_a_value_that_can_be_none_is_kept() {
+    let source = concat!(
+        "def low(a: int64) -> bool | None:\n",
+        "    return a < 1 if a >= 0 else None\n\n",
+        "def main():\n",
+        "    if low(0) == true:\n        print(1)\n",
+        "    x = low(2)\n",
+        "    if x != false:\n        print(2)\n",
+        "    if true == x:\n        print(3)\n",
+        "    same = low(1) == false\n",
+        "    if x is not None and x == true:\n        print(4)\n",
+        "    print(same == true)\n",
+    );
+    assert_eq!(codes(&lint(source)), ["AU2274 13:26", "AU2274 15:11"]);
+}
+
+#[test]
 fn levels_turn_rules_off_and_make_them_errors() {
     let source = "import json\n\ndef main():\n    print(f\"x\")\n";
     assert_eq!(codes(&lint(source)), ["AU2200 1:1", "AU2277 4:11"]);
