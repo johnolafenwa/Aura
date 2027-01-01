@@ -3335,6 +3335,7 @@ impl<'a> NativeCodegen<'a> {
         // payloads that are only cloned takes a shadow box too.
         let mut shadow_entry_copies = shadow_entry_copies;
         let mut shadow_read_targets = HashSet::new();
+        let mut shadow_loans = HashMap::new();
         for (loan, target) in
             shadow_reads::shadow_read_loans(function, &entry_copy_loans, &lent_entry_copies)
         {
@@ -3348,8 +3349,16 @@ impl<'a> NativeCodegen<'a> {
             {
                 continue;
             }
-            shadow_entry_copies.insert(loan);
-            shadow_read_targets.insert(target);
+            shadow_entry_copies.insert(loan.clone());
+            shadow_read_targets.insert(target.clone());
+            shadow_loans.insert(loan, target);
+        }
+        let shadow_ends = shadow_reads::shadow_ends(function, &shadow_loans, |payload| {
+            lent_element_reads.payloads.contains_key(payload)
+        });
+        for (end, payload) in &shadow_ends.owned {
+            let promoted = lent_element_reads.promotions.entry(end.clone());
+            promoted.or_default().push(payload.clone());
         }
         // A read of a `json.Value` whose payloads are a text cloned once or
         // a list asked for its length may read a tape node instead (see
@@ -4099,6 +4108,7 @@ impl<'a> NativeCodegen<'a> {
             entry_copy_loans: entry_copy_loans.clone(),
             shadow_entry_copies,
             shadow_read_targets,
+            shadow_ends,
             shadow_reads_taken: HashSet::new(),
             shadow_reads_released: HashSet::new(),
             node_read_targets,
@@ -6206,6 +6216,8 @@ struct FunctionCompiler<'a> {
     /// The loan's end takes the shadow box back, so their releases are
     /// skipped.
     shadow_read_targets: HashSet<String>,
+    /// Where a shadow box outlasts its loan (see `shadow_reads::shadow_ends`).
+    shadow_ends: shadow_reads::ShadowEnds,
     /// The locals of `shadow_read_targets` whose read took a shadow box.
     shadow_reads_taken: HashSet<String>,
     /// The locals of `shadow_read_targets` released before any read took a
@@ -7868,6 +7880,16 @@ impl<'a> FunctionCompiler<'a> {
             self.layout_scratch.is_empty(),
             "layout temporaries outlived the instruction before {instruction:?}"
         );
+        if !self.shadow_ends.after.is_empty() {
+            let release = (block_label.to_string(), instruction_index);
+            if let Some(loans) = self.shadow_ends.after.remove(&release) {
+                self.compile_instruction(block_label, instruction_index, instruction)?;
+                for loan in loans {
+                    self.release_loan_boxes(&loan);
+                }
+                return Ok(());
+            }
+        }
         self.shaped_boxes.clear();
         self.fresh_str_copies.clear();
         if self.dev {
@@ -8974,7 +8996,11 @@ impl<'a> FunctionCompiler<'a> {
                 }
             }
             Instruction::EndLoan { loan } => {
-                self.release_loan_boxes(loan);
+                // A payload still to be read keeps the shadow.
+                let end = (block_label.to_string(), instruction_index);
+                if !self.shadow_ends.held.contains(&end) {
+                    self.release_loan_boxes(loan);
+                }
                 self.view_places.remove(loan);
             }
             Instruction::ReturnLoan { loan, origin } => {

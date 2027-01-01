@@ -285,6 +285,157 @@ fn payload_uses(
     }
 }
 
+/// Where the shadows of `reads`, each loan with the local it is read into,
+/// must outlast their loans.
+///
+/// A payload that lends the box its variant holds reads it where the shadow
+/// lies. The box behind a shadow is a copy of the entry when the dict could
+/// not lend it, as when another dict shares its entries, and the loan's end
+/// frees that copy, so the payload's last use must come first.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct ShadowEnds {
+    /// The `EndLoan`s, by block label and index, that leave the shadow for
+    /// a later release to end.
+    pub(super) held: HashSet<(String, usize)>,
+    /// The loans whose shadow ends after the release at a block label and
+    /// index.
+    pub(super) after: HashMap<(String, usize), Vec<String>>,
+    /// The payloads that take a box of their own before the `EndLoan` at a
+    /// block label and index.
+    pub(super) owned: Vec<((String, usize), String)>,
+}
+
+/// The [`ShadowEnds`] of `function`, in which `lent` says which locals lend
+/// the payload they are read from.
+pub(super) fn shadow_ends(
+    function: &MirFunction,
+    reads: &HashMap<String, String>,
+    lent: impl Fn(&str) -> bool,
+) -> ShadowEnds {
+    let labels = function
+        .blocks
+        .iter()
+        .map(|block| (block.label.as_str(), block))
+        .collect::<HashMap<_, _>>();
+    let mut ends = ShadowEnds::default();
+    let mut reads = reads.iter().collect::<Vec<_>>();
+    reads.sort();
+    for (loan, target) in reads {
+        // The last release each end waits for, or `None` where a payload
+        // takes a box of its own.
+        let mut waits = HashMap::<(&str, usize), Option<usize>>::new();
+        let mut payloads = HashMap::<(&str, usize), Vec<&str>>::new();
+        for block in &function.blocks {
+            for (position, instruction) in block.instructions.iter().enumerate() {
+                let Instruction::Assign {
+                    target: payload,
+                    value:
+                        Rvalue::VariantPayload {
+                            scrutinee: Operand::Place(source),
+                            ..
+                        },
+                } = instruction
+                else {
+                    continue;
+                };
+                if source != target || !lent(payload) {
+                    continue;
+                }
+                let Some((end, wait)) =
+                    release_after_end(function, block, position, payload, (loan, target), &labels)
+                else {
+                    continue;
+                };
+                payloads.entry(end).or_default().push(payload);
+                waits
+                    .entry(end)
+                    .and_modify(|last| *last = last.zip(wait).map(|(last, wait)| last.max(wait)))
+                    .or_insert(wait);
+            }
+        }
+        for ((label, index), wait) in waits {
+            let end = (label.to_string(), index);
+            match wait {
+                Some(release) => {
+                    let after = ends.after.entry((label.to_string(), release));
+                    after.or_default().push(loan.clone());
+                    ends.held.insert(end);
+                }
+                None => ends.owned.extend(
+                    payloads[&(label, index)]
+                        .iter()
+                        .map(|payload| (end.clone(), payload.to_string())),
+                ),
+            }
+        }
+    }
+    ends
+}
+
+/// Where the straight path from the read of `payload`, instruction
+/// `position` of `block`, ends `loan`, and the payload's release after it in
+/// the same block when nothing between them can change or free the entry.
+/// `None` when the payload is released first.
+#[allow(clippy::type_complexity)]
+fn release_after_end<'f>(
+    function: &'f MirFunction,
+    block: &'f BasicBlock,
+    position: usize,
+    payload: &str,
+    (loan, target): (&str, &str),
+    labels: &HashMap<&'f str, &'f BasicBlock>,
+) -> Option<((&'f str, usize), Option<usize>)> {
+    let mut current = block;
+    let mut start = position + 1;
+    for _ in 0..=function.blocks.len() {
+        for (index, instruction) in current.instructions.iter().enumerate().skip(start) {
+            match instruction {
+                Instruction::Release { place } if place == payload => return None,
+                Instruction::EndLoan { loan: ended } if ended == loan => {
+                    let later = current.instructions.iter().enumerate().skip(index + 1);
+                    let key = entry_key(function, loan);
+                    let mut release = None;
+                    for (index, instruction) in later {
+                        match instruction {
+                            Instruction::Release { place } if place == payload => {
+                                release = Some(index);
+                                break;
+                            }
+                            Instruction::Release { place }
+                                if place == target || Some(place.as_str()) == key => {}
+                            Instruction::Release { .. } => break,
+                            _ => {}
+                        }
+                    }
+                    return Some(((current.label.as_str(), index), release));
+                }
+                _ => {}
+            }
+        }
+        let Terminator::Goto(next) = &current.terminator else {
+            return None;
+        };
+        current = labels.get(next.as_str())?;
+        start = 0;
+    }
+    None
+}
+
+/// The local that holds the key `loan` looked up.
+fn entry_key<'f>(function: &'f MirFunction, loan: &str) -> Option<&'f str> {
+    let instructions = function.blocks.iter().flat_map(|block| &block.instructions);
+    instructions
+        .filter_map(|instruction| match instruction {
+            Instruction::BeginElementLoan {
+                loan: begun,
+                selector: Operand::Place(key) | Operand::MovePlace(key),
+                ..
+            } if begun == loan => Some(key.as_str()),
+            _ => None,
+        })
+        .next()
+}
+
 /// The payload local whose clone or length `rvalue` reads, with which.
 pub(super) fn payload_read(rvalue: &Rvalue) -> Option<(&str, NodePayload)> {
     let Rvalue::Call {

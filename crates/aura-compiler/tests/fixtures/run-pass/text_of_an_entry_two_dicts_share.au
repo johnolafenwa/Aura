@@ -1,0 +1,128 @@
+# The text a lookup copies out of an entry, where the dict that holds the entry
+# is itself read out of another dict.
+enum Json:
+    Null
+    Text(str)
+    Pair(str, str)
+    Object(dict[str, Json])
+
+def member_text(fields: dict[str, Json], key: str) -> str | None:
+    match fields.lookup(key):
+        case Lookup.Found(value):
+            match value:
+                case Json.Text(text):
+                    return text.clone()
+                case Json.Pair(first, second):
+                    return first.clone() + " and " + second.clone()
+                case _:
+                    return None
+        case Lookup.Missing:
+            return None
+
+def twice(fields: dict[str, Json], key: str) -> list[str]:
+    mut found: list[str] = []
+    match fields.lookup(key):
+        case Lookup.Found(value):
+            match value:
+                case Json.Text(text):
+                    found.append(text.clone())
+                    found.append(text.clone())
+                case Json.Pair(first, second):
+                    found.append(second.clone())
+                    found.append(first.clone())
+                case _:
+                    found.append("nothing")
+        case Lookup.Missing:
+            found.append("missing")
+    return found
+
+def nested(outer: dict[str, Json], name: str, key: str) -> str:
+    match outer.lookup(name):
+        case Lookup.Found(held):
+            match held:
+                case Json.Object(inner):
+                    for text in twice(inner, key):
+                        print(text)
+                    match member_text(inner, key):
+                        case str as text:
+                            return text.clone()
+                        case None:
+                            return "no text"
+                case _:
+                    return "no object"
+        case Lookup.Missing:
+            return "no entry"
+
+def only_text(fields: dict[str, Json], key: str) -> str | None:
+    match fields.lookup(key):
+        case Lookup.Found(value):
+            match value:
+                case Json.Text(text):
+                    return text.clone()
+                case _:
+                    return None
+        case Lookup.Missing:
+            return None
+
+def past_a_branch(fields: dict[str, Json], marked: bool) -> str:
+    match fields.lookup("text"):
+        case Lookup.Found(value):
+            match value:
+                case Json.Text(text):
+                    if marked:
+                        return text.clone() + "!"
+                    return text.clone()
+                case _:
+                    return ""
+        case Lookup.Missing:
+            return ""
+
+def branched(split: dict[str, Json], marked: bool) -> str:
+    match split.lookup("inner"):
+        case Lookup.Found(held):
+            match held:
+                case Json.Object(inner):
+                    return past_a_branch(inner, marked)
+                case _:
+                    return ""
+        case Lookup.Missing:
+            return ""
+
+def printed(split: dict[str, Json]) -> bool:
+    match split.lookup("inner"):
+        case Lookup.Found(pattern):
+            match pattern:
+                case Json.Object(inner):
+                    match only_text(inner, "text"):
+                        case str as text:
+                            print(text)
+                            return true
+                        case None:
+                            return false
+                case _:
+                    return false
+        case Lookup.Missing:
+            return false
+
+def main():
+    # Joined pieces, so that the texts are not constants.
+    place = " that is on the heap, as it is long"
+    mut inner: dict[str, Json] = {}
+    inner["text"] = Json.Text("a piece of text" + place)
+    inner["pair"] = Json.Pair(
+        "the first piece of text" + place,
+        "the second piece of text" + place,
+    )
+    inner["null"] = Json.Null
+    mut outer: dict[str, Json] = {}
+    outer["inner"] = Json.Object(inner)
+    outer["null"] = Json.Null
+    for _ in range(2):
+        for key in ["text", "pair", "null", "absent"]:
+            print(nested(outer, "inner", key))
+    print(nested(outer, "null", "text"))
+    print(nested(outer, "absent", "text"))
+    print(printed(outer))
+    print(printed(outer))
+    print(branched(outer, true))
+    print(branched(outer, false))
