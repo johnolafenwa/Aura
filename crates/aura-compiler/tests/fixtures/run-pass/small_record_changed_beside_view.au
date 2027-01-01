@@ -1,0 +1,118 @@
+# A call may change a small record in a list and also read, through a `view`,
+# any kind of value of another object.
+copy class Tile:
+    kind: int64
+    worked: int64
+    dirt: int64
+
+enum Kind:
+    Well
+    Pier(int64)
+
+class Inner:
+    depth: int64
+    label: str
+
+class Plan:
+    name: str
+    waste: int64
+    kind: Kind
+    inner: Inner
+    tags: list[int64]
+    rate: float64
+    base: Tile
+    note: str | None
+
+class Town:
+    tiles: list[Tile]
+    plans: list[Plan]
+
+class Pair:
+    left: Tile
+    right: Tile
+
+def by_int(tile: mut Tile, waste: int64):
+    tile.worked += 1
+    tile.dirt += waste
+
+def by_float(tile: mut Tile, rate: float64):
+    tile.worked += 1
+    if rate > 1.5:
+        tile.dirt += 3
+
+def by_str(tile: mut Tile, name: str):
+    tile.dirt += name.len()
+
+def by_enum(tile: mut Tile, kind: Kind):
+    match kind:
+        case Kind.Well:
+            tile.dirt += 1
+        case Kind.Pier(n):
+            tile.dirt += n
+
+def by_list(tile: mut Tile, tags: list[int64]):
+    tile.dirt += tags.len() + tags[0]
+
+def by_plan(tile: mut Tile, plan: Plan):
+    tile.dirt += plan.waste
+
+def by_tile(tile: mut Tile, base: Tile):
+    tile.dirt += base.dirt + tile.worked
+
+def by_note(tile: mut Tile, note: str | None):
+    if note is None:
+        tile.dirt += 1
+    else:
+        tile.dirt += note.len()
+
+def both(a: mut Tile, b: mut Tile, w: int64):
+    a.dirt += w
+    b.dirt += a.dirt % 7
+
+def main():
+    n = 300
+    plans = [Plan(name="well", waste=2, kind=Kind.Pier(3), inner=Inner(depth=4, label="deep"), tags=[5, 6], rate=2.0, base=Tile(kind=1, worked=2, dirt=3), note="memo"), Plan(name="pier", waste=1, kind=Kind.Well, inner=Inner(depth=1, label="x"), tags=[1], rate=1.0, base=Tile(kind=0, worked=0, dirt=1), note=None)]
+    mut world = Town(tiles=[], plans=[])
+    mut pairs: list[Pair] = []
+    for i in range(64):
+        world.tiles.append(Tile(kind=i % 2, worked=0, dirt=0))
+        pairs.append(Pair(left=Tile(kind=0, worked=0, dirt=i), right=Tile(kind=0, worked=0, dirt=0)))
+    for i in range(n):
+        view plan = plans[i % 2]
+        by_int(world.tiles[i % 64], plan.waste)
+    for i in range(n):
+        view plan = plans[i % 2]
+        by_float(world.tiles[i % 64], plan.rate)
+    for i in range(n):
+        view plan = plans[i % 2]
+        by_str(world.tiles[i % 64], plan.name)
+    for i in range(n):
+        view plan = plans[i % 2]
+        by_enum(world.tiles[i % 64], plan.kind)
+    for i in range(n):
+        view plan = plans[i % 2]
+        by_list(world.tiles[i % 64], plan.tags)
+    for i in range(n):
+        view plan = plans[i % 2]
+        by_plan(world.tiles[i % 64], plan)
+    for i in range(n):
+        view plan = plans[i % 2]
+        by_tile(world.tiles[i % 64], plan.base)
+    for i in range(n):
+        view plan = plans[i % 2]
+        by_note(world.tiles[i % 64], plan.note)
+    for i in range(n):
+        view plan = plans[i % 2]
+        by_int(world.tiles[i % 64], plan.inner.depth)
+    for i in range(n):
+        view plan = plans[i % 2]
+        by_str(world.tiles[i % 64], plan.inner.label)
+    for i in range(n):
+        by_int(world.tiles[i % 64], plans[i % 2].waste)
+    for i in range(n):
+        view plan = plans[i % 2]
+        both(pairs[i % 64].left, pairs[i % 64].right, plan.waste)
+    mut total = 0
+    for i in range(64):
+        total += world.tiles[i].worked * 3 + world.tiles[i].dirt + pairs[i].left.dirt + pairs[i].right.dirt * 5
+    print(total)

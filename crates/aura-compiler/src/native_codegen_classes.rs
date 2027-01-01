@@ -1723,9 +1723,6 @@ impl FunctionCompiler<'_> {
         else {
             return Ok(None);
         };
-        if self.plain_record(&ty)?.is_some() {
-            return Ok(None);
-        }
         let Some((_, slot)) = self.class_slot(&object.ty, &[field], &ty)? else {
             return Ok(None);
         };

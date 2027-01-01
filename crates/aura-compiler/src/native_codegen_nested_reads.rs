@@ -780,6 +780,20 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
             _ => None,
         }));
         taken.retain(|(place, _)| selects(self, place));
+        // The call reads any other value a loan selects, `plan.waste` in
+        // `wear(tiles[i], plan.waste)`, where it lies.
+        let changed = taken
+            .iter()
+            .filter(|(_, written)| written.is_some())
+            .map(|(place, _)| root(place))
+            .collect::<HashSet<_>>();
+        taken.retain(|(place, written)| {
+            written.is_some()
+                || changed.contains(root(place))
+                || self
+                    .type_of(place)
+                    .is_none_or(|ty| self.program.is_words(&ty))
+        });
         let mut reads = Vec::new();
         let mut writes = Vec::new();
         let mut rewritten = call.clone();

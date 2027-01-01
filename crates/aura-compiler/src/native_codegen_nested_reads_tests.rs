@@ -260,3 +260,46 @@ def main():
     assert_eq!(copies(&source, "total"), 0, "{lends:?}");
     assert!(lends.contains(&"contact.rows".to_string()), "{lends:?}");
 }
+
+#[test]
+fn a_changed_record_is_kept_as_words_beside_any_field_of_a_view() {
+    const SOURCE: &str = "\
+copy class Tile:
+    dirt: int64
+
+class Plan:
+    name: str
+    waste: int64
+    tags: list[int64]
+
+def wear(tile: mut Tile, waste: int64):
+    tile.dirt += waste
+
+def name(tile: mut Tile, name: str):
+    tile.dirt += name.len()
+
+def tag(tile: mut Tile, tags: list[int64]):
+    tile.dirt += tags.len()
+
+def operate(tiles: mut list[Tile], plans: list[Plan], i: int64):
+    view plan = plans[i]
+    CALL
+
+def main():
+    print(1)
+";
+    for call in [
+        "wear(tiles[i], plan.waste)",
+        "name(tiles[i], plan.name)",
+        "tag(tiles[i], plan.tags)",
+    ] {
+        let instructions = emitted(&SOURCE.replace("CALL", call), "operate");
+        // The record's words are stored where the element lies after the call.
+        assert!(
+            instructions
+                .iter()
+                .any(|instruction| matches!(instruction, Instruction::WriteLoan { .. })),
+            "{call}: {instructions:#?}"
+        );
+    }
+}

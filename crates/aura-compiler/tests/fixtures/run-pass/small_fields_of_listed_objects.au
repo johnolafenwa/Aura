@@ -1,0 +1,87 @@
+# Small records, enums and optional numbers read from the fields of objects a
+# list keeps, by position, in a method and after the object changed.
+public enum Kind:
+    Fn
+    Let
+    Number(int64)
+    Ratio(float64)
+
+copy class Point:
+    x: int64
+    y: int64
+
+copy class Box:
+    low: Point
+    high: Point
+    filled: bool
+
+class Token:
+    kind: Kind
+    spelling: str
+    box: Box
+    weight: int64 | None
+    span: (int64, float64)
+
+class Parser:
+    input: list[Token]
+    index: int64
+
+    def current(self) -> Kind:
+        return self.input[self.index].kind
+
+    def box(self, i: int64) -> Box:
+        return self.input[i].box
+
+    def weight(self, i: int64) -> int64 | None:
+        return self.input[i].weight
+
+    def advance(mut self):
+        self.index = (self.index + 1) % self.input.len()
+
+def score(kind: Kind) -> int64:
+    match kind:
+        case Kind.Fn:
+            return 1
+        case Kind.Let:
+            return 2
+        case Kind.Number(n):
+            return 10 + n
+        case Kind.Ratio(r):
+            if r > 1.0:
+                return 100
+            return 50
+
+def make(i: int64) -> Token:
+    mut kind = Kind.Fn
+    mut weight: int64 | None = None
+    if i % 4 == 1:
+        kind = Kind.Let
+        weight = i
+    elif i % 4 == 2:
+        kind = Kind.Number(i)
+    elif i % 4 == 3:
+        kind = Kind.Ratio(1.5)
+        weight = -i
+    return Token(kind=kind, spelling=f"t{i}", box=Box(low=Point(x=i, y=1), high=Point(x=i * 2, y=3), filled=i % 2 == 0), weight=weight, span=(i, 0.5))
+
+def last_kind(tokens: list[Token]) -> Kind:
+    return tokens[tokens.len() - 1].kind
+
+def main():
+    mut parser = Parser(input=[make(i) for i in range(9)], index=0)
+    for i in range(9):
+        box = parser.box(i)
+        mut weight = 0
+        found = parser.weight(i)
+        if found is not None:
+            weight = found
+        first, _ = parser.input[i].span
+        print(f"{parser.input[i].spelling} {score(parser.current())} {box.low.x + box.high.x} {box.filled} {weight} {parser.input[i].box.high.y} {first}")
+        parser.advance()
+    parser.input[3].kind = Kind.Number(7)
+    parser.input[3].box = Box(low=Point(x=-1, y=-2), high=Point(x=-3, y=-4), filled=true)
+    parser.input[3].weight = 42
+    parser.index = 3
+    print(f"{score(parser.current())} {parser.box(3).low.y} {parser.box(3).filled}")
+    print(parser.weight(3) == 42)
+    print(score(last_kind(parser.input)))
