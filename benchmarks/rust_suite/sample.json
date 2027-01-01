@@ -1,18 +1,18 @@
 {
   "size": "small",
   "fail_above": 2.0,
-  "measured_at": "c14781217",
+  "measured_at": "e3ae365ec",
   "programs": {
-    "build_order": 2.2,
-    "csv_report": 6.6,
-    "hash_join": 15.1,
+    "build_order": 2.3,
+    "csv_report": 2.4,
+    "hash_join": 1.2,
     "json_value": 1.6,
-    "markdown_html": 7.8,
-    "petgraph_components": 4.5,
-    "price_rules": 18.5,
-    "shape_scene": 117.6,
+    "markdown_html": 2.3,
+    "petgraph_components": 1.4,
+    "price_rules": 1.6,
+    "shape_scene": 1.9,
     "spectral_norm": 2.7,
-    "sql_parse": 7.4,
+    "sql_parse": 3.0,
     "tokio_channels": null,
     "word_counts": 5.3
   }
