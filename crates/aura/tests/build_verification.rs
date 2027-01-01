@@ -290,6 +290,40 @@ fn a_release_build_removes_proved_checks_unless_told_to_keep_them() {
 }
 
 #[test]
+fn a_requires_one_caller_does_not_prove_still_stops_a_release_build() {
+    if !have_solver() {
+        return;
+    }
+    let temp = TempDir::new("removal-requires");
+    // The first call is proved. Nothing proves the one in the trusted body.
+    temp.write(
+        "main.au",
+        r#"def largest(xs: list[int64], at: int64) -> int64:
+    requires 0 <= at and at < len(xs)
+    requires forall(x in xs, x <= xs[at])
+    return xs[at]
+
+@trusted("the caller picks the place")
+def guess(xs: list[int64], at: int64) -> int64:
+    return largest(xs, at)
+
+def main():
+    xs = [1, 2, 3]
+    print(largest(xs, 2))
+    print(guess(xs, 1))
+"#,
+    );
+    let out = format!("out{}", std::env::consts::EXE_SUFFIX);
+    let build = aura(&temp.0, &["build", "-o", &out, "main.au"]);
+    assert_eq!(build.code, Some(0), "{}", build.stderr);
+    assert!(build.stderr.contains(REMOVED), "{}", build.stderr);
+    let run = run_binary(&temp.0.join(&out));
+    assert_eq!(run.stdout, "3\n", "{}", run.stderr);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(run.stderr.contains("error[AU4009]"), "{}", run.stderr);
+}
+
+#[test]
 fn without_a_solver_a_build_removes_only_what_the_engine_proves() {
     let temp = TempDir::new("removal-no-solver");
     temp.write("main.au", REMOVABLE);
@@ -350,6 +384,32 @@ fn a_solver_that_fails_on_the_proofs_does_not_stop_a_build() {
     );
     assert_eq!(asked.code, Some(1), "{}", asked.stderr);
     assert!(asked.stderr.contains("AU5103"), "{}", asked.stderr);
+}
+
+#[test]
+fn a_function_imported_as_len_reads_the_whole_old_value() {
+    let temp = TempDir::new("old-len");
+    temp.write(
+        "sizes.au",
+        "public spec def first(xs: list[int64]) -> int64:\n    return xs[0]\n",
+    );
+    temp.write(
+        "main.au",
+        r#"from sizes import first as len
+
+def push(xs: mut list[int64], x: int64):
+    ensures len(old(xs)) == 5
+    ensures old(xs).len() == 3
+    xs.append(x)
+
+def main():
+    mut xs = [5, 6, 7]
+    push(xs, 1)
+    print(xs)
+"#,
+    );
+    let ran = aura(&temp.0, &["run", "--no-verify", "main.au"]);
+    assert_eq!(ran.stdout, "[5, 6, 7, 1]\n", "{}", ran.stderr);
 }
 
 #[test]

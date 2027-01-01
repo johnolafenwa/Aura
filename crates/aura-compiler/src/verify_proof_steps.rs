@@ -29,6 +29,8 @@ impl Exec<'_> {
     /// Runs one proof step on `state`.
     pub(super) fn proof_step(&mut self, state: &mut State, step: &ProofStep) {
         match step {
+            ProofStep::Begin { .. } => self.region_begins(state),
+            ProofStep::End { .. } => {}
             ProofStep::Enter { scope } => {
                 self.proof_scopes.insert(*scope, state.clone());
                 let literal = self.fresh_const("Bool", "by");

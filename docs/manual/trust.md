@@ -56,30 +56,30 @@ An error in any of these can make a proved check wrong.
 | Proof engine | Answer "proved" only when it is true. The [engine](/manual/verification#the-built-in-proof-engine) is part of the compiler. | If the check is kept |
 | SMT solver | Answer "proved" only when it is true. Aura's releases carry Z3 5.3.3. `--solver`, `AURA_SMT_SOLVER` and `PATH` can choose another program, and Aura believes its answers. | If the check is kept |
 | Proof cache | Hold only answers this user's verifier wrote. [Entries](/manual/verification#proof-cache) are signed with a secret in the cache directory, so a program that runs as you can forge one. | If the check is kept |
-| Back end | Turn the intermediate form into machine code that does the same, through LLVM 22.1.2, and match each proved check to the check it removes. | No |
+| Back end | Turn the intermediate form into machine code that does the same, through LLVM 22.1.2, and match each proved check to the check it removes. This includes finding every use of a function in the program before its [`requires` is left out](/manual/verification#trust). | No |
 | Runtime | Do what its functions promise. It is written in Rust, with unsafe code, and is linked into every program. | Where a contract states the promise |
-| Trusted functions | Keep their contracts. These are the [library's](#trusted-library-functions) and those you mark `@trusted`. Their bodies are not proved. | Yes, on every call |
+| Trusted functions | Keep their contracts. These are the [library's](#trusted-library-functions) and those you mark `@trusted`. Their bodies are not proved. | Each `ensures`, on every call |
 | C functions | Keep the contract of their `extern "C"` declaration, and touch no memory they were not given. | Contracts yes, memory no |
 | Toolchain | The Rust compiler that built Aura, the system linker and the C library work as documented. | No |
 | Machine | The operating system and the processor work as documented. | No |
 
-A wrong clause on a trusted function or a C function stops the program with
-`AU4009` before the caller sees the result. A build keeps those checks, even
-when it removes others.
+A result that breaks the `ensures` of a trusted function or a C function
+stops the program with `AU4009` before the caller sees it. A build keeps
+those checks, even when it removes others.
 
 `aura run`, `aura test`, `aura bench` and `aura build --keep-proved-checks`
 keep every check. There, a wrong proof hides a bug until the check stops the
 run. In a plain `aura build` a proved check no longer stops the program, so a
 wrong proof can become an out-of-bounds read, a wrapped integer or a broken
-contract. See [Trust](/manual/verification#trust) for what each build removes,
-and why a proved contract can still take time.
+contract. See [Trust](/manual/verification#trust) for what each build removes.
 
 ### Dependencies
 
 `aura build` proves the entry file and the modules of the same package. It
-does not prove the packages you depend on. Your proofs assume their
-contracts, and each clause stays a run-time check. Run `aura verify` in a
-dependency to prove it.
+does not require proofs of the packages you depend on. Your proofs assume their
+contracts. An unproved clause of a dependency does not stop your build. It
+stays a run-time check, while the build leaves out those it proves. Run
+`aura verify` in a dependency to see what is open.
 
 The standard library is proved before a release, not on your machine. CI runs
 [`aura verify --std all --strict`](/manual/library-contracts#the-library-gate)

@@ -63,7 +63,7 @@ Build it and time it with the shell's `time`:
 ```console
 $ aura build -o collatz collatz.au
 aura: proved 1 of 1 checks at level `contracts`
-aura: 1 checks proved and removed (0 bounds, 1 arithmetic, 0 assertion)
+aura: 2 checks proved and removed (0 bounds, 1 arithmetic, 1 assertion)
 aura: built `collatz` with direct backend
 $ time ./collatz
 837799 takes 524 steps
@@ -243,7 +243,7 @@ skipped:
 ```console
 $ AURA_NATIVE_KEEP_SYMBOLS=1 aura build -o collatz-prof collatz.au
 aura: proved 1 of 1 checks at level `contracts`
-aura: 1 checks proved and removed (0 bounds, 1 arithmetic, 0 assertion)
+aura: 2 checks proved and removed (0 bounds, 1 arithmetic, 1 assertion)
 aura: built `collatz-prof` with direct backend
 ```
 

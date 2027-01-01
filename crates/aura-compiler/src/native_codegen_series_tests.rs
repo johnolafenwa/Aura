@@ -112,7 +112,10 @@ fn proved_range_sums_guard_every_scalar_helper_and_reject_unresolved_paths() {
     }
     // An endpoint above the helper's bound can still be valid when
     // the filter excludes the last value. Keep the original loop there.
-    let helper = include_str!("../tests/fixtures/run-pass/generator_scalar_helpers.au");
+    let proved = include_str!("../tests/fixtures/run-pass/generator_scalar_helpers.au");
+    // A function value may pass anything, so `square` keeps its
+    // `requires` and the sum needs the guard.
+    let helper = format!("{proved}    f: def(int64) -> int64 = square\n    print(f(3))\n");
     let helpers = prove(&helper.replace("x < 1_000_000", "x < 999_999"));
     let sums = |module: &crate::mir::MirModule| {
         let f = module
@@ -176,6 +179,14 @@ fn proved_range_sums_guard_every_scalar_helper_and_reject_unresolved_paths() {
     // does not imply it, so the call must remain in the loop.
     let filtered = helper.replace("x < 1_000_000", "x < 1_000_000 and x % 3 != 0");
     assert!(sums(&prove(&filtered)).is_empty());
+    // With only proved calls the `requires` is gone. Every selected index
+    // then meets it, so the sum needs no guard.
+    for condition in ["x < 1_000_000", "x < 999_999"] {
+        let module = prove(&proved.replace("x < 1_000_000", condition));
+        let plans = sums(&module);
+        let series = plans.values().next().expect("sum without a guard");
+        assert!(series.guard.is_none(), "{condition}");
+    }
 }
 
 #[test]

@@ -33,6 +33,8 @@ tests and the cross-language benchmarks.
   still computes the condition. Quantified contracts, class invariants, `old`
   copies and recursive specs therefore cost the same with their checks removed.
   The ledger takes about 70 microseconds a payment over 1,000 accounts.
+  [Proved checks cost nothing](2026-12-30-proved-checks-cost-nothing.md) fixes
+  this.
 - A `ghost` local is accepted as a lemma argument in `assert ... by lemma(...)`
   and refused with `AU2048` in the block form `by:` and in a lemma call written
   as a statement.
