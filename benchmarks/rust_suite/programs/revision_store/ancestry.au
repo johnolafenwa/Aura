@@ -1,0 +1,190 @@
+# A parent always has a smaller ID than its child. A highest-first walk
+# sees all incoming paths to an ID before visiting that ID.
+from objects import Commit
+
+
+class Frontier:
+    heap: list[int64]
+    seen: set[int64]
+
+    def swap(mut self, left: int64, right: int64):
+        value = self.heap[left]
+        other = self.heap[right]
+        self.heap[left] = other
+        self.heap[right] = value
+
+    def raise_key(mut self, position: int64):
+        requires 0 <= position and position < len(self.heap)
+        mut child = position
+        while child > 0:
+            invariant 0 <= child and child <= position
+            decreases child
+            parent = (child - 1) // 2
+            if self.heap[parent] >= self.heap[child]:
+                break
+            self.swap(parent, child)
+            child = parent
+
+    def sink(mut self):
+        mut parent = 0
+        while parent < self.heap.len() // 2:
+            mut child = parent * 2 + 1
+            if child + 1 < self.heap.len():
+                if self.heap[child + 1] > self.heap[child]:
+                    child += 1
+            if self.heap[parent] >= self.heap[child]:
+                break
+            self.swap(parent, child)
+            parent = child
+
+    def add(mut self, id: int64):
+        if id < 0 or id in self.seen:
+            return
+        self.seen.add(id)
+        self.heap.append(id)
+        last = self.heap.len() - 1
+        self.raise_key(last)
+
+    def top(self) -> int64:
+        if self.heap.is_empty():
+            return -1
+        return self.heap[0]
+
+    def pop(mut self) -> int64:
+        if self.heap.is_empty():
+            return -1
+        maximum = self.heap[0]
+        last = self.heap.pop()
+        if not self.heap.is_empty():
+            self.heap[0] = last
+            self.sink()
+        return maximum
+
+    def step(mut self, history: list[Commit]):
+        id = self.pop()
+        if id > 0:
+            self.add(history[id].first)
+            self.add(history[id].second)
+
+
+def frontier(id: int64) -> Frontier:
+    mut work = Frontier(heap=[], seen=set[int64]())
+    work.add(id)
+    return work
+
+
+public def base(history: list[Commit], left: int64, right: int64) -> int64:
+    mut ours = frontier(left)
+    mut theirs = frontier(right)
+    while true:
+        a = ours.top()
+        b = theirs.top()
+        if a == b:
+            return a
+        if a < 0 or b < 0:
+            return -1
+        if a > b:
+            ours.step(history)
+        else:
+            theirs.step(history)
+    return -1
+
+
+public def ancestor(history: list[Commit], older: int64, newer: int64) -> bool:
+    if older > newer:
+        return false
+    mut search = frontier(newer)
+    while search.top() > older:
+        search.step(history)
+    return search.top() == older
+
+
+public def between(
+    history: list[Commit],
+    excluded: int64,
+    included: int64,
+) -> list[int64]:
+    mut hide = frontier(excluded)
+    mut show = frontier(included)
+    mut output: list[int64] = []
+    while show.top() > 0:
+        candidate = show.top()
+        while hide.top() > candidate:
+            hide.step(history)
+        if hide.top() != candidate:
+            output.append(candidate)
+        show.step(history)
+    return output
+
+
+public def first_parent(history: list[Commit], start: int64, steps: int64) -> int64:
+    if start < 0 or steps < 0 or steps > start:
+        return -1
+    mut id = start
+    for _ in range(steps):
+        if id <= 0:
+            return -1
+        id = history[id].first
+    return id
+
+
+public def chain(history: list[Commit], start: int64) -> list[int64]:
+    mut ids: list[int64] = []
+    mut id = start
+    while id > 0:
+        ids.append(id)
+        id = history[id].first
+    return ids
+
+
+public def log(history: list[Commit], start: int64, limit: int64) -> list[str]:
+    mut entries: list[str] = []
+    mut id = start
+    while id > 0 and entries.len() < limit:
+        message = history[id].message.clone()
+        entries.append(f"{id}:{message}")
+        id = history[id].first
+    return entries
+
+
+public def changes(history: list[Commit], start: int64, path: str) -> list[int64]:
+    mut ids: list[int64] = []
+    mut id = start
+    while id > 0:
+        previous = history[id].first
+        if history[id].blob(path) != history[previous].blob(path):
+            ids.append(id)
+        id = previous
+    return ids
+
+
+public class Reachable:
+    public commits: set[int64]
+    public blobs: set[int64]
+    public pending: list[int64]
+
+    public def discover(mut self, id: int64):
+        if id <= 0 or id in self.commits:
+            return
+        self.commits.add(id)
+        self.pending.append(id)
+
+    public def roots(mut self, refs: dict[str, int64]):
+        for name in refs.keys():
+            self.discover(refs[name])
+
+    public def visit(mut self, history: list[Commit]):
+        while not self.pending.is_empty():
+            id = self.pending.pop()
+            history[id].mark(self.blobs)
+            self.discover(history[id].first)
+            self.discover(history[id].second)
+
+    public def report(self) -> str:
+        commits = self.commits.len()
+        blobs = self.blobs.len()
+        return f"commits={commits} blobs={blobs}"
+
+
+public def empty_reachability() -> Reachable:
+    return Reachable(commits=set[int64](), blobs=set[int64](), pending=[])

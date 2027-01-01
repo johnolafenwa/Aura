@@ -1,0 +1,118 @@
+import checkpoint
+import actions
+import bundleio
+import commands
+import fs
+import integrity
+import packreader
+import packwriter
+import queries
+import sys
+import workload
+from commands import Command
+from commands import Transfer
+from repository import Store
+
+
+class Session:
+    directory: str
+    store: Store
+
+    def checkpoint(mut self) -> Result[None, str]:
+        reopened = try checkpoint.reopen(self.directory, self.store)
+        self.store = reopened
+        return Result.Ok(None)
+
+    def transfer(mut self, action: Transfer) -> Result[str, str]:
+        match action:
+            case Transfer.Export(revision, name):
+                return bundleio.export_bundle(
+                    self.directory,
+                    self.store,
+                    revision,
+                    name,
+                )
+            case Transfer.Import(name, branch):
+                return bundleio.import_bundle(
+                    self.directory,
+                    self.store,
+                    name,
+                    branch,
+                )
+            case Transfer.Bundle(name):
+                return bundleio.inspect(self.directory, name)
+            case Transfer.Checkpoint:
+                try self.checkpoint()
+                return Result.Ok("ok")
+
+    def execute(mut self, command: Command) -> Result[str, str]:
+        match command:
+            case Command.Change(change):
+                return actions.edit(self.store, change)
+            case Command.Reference(reference):
+                return actions.reference(self.store, reference)
+            case Command.Integration(operation):
+                return actions.integrate(self.store, operation)
+            case Command.Files(report):
+                return queries.files(self.store, report)
+            case Command.History(report):
+                return queries.history(self.store, report)
+            case Command.Status(report):
+                return queries.status(self.store, report)
+            case Command.Transfer(operation):
+                return self.transfer(operation)
+
+    def line(mut self, text: str) -> Result[str, str]:
+        command = try commands.parse(text)
+        return self.execute(command)
+
+    def script(mut self, text: str):
+        for line in text.split("\n"):
+            statement = line.trim()
+            if statement != "" and not statement.starts_with("#"):
+                match own self.line(statement):
+                    case Result.Ok(answer):
+                        print(answer)
+                    case Result.Err(reason):
+                        print(f"error {reason}")
+
+    def save(self) -> Result[None, str]:
+        try integrity.verify(self.store)
+        return packwriter.save(self.store, self.directory)
+
+
+def script(path: str, directory: str) -> Result[None, str]:
+    store = try packreader.load(directory)
+    mut session = Session(directory=directory.clone(), store=store)
+    match own fs.read_to_string(path):
+        case Result.Ok(text):
+            session.script(text)
+        case Result.Err(_):
+            return Result.Err("io")
+    return session.save()
+
+
+def benchmark(size: str, directory: str) -> Result[None, str]:
+    match parse_int64(size):
+        case Result.Ok(count):
+            line = try workload.run(directory, count)
+            print(line)
+            return Result.Ok(None)
+        case Result.Err(_):
+            return Result.Err("range")
+
+
+def dispatch(args: list[str]) -> Result[None, str]:
+    if args.len() == 3 and args[0] == "script":
+        return script(args[1], args[2])
+    if args.len() == 2:
+        return benchmark(args[0], args[1])
+    return Result.Err("command")
+
+
+def main():
+    match own dispatch(sys.args()):
+        case Result.Ok(_):
+            pass
+        case Result.Err(reason):
+            print(f"error {reason}")

@@ -1,0 +1,105 @@
+# Mutations and integration commands. Resolve names before handing a
+# mutable store to an operation that may invalidate the reference.
+import conflicts
+import integration
+import selection
+import partial
+from commands import Change
+from commands import Integration
+from commands import Reference
+from repository import Store
+
+
+def committed(id: int64) -> Result[str, str]:
+    return Result.Ok(f"commit {id}")
+
+
+public def edit(store: mut Store, action: Change) -> Result[str, str]:
+    match action:
+        case Change.Track(rules):
+            return selection.track(store, rules)
+        case Change.Markers(path):
+            try conflicts.markers(store, path)
+        case Change.Write(path, contents):
+            try store.write(path, contents)
+        case Change.Remove(path):
+            try store.work.remove(path)
+        case Change.Move(source, destination):
+            try store.work.transfer(source, destination, true)
+        case Change.Copy(source, destination):
+            try store.work.transfer(source, destination, false)
+        case Change.Stage(path):
+            try store.stage(path)
+        case Change.Unstage(path):
+            try store.unstage(path)
+        case Change.Restore(path):
+            try store.restore(path)
+        case Change.Commit(message):
+            id = try store.commit(message)
+            return committed(id)
+        case Change.Amend(message):
+            id = try store.amend(message)
+            return committed(id)
+        case Change.Hunks(path):
+            return partial.report(store.pool, store.index, store.work, path)
+        case Change.Select(path, numbers):
+            try partial.edit(store.pool, store.index, store.work, path, numbers, false)
+        case Change.Undo(path, numbers):
+            try partial.edit(store.pool, store.index, store.work, path, numbers, true)
+        case Change.Apply(path, patch):
+            try partial.apply(store.pool, store.work, path, patch, false)
+        case Change.Unapply(path, patch):
+            try partial.apply(store.pool, store.work, path, patch, true)
+    return Result.Ok("ok")
+
+
+public def reference(store: mut Store, action: Reference) -> Result[str, str]:
+    match action:
+        case Reference.Branch(name, revision):
+            id = try store.revision(revision)
+            try store.branch(name, id)
+        case Reference.Tag(name, revision):
+            id = try store.revision(revision)
+            try store.tag(name, id)
+        case Reference.Switch(name):
+            try store.switch(name)
+        case Reference.Drop(name):
+            try store.drop(name)
+        case Reference.Reset(revision):
+            id = try store.revision(revision)
+            store.reset(id)
+        case Reference.Soft(revision):
+            id = try store.revision(revision)
+            try store.soft(id)
+        case Reference.Shelve(name):
+            try store.shelve(name)
+        case Reference.Unshelve(name):
+            try integration.unshelve(store, name)
+        case Reference.Discard(name):
+            try store.discard(name)
+    return Result.Ok("ok")
+
+
+public def integrate(store: mut Store, action: Integration) -> Result[str, str]:
+    match action:
+        case Integration.Merge(revision, message):
+            id = try store.revision(revision)
+            return integration.merge(store, id, message)
+        case Integration.Pick(revision, message):
+            id = try store.revision(revision)
+            return integration.pick(store, id, message)
+        case Integration.Revert(revision, message):
+            id = try store.revision(revision)
+            return integration.revert(store, id, message)
+        case Integration.Rebase(revision):
+            id = try store.revision(revision)
+            return integration.rebase(store, id)
+        case Integration.Squash(count, message):
+            id = try store.squash(count, message)
+            return committed(id)
+        case Integration.Resolve(path, side):
+            try store.resolve(path, side)
+            return Result.Ok("ok")
+        case Integration.Abort:
+            try store.abort()
+            return Result.Ok("ok")

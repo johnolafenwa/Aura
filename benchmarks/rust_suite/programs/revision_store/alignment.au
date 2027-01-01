@@ -1,0 +1,272 @@
+# Whole-line edits. The suffix table fixes the tie break for repeated
+# lines, shared by patch, blame and the aggregate diff.
+import ancestry
+import names
+import objects
+from objects import Commit
+from objects import Pool
+from objects import Tree
+
+
+class Suffixes:
+    width: int64
+    scores: list[int64]
+
+    def at(self, row: int64, column: int64) -> int64:
+        offset = row * self.width + column
+        return self.scores[offset]
+
+    def store(mut self, row: int64, column: int64, value: int64):
+        offset = row * self.width + column
+        self.scores[offset] = value
+
+    def cell(mut self, row: int64, column: int64, same: bool):
+        if same:
+            diagonal = self.at(row + 1, column + 1)
+            self.store(row, column, diagonal + 1)
+        else:
+            deleted = self.at(row + 1, column)
+            inserted = self.at(row, column + 1)
+            self.store(row, column, max(deleted, inserted))
+
+    def deletion(self, row: int64, column: int64) -> bool:
+        deleted = self.at(row + 1, column)
+        inserted = self.at(row, column + 1)
+        return deleted >= inserted
+
+
+def table(before: list[str], after: list[str]) -> Suffixes:
+    width = after.len() + 1
+    count = (before.len() + 1) * width
+    mut matrix = Suffixes(width=width, scores=[0 for _ in range(count)])
+    mut row = before.len()
+    while row > 0:
+        invariant 0 <= row and row <= len(before)
+        decreases row
+        row -= 1
+        mut column = after.len()
+        while column > 0:
+            invariant 0 <= column and column <= len(after)
+            decreases column
+            column -= 1
+            matrix.cell(row, column, before[row] == after[column])
+    return matrix
+
+
+enum Edit:
+    Keep(old: int64, new: int64)
+    Delete(old: int64)
+    Insert(new: int64)
+
+
+def trace(before: list[str], after: list[str]) -> list[Edit]:
+    matrix = table(before, after)
+    mut edits: list[Edit] = []
+    mut old = 0
+    mut new = 0
+    while old < before.len() and new < after.len():
+        invariant 0 <= old and old <= len(before)
+        invariant 0 <= new and new <= len(after)
+        if before[old] == after[new]:
+            edits.append(Edit.Keep(old, new))
+            old += 1
+            new += 1
+        elif matrix.deletion(old, new):
+            edits.append(Edit.Delete(old))
+            old += 1
+        else:
+            edits.append(Edit.Insert(new))
+            new += 1
+    for i in range(old, before.len()):
+        edits.append(Edit.Delete(i))
+    for j in range(new, after.len()):
+        edits.append(Edit.Insert(j))
+    return edits
+
+
+def render(edit: Edit, before: list[str], after: list[str]) -> str:
+    match edit:
+        case Edit.Keep(index, _):
+            return "=" + before[index]
+        case Edit.Insert(index):
+            return "+" + after[index]
+        case Edit.Delete(index):
+            return "-" + before[index]
+
+
+public def patch(
+    pool: Pool,
+    old: Tree,
+    new: Tree,
+    path: str,
+) -> Result[str, str]:
+    try names.checked_path(path)
+    before = pool.lines(old.find(path))
+    after = pool.lines(new.find(path))
+    edits = trace(before, after)
+    mut fields: list[str] = []
+    for edit in edits:
+        fields.append(render(edit, before, after))
+    return Result.Ok(names.joined(fields))
+
+
+public class Delta:
+    public files: int64
+    public added: int64
+    public removed: int64
+
+    public def render(self) -> str:
+        return f"files={self.files} added={self.added} removed={self.removed}"
+
+    public def accumulate(mut self, delta: Delta):
+        self.files += delta.files
+        self.added += delta.added
+        self.removed += delta.removed
+
+    public def file(mut self, before: list[str], after: list[str]):
+        self.files += 1
+        if before.is_empty():
+            self.added += after.len()
+        elif after.is_empty():
+            self.removed += before.len()
+        else:
+            matrix = table(before, after)
+            common = matrix.at(0, 0)
+            self.added += after.len() - common
+            self.removed += before.len() - common
+
+    public def compare(mut self, pool: Pool, left: Tree, right: Tree):
+        for path in objects.union(left, right):
+            a = left.find(path)
+            b = right.find(path)
+            if a != b:
+                self.file(pool.lines(a), pool.lines(b))
+
+
+public def zero() -> Delta:
+    return Delta(files=0, added=0, removed=0)
+
+
+public def diff(pool: Pool, left: Tree, right: Tree) -> Delta:
+    mut delta = zero()
+    delta.compare(pool, left, right)
+    return delta
+
+
+class Attribution:
+    id: int64
+    owners: list[int64]
+
+    def apply(
+        mut self,
+        pool: Pool,
+        next_id: int64,
+        commit: int64,
+    ):
+        if self.id == next_id:
+            return
+        before = pool.lines(self.id)
+        after = pool.lines(next_id)
+        mut owners: list[int64] = []
+        for edit in trace(before, after):
+            match edit:
+                case Edit.Keep(index, _):
+                    owners.append(self.owners[index])
+                case Edit.Insert(_):
+                    owners.append(commit)
+                case Edit.Delete(_):
+                    pass
+        self.id = next_id
+        self.owners = owners
+
+
+public def blame(
+    history: list[Commit],
+    pool: Pool,
+    tip: int64,
+    path: str,
+) -> Result[str, str]:
+    try names.checked_path(path)
+    if history[tip].blob(path) == 0:
+        return Result.Err("missing")
+    mut state = Attribution(id=0, owners=[])
+    ids = ancestry.chain(history, tip)
+    mut pos = ids.len()
+    while pos > 0:
+        invariant 0 <= pos and pos <= len(ids)
+        decreases pos
+        pos -= 1
+        id = ids[pos]
+        blob = history[id].blob(path)
+        state.apply(pool, blob, id)
+    return Result.Ok(names.numbers(state.owners))
+
+
+# Hunk ranges use half-open offsets in both versions. Adjacent deletions
+# and insertions form a single change, regardless of their order.
+public class Hunk:
+    public old_start: int64
+    public old_end: int64
+    public new_start: int64
+    public new_end: int64
+
+    public def describe(self, number: int64) -> str:
+        removed = self.old_end - self.old_start
+        added = self.new_end - self.new_start
+        return f"{number}:{self.old_start}-{removed}:{self.new_start}+{added}"
+
+
+class Cursor:
+    old: int64
+    new: int64
+    old_start: int64
+    new_start: int64
+    hunks: list[Hunk]
+
+    def start(mut self):
+        self.old_start = self.old
+        self.new_start = self.new
+
+    def finish(mut self):
+        if self.old == self.old_start and self.new == self.new_start:
+            return
+        self.hunks.append(
+            Hunk(
+                old_start=self.old_start,
+                old_end=self.old,
+                new_start=self.new_start,
+                new_end=self.new,
+            )
+        )
+
+    def consume(mut self, edit: Edit):
+        match edit:
+            case Edit.Keep(_, _):
+                self.finish()
+                self.old += 1
+                self.new += 1
+                self.start()
+            case Edit.Delete(_):
+                self.old += 1
+            case Edit.Insert(_):
+                self.new += 1
+
+    def check(self, before: int64, after: int64) -> bool:
+        return self.old == before and self.new == after
+
+
+public def hunks(before: list[str], after: list[str]) -> Result[list[Hunk], str]:
+    mut cursor = Cursor(
+        old=0,
+        new=0,
+        old_start=0,
+        new_start=0,
+        hunks=[],
+    )
+    edits = trace(before, after)
+    for edit in edits:
+        cursor.consume(edit)
+    cursor.finish()
+    if not cursor.check(before.len(), after.len()):
+        return Result.Err("context")
+    return Result.Ok(cursor.hunks)

@@ -1,0 +1,295 @@
+# Portable ASCII format. Parsing and validation complete before import
+# touches the target repository. Store packs use a separate format.
+import fs
+import io
+import names
+import objects
+import portable
+from objects import Commit
+from objects import Pool
+from objects import Tree
+from portable import Bundle
+from repository import Store
+
+
+class Encoder:
+    rows: list[str]
+
+    def blobs(mut self, pool: Pool):
+        count = pool.size()
+        self.rows.append(f"blobs {count}")
+        for index in range(pool.texts.len()):
+            text = pool.texts[index].clone()
+            id = index + 1
+            self.rows.append(f"blob {id} {text}")
+
+    def files(mut self, tree: Tree):
+        for path in tree.paths():
+            blob = tree.find(path)
+            self.rows.append(f"file {path} {blob}")
+
+    def commit(mut self, id: int64, item: Commit):
+        first = item.first
+        second = item.second
+        message = item.message.clone()
+        count = item.tree.size()
+        self.rows.append(f"commit {id} {first} {second} {message} {count}")
+        self.files(item.tree)
+
+    def commits(mut self, history: list[Commit]):
+        count = history.len() - 1
+        self.rows.append(f"commits {count}")
+        for id in range(1, history.len()):
+            self.commit(id, history[id])
+
+    def encode(mut self, bundle: Bundle) -> str:
+        self.rows.append("REVISION 1")
+        self.blobs(bundle.pool)
+        self.commits(bundle.history)
+        self.rows.append(f"tip {bundle.tip}")
+        payload = "\n".join(self.rows) + "\n"
+        checksum = names.checksum(0, payload)
+        return payload + f"check {checksum}\n"
+
+
+def number(token: str) -> Result[int64, str]:
+    value = names.natural(token)
+    if value < 0:
+        return Result.Err("corrupt")
+    canonical = f"{value}"
+    if token != canonical:
+        return Result.Err("corrupt")
+    return Result.Ok(value)
+
+
+def second_parent(token: str, child: int64) -> Result[int64, str]:
+    if token == "-1":
+        return Result.Ok(-1)
+    id = try number(token)
+    if id == 0 or id >= child:
+        return Result.Err("corrupt")
+    return Result.Ok(id)
+
+
+def split(row: str, kind: str, count: int64) -> Result[list[str], str]:
+    fields = row.split(" ")
+    if fields.len() != count or fields.is_empty():
+        return Result.Err("corrupt")
+    if fields[0] != kind:
+        return Result.Err("corrupt")
+    for field in fields:
+        if field == "":
+            return Result.Err("corrupt")
+    if " ".join(fields) != row:
+        return Result.Err("corrupt")
+    return Result.Ok(fields)
+
+
+def validate(rows: list[str]) -> Result[None, str]:
+    if rows.len() < 5 or rows[0] != "REVISION 1":
+        return Result.Err("corrupt")
+    last = rows.len() - 1
+    check = try split(rows[last], "check", 2)
+    expected = try number(check[1])
+    mut actual = 0
+    for index in range(last):
+        invariant 0 <= actual and actual < 1000000007
+        actual = names.checksum(actual, rows[index])
+        actual = names.checksum(actual, "\n")
+    if actual != expected:
+        return Result.Err("corrupt")
+    return Result.Ok(None)
+
+
+class Decoder:
+    rows: list[str]
+    position: int64
+
+    def remaining(self) -> int64:
+        return self.rows.len() - 1 - self.position
+
+    def next(mut self, kind: str, count: int64) -> Result[list[str], str]:
+        if self.remaining() <= 0:
+            return Result.Err("corrupt")
+        fields = try split(self.rows[self.position], kind, count)
+        self.position += 1
+        return Result.Ok(fields)
+
+    def quantity(mut self, kind: str) -> Result[int64, str]:
+        fields = try self.next(kind, 2)
+        count = try number(fields[1])
+        if count > self.remaining():
+            return Result.Err("corrupt")
+        return Result.Ok(count)
+
+    def read_blob(mut self, id: int64) -> Result[str, str]:
+        fields = try self.next("blob", 3)
+        serial = try number(fields[1])
+        if serial != id:
+            return Result.Err("corrupt")
+        if not names.contents(fields[2]):
+            return Result.Err("corrupt")
+        return Result.Ok(fields[2].clone())
+
+    def pool(mut self) -> Result[Pool, str]:
+        count = try self.quantity("blobs")
+        mut pool = objects.empty_pool()
+        mut previous = ""
+        for index in range(count):
+            id = index + 1
+            text = try self.read_blob(id)
+            if text <= previous:
+                return Result.Err("corrupt")
+            if pool.intern(text) != id:
+                return Result.Err("corrupt")
+            previous = text
+        return Result.Ok(pool)
+
+    def files(mut self, count: int64, pool: Pool) -> Result[Tree, str]:
+        if count > self.remaining():
+            return Result.Err("corrupt")
+        mut tree = objects.empty_tree()
+        mut previous = ""
+        for _ in range(count):
+            fields = try self.next("file", 3)
+            path = fields[1].clone()
+            if not names.path(path) or path <= previous:
+                return Result.Err("corrupt")
+            id = try number(fields[2])
+            if not pool.valid(id):
+                return Result.Err("corrupt")
+            tree.put(path, id)
+            previous = path
+        return Result.Ok(tree)
+
+    def commit(mut self, id: int64, pool: Pool) -> Result[Commit, str]:
+        fields = try self.next("commit", 6)
+        serial = try number(fields[1])
+        if serial != id:
+            return Result.Err("corrupt")
+        first = try number(fields[2])
+        if first >= id:
+            return Result.Err("corrupt")
+        second = try second_parent(fields[3], id)
+        if first == second:
+            return Result.Err("corrupt")
+        message = fields[4].clone()
+        if not names.word(message):
+            return Result.Err("corrupt")
+        count = try number(fields[5])
+        tree = try self.files(count, pool)
+        return Result.Ok(
+            Commit(
+                first=first,
+                second=second,
+                message=message,
+                tree=tree,
+            )
+        )
+
+    def history(mut self, pool: Pool) -> Result[list[Commit], str]:
+        count = try self.quantity("commits")
+        mut history = [objects.root()]
+        for index in range(count):
+            item = try self.commit(index + 1, pool)
+            history.append(item)
+        return Result.Ok(history)
+
+    def tip(mut self, count: int64) -> Result[int64, str]:
+        fields = try self.next("tip", 2)
+        id = try number(fields[1])
+        if id >= count or self.remaining() != 0:
+            return Result.Err("corrupt")
+        return Result.Ok(id)
+
+    def decode(mut self) -> Result[Bundle, str]:
+        pool = try self.pool()
+        history = try self.history(pool)
+        tip = try self.tip(history.len())
+        return Result.Ok(Bundle(pool=pool, history=history, tip=tip))
+
+
+def records(text: str) -> Result[list[str], str]:
+    if not text.ends_with("\n"):
+        return Result.Err("corrupt")
+    bytes = text.to_bytes()
+    if bytes.is_empty():
+        return Result.Err("corrupt")
+    end = bytes.len() - 1
+    match own str.from_bytes(bytes[0:end]):
+        case Result.Ok(body):
+            return Result.Ok(body.split("\n"))
+        case Result.Err(_):
+            return Result.Err("corrupt")
+
+
+def decode(text: str) -> Result[Bundle, str]:
+    rows = try records(text)
+    try validate(rows)
+    mut reader = Decoder(rows=rows, position=1)
+    bundle = try reader.decode()
+    try bundle.verify()
+    return Result.Ok(bundle)
+
+
+def path(directory: str, name: str) -> Result[str, str]:
+    if not names.reference(name):
+        return Result.Err("name")
+    return Result.Ok(f"{directory}/{name}.bundle")
+
+
+def read(directory: str, name: str) -> Result[Bundle, str]:
+    source = try path(directory, name)
+    if not fs.exists(source):
+        return Result.Err("missing")
+    match own fs.read_to_string(source):
+        case Result.Ok(text):
+            return decode(text)
+        case Result.Err(_):
+            return Result.Err("corrupt")
+
+
+def written(result: own Result[None, io.Error]) -> Result[None, str]:
+    match own result:
+        case Result.Ok(_):
+            return Result.Ok(None)
+        case Result.Err(_):
+            return Result.Err("io")
+
+
+def write(path: str, bundle: Bundle) -> Result[None, str]:
+    mut encoder = Encoder(rows=[])
+    text = encoder.encode(bundle)
+    temp = path + ".tmp"
+    try written(fs.write_bytes(temp, text.to_bytes()))
+    return written(fs.rename(temp, path))
+
+
+public def export_bundle(
+    directory: str,
+    store: Store,
+    revision: str,
+    name: str,
+) -> Result[str, str]:
+    target = try path(directory, name)
+    id = try store.revision(revision)
+    bundle = portable.extract(store, id)
+    try bundle.verify()
+    try write(target, bundle)
+    return Result.Ok(bundle.summary())
+
+
+public def inspect(directory: str, name: str) -> Result[str, str]:
+    bundle = try read(directory, name)
+    return Result.Ok(bundle.summary())
+
+
+public def import_bundle(
+    directory: str,
+    store: mut Store,
+    name: str,
+    branch: str,
+) -> Result[str, str]:
+    try store.available(branch)
+    bundle = try read(directory, name)
+    return portable.install(store, bundle, branch)

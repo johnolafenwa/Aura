@@ -1,0 +1,158 @@
+# Check an explicit checkpoint against the live repository before
+# switching the session to the reopened state. A valid pack alone cannot
+# detect a serializer that drops a branch, stage or conflict.
+import integrity
+import packreader
+import packwriter
+from objects import Commit
+from objects import Pool
+from objects import Tree
+from repository import Merge
+from repository import Shelf
+from repository import Store
+
+
+def contents(before: Pool, after: Pool) -> Result[None, str]:
+    if before.size() != after.size():
+        return Result.Err("blob-count")
+    for index in range(before.texts.len()):
+        if before.texts[index] != after.texts[index]:
+            return Result.Err("blob-text")
+        # Check the reverse map for unreferenced content too. A later
+        # write of the same text must recover its original identity.
+        id = after.lookup(before.texts[index])
+        if id != index + 1:
+            return Result.Err("blob-index")
+    return Result.Ok(None)
+
+
+def files(before: Tree, after: Tree) -> Result[None, str]:
+    if before.size() != after.size():
+        return Result.Err("file-count")
+    for path in before.files.keys():
+        if not after.has(path):
+            return Result.Err("file-name")
+        left = before.find(path)
+        right = after.find(path)
+        if left != right:
+            return Result.Err("file-content")
+    return Result.Ok(None)
+
+
+def commit(before: Commit, after: Commit) -> Result[None, str]:
+    if before.first != after.first:
+        return Result.Err("parent")
+    if before.second != after.second:
+        return Result.Err("merge-parent")
+    if before.message != after.message:
+        return Result.Err("message")
+    return files(before.tree, after.tree)
+
+
+def history(before: list[Commit], after: list[Commit]) -> Result[None, str]:
+    if before.len() != after.len():
+        return Result.Err("commit-count")
+    # Comparing by position checks that numeric revisions keep their
+    # meaning, even for commits outside the current reference graph.
+    for id in range(len(before)):
+        try commit(before[id], after[id])
+    return Result.Ok(None)
+
+
+def targets(before: dict[str, int64], after: dict[str, int64]) -> Result[None, str]:
+    if before.len() != after.len():
+        return Result.Err("ref-count")
+    for name in before.keys():
+        if name not in after:
+            return Result.Err("ref-name")
+        if before[name] != after[name]:
+            return Result.Err("ref-target")
+    return Result.Ok(None)
+
+
+def references(before: Store, after: Store) -> Result[None, str]:
+    if before.current != after.current:
+        return Result.Err("branch")
+    try targets(before.branches, after.branches)
+    try targets(before.tags, after.tags)
+    if before.head() != after.head():
+        return Result.Err("tip")
+    return Result.Ok(None)
+
+
+def shelf(before: Shelf, after: Shelf) -> Result[None, str]:
+    if before.base != after.base:
+        return Result.Err("shelf-base")
+    try files(before.index, after.index)
+    return files(before.work, after.work)
+
+
+def saved(
+    before: dict[str, Shelf],
+    after: dict[str, Shelf],
+) -> Result[None, str]:
+    if before.len() != after.len():
+        return Result.Err("shelf-count")
+    for name in before.keys():
+        if name not in after:
+            return Result.Err("shelf-name")
+        try shelf(before[name], after[name])
+    return Result.Ok(None)
+
+
+def operation(before: Merge, after: Merge) -> Result[None, str]:
+    if before.base != after.base:
+        return Result.Err("merge-base")
+    if before.incoming != after.incoming:
+        return Result.Err("incoming")
+    if before.conflicts.len() != after.conflicts.len():
+        return Result.Err("conflict-count")
+    for path in before.conflicts:
+        if not after.active(path):
+            return Result.Err("conflict-path")
+    return Result.Ok(None)
+
+
+def resolution_inputs(before: Store, after: Store) -> Result[None, str]:
+    # Check the source versions that will be offered by resolve after
+    # restarting. The work file can already contain manual edits.
+    if not before.merge.pending():
+        return Result.Ok(None)
+    base = before.merge.base
+    head = before.head()
+    incoming = before.merge.incoming
+    for path in before.merge.conflicts:
+        original = before.history[base].blob(path)
+        local = before.history[head].blob(path)
+        remote = before.history[incoming].blob(path)
+        if original != after.history[after.merge.base].blob(path):
+            return Result.Err("conflict-base")
+        if local != after.history[after.head()].blob(path):
+            return Result.Err("conflict-ours")
+        if remote != after.history[after.merge.incoming].blob(path):
+            return Result.Err("conflict-theirs")
+    return Result.Ok(None)
+
+
+def workspace(before: Store, after: Store) -> Result[None, str]:
+    try files(before.index, after.index)
+    try files(before.work, after.work)
+    try saved(before.shelves, after.shelves)
+    try operation(before.merge, after.merge)
+    return resolution_inputs(before, after)
+
+
+def compare(before: Store, after: Store) -> Result[None, str]:
+    try contents(before.pool, after.pool)
+    try history(before.history, after.history)
+    try references(before, after)
+    try workspace(before, after)
+    return Result.Ok(None)
+
+
+public def reopen(directory: str, store: Store) -> Result[Store, str]:
+    try integrity.verify(store)
+    try packwriter.save(store, directory)
+    reopened = try packreader.load(directory)
+    try compare(store, reopened)
+    return Result.Ok(reopened)

@@ -631,3 +631,34 @@ A configurable timeout would help with this case.
 | Program | Category | Aura | Ordinary Rust | Expert Rust | Check |
 | --- | --- | ---: | ---: | ---: | --- |
 | `document_layout` | text | >28,980,000 | 186.8 | 79.8 | Pass |
+
+### Revision Store
+
+The 5,008 Aura lines implement history, branches, staging, shelves,
+line alignment, merging, replay, path and history predicates, storage
+and portable bundles. The tests include a byte-exact portable archive,
+missing and invalid objects, recovery of pending conflicts, atomic
+failure on a replay conflict and six generated inputs. A separate
+100-commit trace checked 807 replies against a Python alignment model.
+The first fast-forward fixture after squash assumed that the replaced
+first commit was still an ancestor. The corrected setup starts at root.
+
+Plain build proved 70 of 70 contract checks. Full verification across
+25 files proved 349 of 569 checks. The remaining 220 stay at runtime.
+The verifier cannot infer all object IDs, bounds or arithmetic ranges.
+Six checks depend on sorted keys, comprehensions, split or byte
+conversion that it does not model.
+
+Both versions use the repository calls directly. The ordinary Rust
+store also interns blobs, copies full snapshots, follows parents by
+descending ID, computes line alignment by dynamic programming and
+persists all snapshots as text. The first Rust driver formatted commands
+in the timed loop. It was changed to use the typed operations with the
+same inputs as Aura. Expert Rust shares sorted snapshots until a write
+and stores differences from first parents.
+
+The Python model matched the medium result for 2,000 rounds.
+
+| Program | Category | Aura | Ordinary Rust | Expert Rust | Runs | Check |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| `revision_store` | storage | 15883.8 | 199.2 | 83.3 | 3 | Pass |

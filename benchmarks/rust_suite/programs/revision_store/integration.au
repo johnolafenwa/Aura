@@ -1,0 +1,351 @@
+# Merge plans do not intern text until the operation is known to succeed.
+# In particular, a failed pick cannot leave unreachable blobs behind.
+import ancestry
+import names
+import objects
+from objects import Pool
+from objects import Tree
+from repository import Merge
+from repository import Store
+
+
+def choose(base: int64, ours: int64, theirs: int64) -> int64:
+    """Return -1 for a change on both sides that needs closer inspection."""
+    requires base >= 0 and ours >= 0 and theirs >= 0
+    ensures result == -1 or result == ours or result == theirs
+    if ours == theirs:
+        return ours
+    if base == ours:
+        return theirs
+    if base == theirs:
+        return ours
+    return -1
+
+
+def line(base: str, ours: str, theirs: str) -> str:
+    if ours == theirs or base == theirs:
+        return ours.clone()
+    if base == ours:
+        return theirs.clone()
+    return ""
+
+
+def splice(
+    base: list[str],
+    ours: list[str],
+    theirs: list[str],
+) -> str:
+    if base.len() != ours.len() or base.len() != theirs.len():
+        return ""
+    mut result_lines: list[str] = []
+    for i in range(base.len()):
+        selected = line(base[i], ours[i], theirs[i])
+        if selected == "":
+            return ""
+        result_lines.append(selected)
+    return "|".join(result_lines)
+
+
+def combine(pool: Pool, base: int64, ours: int64, theirs: int64) -> str:
+    if base == 0 or ours == 0 or theirs == 0:
+        return ""
+    original = pool.lines(base)
+    left = pool.lines(ours)
+    right = pool.lines(theirs)
+    return splice(original, left, right)
+
+
+class Edit:
+    path: str
+    text: str
+
+
+class Plan:
+    tree: Tree
+    pending: list[Edit]
+    conflicts: set[str]
+
+    def path(
+        mut self,
+        pool: Pool,
+        path: str,
+        base: int64,
+        ours: int64,
+        theirs: int64,
+    ) -> Result[None, str]:
+        if base < 0 or ours < 0 or theirs < 0:
+            return Result.Err("corrupt")
+        selected = choose(base, ours, theirs)
+        if selected >= 0:
+            self.tree.put(path, selected)
+            return Result.Ok(None)
+        text = combine(pool, base, ours, theirs)
+        if text == "":
+            self.conflicts.add(path.clone())
+            self.tree.put(path, ours)
+        else:
+            self.pending.append(Edit(path=path.clone(), text=text))
+        return Result.Ok(None)
+
+    def prepare(
+        mut self,
+        pool: Pool,
+        base: Tree,
+        ours: Tree,
+        theirs: Tree,
+    ) -> Result[None, str]:
+        # A file deleted on both sides needs no output, so the union of
+        # the tips covers every file that can affect the resulting tree.
+        for path in objects.union(ours, theirs):
+            try self.path(
+                pool,
+                path,
+                base.find(path),
+                ours.find(path),
+                theirs.find(path),
+            )
+        return Result.Ok(None)
+
+    def install(mut self, store: mut Store):
+        for edit in self.pending:
+            id = store.pool.intern(edit.text)
+            self.tree.put(edit.path, id)
+        store.index = self.tree.copy()
+        store.work = self.tree.copy()
+
+
+def plan(store: Store, base: int64, ours: int64, theirs: int64) -> Result[Plan, str]:
+    mut output = Plan(
+        tree=objects.empty_tree(),
+        pending=[],
+        conflicts=set[str](),
+    )
+    try output.prepare(
+        store.pool,
+        store.history[base].tree,
+        store.history[ours].tree,
+        store.history[theirs].tree,
+    )
+    return Result.Ok(output)
+
+
+def divergent(
+    store: mut Store,
+    base: int64,
+    ours: int64,
+    theirs: int64,
+    message: str,
+) -> Result[str, str]:
+    mut changes = try plan(store, base, ours, theirs)
+    changes.install(store)
+    store.merge = Merge(
+        base=base,
+        incoming=theirs,
+        conflicts=changes.conflicts,
+    )
+    if not store.merge.conflicts.is_empty():
+        paths = store.merge.unresolved()
+        return Result.Ok(f"conflict {paths}")
+    id = try store.commit(message)
+    return Result.Ok(f"merge {id}")
+
+
+public def merge(store: mut Store, target: int64, message: str) -> Result[str, str]:
+    try store.require_clean()
+    if not names.word(message):
+        return Result.Err("text")
+    head = store.head()
+    base = ancestry.base(store.history, head, target)
+    if base < 0:
+        return Result.Err("corrupt")
+    if base == target:
+        return Result.Ok(f"unchanged {head}")
+    if base == head:
+        store.reset(target)
+        return Result.Ok(f"fast {target}")
+    return divergent(store, base, head, target, message)
+
+
+def apply(
+    store: mut Store,
+    base: int64,
+    target: int64,
+    message: str,
+) -> Result[str, str]:
+    head = store.head()
+    mut changes = try plan(store, base, head, target)
+    if not changes.conflicts.is_empty():
+        return Result.Err("conflict")
+    if changes.pending.is_empty() and changes.tree.same(store.index):
+        return Result.Err("empty")
+    changes.install(store)
+    id = try store.commit(message)
+    return Result.Ok(f"commit {id}")
+
+
+public def pick(store: mut Store, target: int64, message: str) -> Result[str, str]:
+    try store.require_clean()
+    if target == 0:
+        return Result.Err("root")
+    if not names.word(message):
+        return Result.Err("text")
+    parent = store.parent(target)
+    return apply(store, parent, target, message)
+
+
+public def revert(store: mut Store, target: int64, message: str) -> Result[str, str]:
+    try store.require_clean()
+    if target == 0:
+        return Result.Err("root")
+    if not names.word(message):
+        return Result.Err("text")
+    parent = store.parent(target)
+    return apply(store, target, parent, message)
+
+
+def shelf_plan(
+    store: Store,
+    base: int64,
+    head: int64,
+    tree: Tree,
+) -> Result[Plan, str]:
+    mut changes = Plan(
+        tree=objects.empty_tree(),
+        pending=[],
+        conflicts=set[str](),
+    )
+    try changes.prepare(
+        store.pool,
+        store.history[base].tree,
+        store.history[head].tree,
+        tree,
+    )
+    if not changes.conflicts.is_empty():
+        return Result.Err("conflict")
+    return Result.Ok(changes)
+
+
+def materialize(changes: mut Plan, pool: mut Pool):
+    for edit in changes.pending:
+        id = pool.intern(edit.text)
+        changes.tree.put(edit.path, id)
+
+
+public def unshelve(store: mut Store, name: str) -> Result[None, str]:
+    try store.require_clean()
+    if name not in store.shelves:
+        return Result.Err("missing")
+    head = store.head()
+    base = store.shelves[name].base
+    # Make both plans before storing either set of newly combined files.
+    mut staged = try shelf_plan(store, base, head, store.shelves[name].index)
+    mut working = try shelf_plan(store, base, head, store.shelves[name].work)
+    materialize(staged, store.pool)
+    materialize(working, store.pool)
+    store.index = staged.tree
+    store.work = working.tree
+    return Result.Ok(None)
+
+
+class Savepoint:
+    head: int64
+    commits: int64
+    blobs: int64
+
+    def rollback(self, store: mut Store):
+        store.reset(self.head)
+        while store.history.len() > self.commits:
+            _ = store.history.pop()
+        while store.pool.texts.len() > self.blobs:
+            discarded = store.pool.texts.pop()
+            _ = store.pool.identities.remove(discarded)
+
+
+def savepoint(store: Store) -> Savepoint:
+    return Savepoint(
+        head=store.head(),
+        commits=store.history.len(),
+        blobs=store.pool.size(),
+    )
+
+
+def linear(store: Store, head: int64, base: int64) -> Result[list[int64], str]:
+    mut current = head
+    mut selected: list[int64] = []
+    while current > base:
+        if store.history[current].second != -1:
+            return Result.Err("nonlinear")
+        selected.append(current)
+        current = store.parent(current)
+    if current != base:
+        return Result.Err("nonlinear")
+    return Result.Ok(selected)
+
+
+class Replay:
+    applied: int64
+    skipped: int64
+
+    def change(mut self, store: mut Store, id: int64) -> Result[None, str]:
+        message = store.history[id].message.clone()
+        match own pick(store, id, message):
+            case Result.Ok(_):
+                self.applied += 1
+            case Result.Err(reason):
+                if reason != "empty":
+                    return Result.Err(reason)
+                self.skipped += 1
+        return Result.Ok(None)
+
+    def run(mut self, store: mut Store, selected: list[int64]) -> Result[None, str]:
+        mut remaining = selected.len()
+        while remaining > 0:
+            invariant 0 <= remaining and remaining <= len(selected)
+            decreases remaining
+            remaining -= 1
+            id = selected[remaining]
+            try self.change(store, id)
+        return Result.Ok(None)
+
+    def report(self, id: int64) -> str:
+        return f"rebased {id} applied={self.applied} skipped={self.skipped}"
+
+
+def replay(store: mut Store, target: int64, selected: list[int64]) -> Result[str, str]:
+    point = savepoint(store)
+    store.reset(target)
+    mut replay = Replay(applied=0, skipped=0)
+    match own replay.run(store, selected):
+        case Result.Ok(_):
+            return Result.Ok(replay.report(store.head()))
+        case Result.Err(reason):
+            point.rollback(store)
+            return Result.Err(reason)
+
+
+public def rebase(store: mut Store, target: int64) -> Result[str, str]:
+    try store.require_clean()
+    head = store.head()
+    base = ancestry.base(store.history, head, target)
+    if base < 0:
+        return Result.Err("corrupt")
+    if base == target:
+        return Result.Ok(f"unchanged {head}")
+    if base == head:
+        store.reset(target)
+        return Result.Ok(f"fast {target}")
+    selected = try linear(store, head, base)
+    return replay(store, target, selected)
+
+
+public def needs_resolution(
+    pool: Pool,
+    base: int64,
+    ours: int64,
+    theirs: int64,
+) -> bool:
+    if base == ours or base == theirs or ours == theirs:
+        return false
+    if base == 0 or ours == 0 or theirs == 0:
+        return true
+    return combine(pool, base, ours, theirs) == ""

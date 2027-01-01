@@ -1,0 +1,92 @@
+# Always read the three immutable inputs. Running markers twice must
+# not include the output of the first invocation as one side of the merge.
+import names
+from objects import Pool
+from repository import Store
+
+
+def display(pool: Pool, id: int64) -> str:
+    if id == 0:
+        return ":"
+    return pool.content(id)
+
+
+class FileVersions:
+    base: int64
+    ours: int64
+    theirs: int64
+
+    def render(self, pool: Pool) -> str:
+        base = display(pool, self.base)
+        ours = display(pool, self.ours)
+        theirs = display(pool, self.theirs)
+        return f"base={base} ours={ours} theirs={theirs}"
+
+
+def versions(store: Store, path: str) -> Result[FileVersions, str]:
+    try names.checked_path(path)
+    if not store.merge.active(path):
+        return Result.Err("missing")
+    before = store.merge.base
+    incoming = store.merge.incoming
+    current = store.head()
+    if not store.in_history(before) or not store.in_history(incoming):
+        return Result.Err("corrupt")
+    base = store.history[before].blob(path)
+    ours = store.history[current].blob(path)
+    theirs = store.history[incoming].blob(path)
+    return Result.Ok(
+        FileVersions(
+            base=base,
+            ours=ours,
+            theirs=theirs,
+        )
+    )
+
+
+class Document:
+    lines: list[str]
+
+    def append(mut self, contents: list[str]) -> Result[None, str]:
+        if contents.len() > 256 - self.lines.len():
+            return Result.Err("range")
+        for line in contents:
+            self.lines.append(line.clone())
+        return Result.Ok(None)
+
+    def section(
+        mut self,
+        header: str,
+        pool: Pool,
+        id: int64,
+    ) -> Result[None, str]:
+        if self.lines.len() >= 256:
+            return Result.Err("range")
+        self.lines.append(header.clone())
+        if id != 0:
+            if not pool.valid(id):
+                return Result.Err("corrupt")
+            lines = pool.lines(id)
+            try self.append(lines)
+        return Result.Ok(None)
+
+    def build(mut self, pool: Pool, sides: FileVersions) -> Result[str, str]:
+        try self.section("OURS", pool, sides.ours)
+        try self.section("BASE", pool, sides.base)
+        try self.section("THEIRS", pool, sides.theirs)
+        if self.lines.len() >= 256:
+            return Result.Err("range")
+        self.lines.append("END")
+        return Result.Ok("|".join(self.lines))
+
+
+public def describe(store: Store, path: str) -> Result[str, str]:
+    sides = try versions(store, path)
+    return Result.Ok(sides.render(store.pool))
+
+
+public def markers(store: mut Store, path: str) -> Result[None, str]:
+    sides = try versions(store, path)
+    mut document = Document(lines=[])
+    contents = try document.build(store.pool, sides)
+    return store.write(path, contents)

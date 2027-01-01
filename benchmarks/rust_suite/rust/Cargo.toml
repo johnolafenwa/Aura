@@ -839,5 +839,13 @@ path = "../programs/document_layout/ordinary.rs"
 name = "document_layout_expert"
 path = "../programs/document_layout/expert.rs"
 
+[[bin]]
+name = "revision_store_ordinary"
+path = "../programs/revision_store/ordinary.rs"
+
+[[bin]]
+name = "revision_store_expert"
+path = "../programs/revision_store/expert.rs"
+
 # Not a member of the Aura workspace.
 [workspace]

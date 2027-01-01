@@ -1,0 +1,273 @@
+# Load into independent state. A bad pack never partially replaces an
+# existing repository. All object numbers are checked before traversal.
+import fs
+import integrity
+import names
+import objects
+import repository
+from objects import Commit
+from objects import Pool
+from objects import Tree
+from repository import Merge
+from repository import Shelf
+from repository import Store
+
+
+def natural(token: str) -> Result[int64, str]:
+    value = names.natural(token)
+    if value < 0:
+        return Result.Err("corrupt")
+    if f"{value}" != token:
+        return Result.Err("corrupt")
+    return Result.Ok(value)
+
+
+def parent(token: str) -> Result[int64, str]:
+    if token == "-1":
+        return Result.Ok(-1)
+    return natural(token)
+
+
+def components(row: str, expected: str, width: int64) -> Result[list[str], str]:
+    fields = row.split(" ")
+    if fields.is_empty() or fields.len() != width:
+        return Result.Err("corrupt")
+    if fields[0] != expected:
+        return Result.Err("corrupt")
+    for field in fields:
+        if field == "":
+            return Result.Err("corrupt")
+    if " ".join(fields) != row:
+        return Result.Err("corrupt")
+    return Result.Ok(fields)
+
+
+def header(rows: list[str]) -> Result[None, str]:
+    if rows.len() < 2:
+        return Result.Err("corrupt")
+    fields = try components(rows[0], "revision-store", 4)
+    if fields[1] != "1":
+        return Result.Err("corrupt")
+    count = try natural(fields[2])
+    if count != rows.len() - 1:
+        return Result.Err("corrupt")
+    expected = try natural(fields[3])
+    mut checksum = 0
+    for index in range(1, len(rows)):
+        invariant 0 <= checksum and checksum < 1000000007
+        if index > 1:
+            checksum = names.checksum(checksum, "\n")
+        checksum = names.checksum(checksum, rows[index])
+    if checksum != expected:
+        return Result.Err("corrupt")
+    return Result.Ok(None)
+
+
+class Reader:
+    rows: list[str]
+    cursor: int64
+
+    def fields(mut self, kind: str, width: int64) -> Result[list[str], str]:
+        if self.cursor < 0 or self.cursor >= self.rows.len():
+            return Result.Err("corrupt")
+        fields = try components(self.rows[self.cursor], kind, width)
+        self.cursor += 1
+        return Result.Ok(fields)
+
+    def count(mut self, kind: str) -> Result[int64, str]:
+        fields = try self.fields(kind, 2)
+        count = try natural(fields[1])
+        if count > len(self.rows) - self.cursor:
+            return Result.Err("corrupt")
+        return Result.Ok(count)
+
+    def blob(mut self, pool: mut Pool, id: int64) -> Result[None, str]:
+        fields = try self.fields("blob", 3)
+        actual = try natural(fields[1])
+        if actual != id:
+            return Result.Err("corrupt")
+        if not names.contents(fields[2]):
+            return Result.Err("corrupt")
+        stored = pool.intern(fields[2])
+        if stored != id:
+            return Result.Err("corrupt")
+        return Result.Ok(None)
+
+    def pool(mut self) -> Result[Pool, str]:
+        count = try self.count("blobs")
+        mut pool = objects.empty_pool()
+        for index in range(count):
+            try self.blob(pool, index + 1)
+        return Result.Ok(pool)
+
+    def file(
+        mut self,
+        tree: mut Tree,
+        pool: Pool,
+        previous: str,
+    ) -> Result[str, str]:
+        fields = try self.fields("file", 3)
+        path = fields[1].clone()
+        # The writer sorts every snapshot. Check ordering before inserting
+        # in the map, since that would lose evidence of duplicate entries.
+        if not names.path(path) or path <= previous:
+            return Result.Err("corrupt")
+        blob = try natural(fields[2])
+        if not pool.valid(blob):
+            return Result.Err("corrupt")
+        tree.put(path, blob)
+        return Result.Ok(path)
+
+    def snapshot(mut self, kind: str, pool: Pool) -> Result[Tree, str]:
+        count = try self.count(kind)
+        mut tree = objects.empty_tree()
+        mut previous = ""
+        for _ in range(count):
+            previous = try self.file(tree, pool, previous)
+        return Result.Ok(tree)
+
+    def commit(mut self, expected: int64, pool: Pool) -> Result[Commit, str]:
+        fields = try self.fields("commit", 5)
+        id = try natural(fields[1])
+        if id != expected:
+            return Result.Err("corrupt")
+        first = try parent(fields[2])
+        second = try parent(fields[3])
+        if first >= id or second >= id:
+            return Result.Err("corrupt")
+        if id != 0 and first < 0:
+            return Result.Err("corrupt")
+        if not names.word(fields[4]):
+            return Result.Err("corrupt")
+        tree = try self.snapshot("tree", pool)
+        return Result.Ok(
+            Commit(
+                first=first,
+                second=second,
+                message=fields[4].clone(),
+                tree=tree,
+            )
+        )
+
+    def history(mut self, pool: Pool) -> Result[list[Commit], str]:
+        count = try self.count("history")
+        if count == 0:
+            return Result.Err("corrupt")
+        mut history: list[Commit] = []
+        for id in range(count):
+            commit = try self.commit(id, pool)
+            history.append(commit)
+        return Result.Ok(history)
+
+    def refs(mut self, kind: str, limit: int64) -> Result[dict[str, int64], str]:
+        count = try self.count(kind)
+        mut refs: dict[str, int64] = {}
+        for _ in range(count):
+            fields = try self.fields("ref", 3)
+            name = fields[1].clone()
+            if name in refs or not names.reference(name):
+                return Result.Err("corrupt")
+            target = try natural(fields[2])
+            if target >= limit:
+                return Result.Err("corrupt")
+            refs[name] = target
+        return Result.Ok(refs)
+
+    def current(mut self, refs: dict[str, int64]) -> Result[str, str]:
+        fields = try self.fields("current", 2)
+        if fields[1] not in refs:
+            return Result.Err("corrupt")
+        return Result.Ok(fields[1].clone())
+
+    def conflicts(mut self, count: int64) -> Result[set[str], str]:
+        if count > self.rows.len() - self.cursor:
+            return Result.Err("corrupt")
+        mut paths = set[str]()
+        for _ in range(count):
+            row = try self.fields("conflict", 2)
+            path = row[1].clone()
+            if not names.path(path) or path in paths:
+                return Result.Err("corrupt")
+            paths.add(path)
+        return Result.Ok(paths)
+
+    def merge(mut self) -> Result[Merge, str]:
+        fields = try self.fields("merge", 4)
+        base = try parent(fields[1])
+        incoming = try parent(fields[2])
+        count = try natural(fields[3])
+        conflicts = try self.conflicts(count)
+        return Result.Ok(
+            Merge(
+                base=base,
+                incoming=incoming,
+                conflicts=conflicts,
+            )
+        )
+
+    def shelves(mut self, pool: Pool, limit: int64) -> Result[dict[str, Shelf], str]:
+        count = try self.count("shelves")
+        mut entries: dict[str, Shelf] = {}
+        for _ in range(count):
+            fields = try self.fields("shelf", 3)
+            name = fields[1].clone()
+            if not names.reference(name) or name in entries:
+                return Result.Err("corrupt")
+            base = try natural(fields[2])
+            if base >= limit:
+                return Result.Err("corrupt")
+            index = try self.snapshot("index", pool)
+            work = try self.snapshot("work", pool)
+            entries[name] = Shelf(base=base, index=index, work=work)
+        return Result.Ok(entries)
+
+    def end(mut self) -> Result[None, str]:
+        try self.fields("end", 1)
+        if self.cursor != self.rows.len():
+            return Result.Err("corrupt")
+        return Result.Ok(None)
+
+    def repository(mut self) -> Result[Store, str]:
+        pool = try self.pool()
+        history = try self.history(pool)
+        branches = try self.refs("branches", history.len())
+        tags = try self.refs("tags", history.len())
+        current = try self.current(branches)
+        index = try self.snapshot("index", pool)
+        work = try self.snapshot("work", pool)
+        merge = try self.merge()
+        shelves = try self.shelves(pool, history.len())
+        try self.end()
+        return Result.Ok(
+            Store(
+                shelves=shelves,
+                pool=pool,
+                history=history,
+                branches=branches,
+                tags=tags,
+                current=current,
+                index=index,
+                work=work,
+                merge=merge,
+            )
+        )
+
+
+def deserialize(text: str) -> Result[Store, str]:
+    rows = text.split("\n")
+    try header(rows)
+    mut reader = Reader(rows=rows, cursor=1)
+    store = try reader.repository()
+    try integrity.verify(store)
+    return Result.Ok(store)
+
+
+public def load(directory: str) -> Result[Store, str]:
+    path = f"{directory}/store.pack"
+    if not fs.exists(path):
+        return Result.Ok(repository.fresh())
+    match own fs.read_to_string(path):
+        case Result.Ok(text):
+            return deserialize(text)
+        case Result.Err(_):
+            return Result.Err("corrupt")

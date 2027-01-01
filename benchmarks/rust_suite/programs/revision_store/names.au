@@ -1,0 +1,126 @@
+# Validate virtual filenames and the literal fields in a repository.
+# Host filesystem paths are handled only by the pack reader and writer.
+
+
+def letter(byte: uint8) -> bool:
+    return (65 <= byte and byte <= 90) or (97 <= byte and byte <= 122)
+
+
+def digit(byte: uint8) -> bool:
+    return 48 <= byte and byte <= 57
+
+
+def identifier(byte: uint8) -> bool:
+    return letter(byte) or digit(byte) or byte == 95 or byte == 45
+
+
+public def reference(name: str) -> bool:
+    if name == "HEAD":
+        return false
+    data = name.to_bytes()
+    if data.is_empty():
+        return false
+    if not letter(data[0]):
+        return false
+    for byte in data:
+        if not identifier(byte):
+            return false
+    return true
+
+
+public def word(text: str) -> bool:
+    if text == "":
+        return false
+    for byte in text.to_bytes():
+        if not identifier(byte) and byte != 46:
+            return false
+    return true
+
+
+public def path(text: str) -> bool:
+    if text == "" or text.starts_with("/") or text.ends_with("/"):
+        return false
+    for part in text.split("/"):
+        if part == "." or part == "..":
+            return false
+        if not word(part):
+            return false
+    return true
+
+
+public def contents(text: str) -> bool:
+    if text == "" or text.starts_with("|") or text.ends_with("|"):
+        return false
+    lines = text.split("|")
+    if len(lines) > 256:
+        return false
+    for line in lines:
+        if not word(line):
+            return false
+    return true
+
+
+public def natural(text: str) -> int64:
+    """Use -1 for a missing, malformed or out of range number."""
+    ensures result >= -1
+    if text == "":
+        return -1
+    for byte in text.to_bytes():
+        if not digit(byte):
+            return -1
+    match parse_int64(text):
+        case Result.Ok(value):
+            if value >= 0:
+                return value
+            return -1
+        case Result.Err(_):
+            return -1
+
+
+public def joined(items: list[str]) -> str:
+    if items.is_empty():
+        return "-"
+    return ",".join(items)
+
+
+public def numbers(items: list[int64]) -> str:
+    mut tokens: list[str] = []
+    for item in items:
+        tokens.append(f"{item}")
+    return joined(tokens)
+
+
+public def nameset(keys: set[str]) -> str:
+    mut tokens = [key.clone() for key in keys]
+    tokens.sort()
+    return joined(tokens)
+
+
+public def list_refs(refs: dict[str, int64]) -> str:
+    mut pairs: list[str] = []
+    for name in sorted(refs.keys()):
+        target = refs[name]
+        pairs.append(f"{name}:{target}")
+    return joined(pairs)
+
+
+public def checked_path(text: str) -> Result[None, str]:
+    if not path(text):
+        return Result.Err("path")
+    return Result.Ok(None)
+
+
+public def selector(text: str) -> Result[None, str]:
+    if text != "*":
+        try checked_path(text)
+    return Result.Ok(None)
+
+
+public def checksum(start: int64, text: str) -> int64:
+    requires 0 <= start and start < 1000000007
+    ensures 0 <= result and result < 1000000007
+    mut value = start
+    for byte in text.to_bytes():
+        invariant 0 <= value and value < 1000000007
+        value = (value * 31 + (byte as int64)) % 1000000007
+    return value

@@ -3359,6 +3359,43 @@
           "licence": "MIT"
         }
       }
+    },
+    "revision_store": {
+      "tier": "application",
+      "category": "storage",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "101",
+          "{workdir}"
+        ],
+        "small": [
+          "240",
+          "{workdir}"
+        ],
+        "medium": [
+          "2000",
+          "{workdir}"
+        ],
+        "large": [
+          "10000",
+          "{workdir}"
+        ]
+      },
+      "expected": "revision_store rounds=101 commits=304 blobs=319 files=101 added=101 removed=101 checksum=885144709",
+      "rust": {
+        "ordinary": {
+          "bin": "revision_store_ordinary",
+          "source": "Written here from SPEC.md, the same methods as the Aura version",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "revision_store_expert",
+          "source": "Written here from SPEC.md, sorted copy-on-write snapshots and a first-parent delta pack",
+          "licence": "MIT"
+        }
+      }
     }
   }
 }

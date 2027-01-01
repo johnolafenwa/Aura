@@ -1,0 +1,345 @@
+# Parse script lines into commands with fixed arity before dispatch.
+# Revision names stay symbolic until execution, since earlier commands
+# may create a reference, move it, or replace the open store.
+import names
+
+
+public enum Change:
+    Track(rules: str)
+    Markers(path: str)
+    Write(path: str, contents: str)
+    Remove(path: str)
+    Move(source: str, destination: str)
+    Copy(source: str, destination: str)
+    Stage(path: str)
+    Unstage(path: str)
+    Restore(path: str)
+    Commit(message: str)
+    Amend(message: str)
+    Hunks(path: str)
+    Select(path: str, numbers: str)
+    Undo(path: str, numbers: str)
+    Apply(path: str, patch: str)
+    Unapply(path: str, patch: str)
+
+
+public enum Reference:
+    Branch(name: str, revision: str)
+    Tag(name: str, revision: str)
+    Switch(name: str)
+    Drop(name: str)
+    Reset(revision: str)
+    Soft(revision: str)
+    Shelve(name: str)
+    Unshelve(name: str)
+    Discard(name: str)
+
+
+public enum Integration:
+    Merge(revision: str, message: str)
+    Resolve(path: str, side: str)
+    Pick(revision: str, message: str)
+    Revert(revision: str, message: str)
+    Rebase(revision: str)
+    Squash(count: int64, message: str)
+    Abort
+
+
+public enum Files:
+    Find(revision: str, rules: str)
+    Directory(revision: str, path: str)
+    Conflict(path: str)
+    Cat(revision: str, path: str)
+    List(revision: str, prefix: str)
+    Grep(revision: str, word: str)
+    Size(revision: str, prefix: str)
+    Digest(revision: str)
+    Duplicates(revision: str)
+    Diff(left: str, right: str)
+    Patch(left: str, right: str, path: str)
+    Renames(left: str, right: str)
+
+
+public enum History:
+    Log(revision: str, count: int64)
+    Changes(revision: str, path: str)
+    Blame(revision: str, path: str)
+    Between(left: str, right: str)
+    Ancestor(left: str, right: str)
+    Base(left: str, right: str)
+    Inspect(revision: str)
+    Stats(revision: str)
+    Query(revision: str, expression: str)
+    Churn(revision: str, prefix: str, count: int64)
+    Bisect(good: str, bad: str, path: str)
+
+
+public enum Status:
+    Changes
+    Branches
+    Tags
+    Shelves
+    Conflicts
+    Verify
+    Reachable
+
+
+public enum Transfer:
+    Export(revision: str, name: str)
+    Import(name: str, branch: str)
+    Bundle(name: str)
+    Checkpoint
+
+
+public enum Command:
+    Change(action: Change)
+    Reference(action: Reference)
+    Integration(action: Integration)
+    Files(action: Files)
+    History(action: History)
+    Status(action: Status)
+    Transfer(action: Transfer)
+
+
+def no_arguments(verb: str) -> Result[Command, str]:
+    match verb:
+        case "status":
+            return Result.Ok(Command.Status(Status.Changes))
+        case "branches":
+            return Result.Ok(Command.Status(Status.Branches))
+        case "tags":
+            return Result.Ok(Command.Status(Status.Tags))
+        case "shelves":
+            return Result.Ok(Command.Status(Status.Shelves))
+        case "conflicts":
+            return Result.Ok(Command.Status(Status.Conflicts))
+        case "verify":
+            return Result.Ok(Command.Status(Status.Verify))
+        case "reachable":
+            return Result.Ok(Command.Status(Status.Reachable))
+        case "abort":
+            return Result.Ok(Command.Integration(Integration.Abort))
+        case "checkpoint":
+            return Result.Ok(Command.Transfer(Transfer.Checkpoint))
+        case _:
+            return Result.Err("command")
+
+
+def one_argument(verb: str, value: str) -> Result[Command, str]:
+    match verb:
+        case "track":
+            return Result.Ok(Command.Change(Change.Track(value.clone())))
+        case "conflict":
+            try names.checked_path(value)
+            return Result.Ok(Command.Files(Files.Conflict(value.clone())))
+        case "markers":
+            try names.checked_path(value)
+            return Result.Ok(Command.Change(Change.Markers(value.clone())))
+        case "remove":
+            try names.checked_path(value)
+            return Result.Ok(Command.Change(Change.Remove(value.clone())))
+        case "stage":
+            try names.selector(value)
+            return Result.Ok(Command.Change(Change.Stage(value.clone())))
+        case "unstage":
+            try names.selector(value)
+            return Result.Ok(Command.Change(Change.Unstage(value.clone())))
+        case "restore":
+            try names.selector(value)
+            return Result.Ok(Command.Change(Change.Restore(value.clone())))
+        case "commit":
+            return Result.Ok(Command.Change(Change.Commit(value.clone())))
+        case "amend":
+            return Result.Ok(Command.Change(Change.Amend(value.clone())))
+        case "hunks":
+            try names.checked_path(value)
+            return Result.Ok(Command.Change(Change.Hunks(value.clone())))
+        case "switch":
+            return Result.Ok(Command.Reference(Reference.Switch(value.clone())))
+        case "drop":
+            return Result.Ok(Command.Reference(Reference.Drop(value.clone())))
+        case "reset":
+            return Result.Ok(Command.Reference(Reference.Reset(value.clone())))
+        case "soft":
+            return Result.Ok(Command.Reference(Reference.Soft(value.clone())))
+        case "shelve":
+            return Result.Ok(Command.Reference(Reference.Shelve(value.clone())))
+        case "unshelve":
+            return Result.Ok(Command.Reference(Reference.Unshelve(value.clone())))
+        case "discard":
+            return Result.Ok(Command.Reference(Reference.Discard(value.clone())))
+        case "rebase":
+            return Result.Ok(Command.Integration(Integration.Rebase(value.clone())))
+        case "digest":
+            return Result.Ok(Command.Files(Files.Digest(value.clone())))
+        case "duplicates":
+            return Result.Ok(Command.Files(Files.Duplicates(value.clone())))
+        case "inspect":
+            return Result.Ok(Command.History(History.Inspect(value.clone())))
+        case "stats":
+            return Result.Ok(Command.History(History.Stats(value.clone())))
+        case "bundle":
+            return Result.Ok(Command.Transfer(Transfer.Bundle(value.clone())))
+        case _:
+            return Result.Err("command")
+
+
+def count(value: str) -> Result[int64, str]:
+    parsed = names.natural(value)
+    if parsed < 0:
+        return Result.Err("range")
+    return Result.Ok(parsed)
+
+
+def two_arguments(verb: str, first: str, second: str) -> Result[Command, str]:
+    match verb:
+        case "write":
+            try names.checked_path(first)
+            edit = Change.Write(first.clone(), second.clone())
+            return Result.Ok(Command.Change(edit))
+        case "move":
+            try names.checked_path(first)
+            try names.checked_path(second)
+            edit = Change.Move(first.clone(), second.clone())
+            return Result.Ok(Command.Change(edit))
+        case "copy":
+            try names.checked_path(first)
+            try names.checked_path(second)
+            edit = Change.Copy(first.clone(), second.clone())
+            return Result.Ok(Command.Change(edit))
+        case "select":
+            try names.checked_path(first)
+            edit = Change.Select(first.clone(), second.clone())
+            return Result.Ok(Command.Change(edit))
+        case "undo":
+            try names.checked_path(first)
+            edit = Change.Undo(first.clone(), second.clone())
+            return Result.Ok(Command.Change(edit))
+        case "apply":
+            try names.checked_path(first)
+            edit = Change.Apply(first.clone(), second.clone())
+            return Result.Ok(Command.Change(edit))
+        case "unapply":
+            try names.checked_path(first)
+            edit = Change.Unapply(first.clone(), second.clone())
+            return Result.Ok(Command.Change(edit))
+        case "branch":
+            change = Reference.Branch(first.clone(), second.clone())
+            return Result.Ok(Command.Reference(change))
+        case "tag":
+            change = Reference.Tag(first.clone(), second.clone())
+            return Result.Ok(Command.Reference(change))
+        case "merge":
+            action = Integration.Merge(first.clone(), second.clone())
+            return Result.Ok(Command.Integration(action))
+        case "resolve":
+            try names.checked_path(first)
+            action = Integration.Resolve(first.clone(), second.clone())
+            return Result.Ok(Command.Integration(action))
+        case "pick":
+            action = Integration.Pick(first.clone(), second.clone())
+            return Result.Ok(Command.Integration(action))
+        case "revert":
+            action = Integration.Revert(first.clone(), second.clone())
+            return Result.Ok(Command.Integration(action))
+        case "squash":
+            amount = try count(first)
+            action = Integration.Squash(amount, second.clone())
+            return Result.Ok(Command.Integration(action))
+        case "find":
+            action = Files.Find(first.clone(), second.clone())
+            return Result.Ok(Command.Files(action))
+        case "tree":
+            try names.selector(second)
+            action = Files.Directory(first.clone(), second.clone())
+            return Result.Ok(Command.Files(action))
+        case "cat":
+            try names.checked_path(second)
+            action = Files.Cat(first.clone(), second.clone())
+            return Result.Ok(Command.Files(action))
+        case "ls":
+            action = Files.List(first.clone(), second.clone())
+            return Result.Ok(Command.Files(action))
+        case "grep":
+            action = Files.Grep(first.clone(), second.clone())
+            return Result.Ok(Command.Files(action))
+        case "size":
+            action = Files.Size(first.clone(), second.clone())
+            return Result.Ok(Command.Files(action))
+        case "diff":
+            action = Files.Diff(first.clone(), second.clone())
+            return Result.Ok(Command.Files(action))
+        case "renames":
+            action = Files.Renames(first.clone(), second.clone())
+            return Result.Ok(Command.Files(action))
+        case "log":
+            limit = try count(second)
+            action = History.Log(first.clone(), limit)
+            return Result.Ok(Command.History(action))
+        case "history":
+            try names.checked_path(second)
+            action = History.Changes(first.clone(), second.clone())
+            return Result.Ok(Command.History(action))
+        case "blame":
+            try names.checked_path(second)
+            action = History.Blame(first.clone(), second.clone())
+            return Result.Ok(Command.History(action))
+        case "between":
+            action = History.Between(first.clone(), second.clone())
+            return Result.Ok(Command.History(action))
+        case "ancestor":
+            action = History.Ancestor(first.clone(), second.clone())
+            return Result.Ok(Command.History(action))
+        case "base":
+            action = History.Base(first.clone(), second.clone())
+            return Result.Ok(Command.History(action))
+        case "query":
+            action = History.Query(first.clone(), second.clone())
+            return Result.Ok(Command.History(action))
+        case "export":
+            action = Transfer.Export(first.clone(), second.clone())
+            return Result.Ok(Command.Transfer(action))
+        case "import":
+            action = Transfer.Import(first.clone(), second.clone())
+            return Result.Ok(Command.Transfer(action))
+        case _:
+            return Result.Err("command")
+
+
+def three_arguments(
+    verb: str,
+    first: str,
+    second: str,
+    third: str,
+) -> Result[Command, str]:
+    match verb:
+        case "patch":
+            try names.checked_path(third)
+            action = Files.Patch(first.clone(), second.clone(), third.clone())
+            return Result.Ok(Command.Files(action))
+        case "bisect":
+            try names.checked_path(third)
+            action = History.Bisect(first.clone(), second.clone(), third.clone())
+            return Result.Ok(Command.History(action))
+        case "churn":
+            limit = try count(third)
+            action = History.Churn(first.clone(), second.clone(), limit)
+            return Result.Ok(Command.History(action))
+        case _:
+            return Result.Err("command")
+
+
+public def parse(line: str) -> Result[Command, str]:
+    fields = line.split(" ")
+    for field in fields:
+        if field == "":
+            return Result.Err("command")
+    if fields.len() == 1:
+        return no_arguments(fields[0])
+    if fields.len() == 2:
+        return one_argument(fields[0], fields[1])
+    if fields.len() == 3:
+        return two_arguments(fields[0], fields[1], fields[2])
+    if fields.len() == 4:
+        return three_arguments(fields[0], fields[1], fields[2], fields[3])
+    return Result.Err("command")
