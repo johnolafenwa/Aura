@@ -1,4 +1,4 @@
-use crate::mir::Instruction;
+use crate::mir::{Instruction, Operand, Rvalue};
 
 /// The instructions of `name` in `source`, as the emitter gets them.
 pub(in super::super) fn emitted(source: &str, name: &str) -> Vec<Instruction> {
@@ -302,4 +302,35 @@ def main():
             "{call}: {instructions:#?}"
         );
     }
+}
+
+/// A flag read at the end of a path through lists of objects is read there,
+/// and no object on the way is copied.
+#[test]
+fn a_field_of_an_element_deep_in_lists_is_read_where_it_lies() {
+    let source = "\
+class Binding:
+    name: str
+    constant: bool
+
+class Frame:
+    bindings: list[Binding]
+
+class Scope:
+    frames: list[Frame]
+
+    def fixed(self, frame: int64, slot: int64) -> bool:
+        return self.frames[frame].bindings[slot].constant
+
+def main():
+    print(1)
+";
+    assert_eq!(copies(source, "Scope.fixed"), 0);
+    assert!(emitted(source, "Scope.fixed")
+        .iter()
+        .any(|instruction| matches!(
+            instruction,
+            Instruction::Assign { value: Rvalue::Use(Operand::Place(place)), .. }
+                if place.ends_with(".constant")
+        )));
 }

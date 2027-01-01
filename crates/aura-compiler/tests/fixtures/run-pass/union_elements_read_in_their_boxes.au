@@ -1,0 +1,107 @@
+# Lists of unions whose elements are read, changed, replaced, copied and
+# sent to tasks, so a read never finds the member an element had before.
+
+
+class Book:
+    title: str
+    pages: int64
+
+
+class Mug:
+    size: int64
+
+
+type Cell = int64 | str
+type Ware = Book | Mug
+
+
+def show(cells: list[Cell]) -> str:
+    mut parts: list[str] = []
+    for cell in cells:
+        match cell:
+            case int64 as number:
+                parts.append(f"{number}")
+            case str as text:
+                parts.append(f"'{text}' {text.byte_len()}")
+    return " ".join(parts)
+
+
+def measure(wares: list[Ware]) -> int64:
+    mut total = 0
+    for ware in wares:
+        match ware:
+            case Book as book:
+                total += book.pages + book.title.byte_len()
+            case Mug as mug:
+                total += mug.size
+    return total
+
+
+def wide(values: list[uint64 | float64 | bool | None | str]) -> str:
+    mut parts: list[str] = []
+    for value in values:
+        match value:
+            case uint64 as whole:
+                parts.append(f"u{whole}")
+            case float64 as real:
+                parts.append(f"f{real}")
+            case bool as flag:
+                parts.append(f"b{flag}")
+            case str as text:
+                parts.append(text.clone())
+            case None:
+                parts.append("none")
+    return " ".join(parts)
+
+
+def main():
+    mut cells: list[Cell] = []
+    for number in range(6):
+        if number % 2 == 0:
+            cells.append(number * 10)
+        else:
+            cells.append(f"text number {number}")
+    print(show(cells))
+    print(show(cells))
+    cells[0] = "first"
+    cells[1] = 7
+    print(show(cells))
+    kept = cells[:]
+    cells[2] = "a longer text that lies outside its box"
+    cells.insert(1, "é")
+    cells.reverse()
+    cells.swap(0, 2)
+    print(show(cells))
+    print(show(kept))
+    last = cells.pop()
+    cells.append(last)
+    cells.append(-1)
+    has = cells.contains("é")
+    print(f"{show(cells)} {has}")
+
+    mut wares: list[Ware] = []
+    for number in range(8):
+        if number % 3 == 0:
+            wares.append(Mug(size=number))
+        else:
+            wares.append(Book(title=f"b{number}", pages=number * 100))
+    print(f"{measure(wares)} {measure(wares)}")
+    for ware in mut wares:
+        match mut ware:
+            case Book as book:
+                book.title = book.title + " again"
+                book.pages += 1
+            case Mug as mug:
+                mug.size += 1000
+    print(measure(wares))
+    wares[1] = Mug(size=5)
+    wares[0] = Book(title="", pages=1)
+    print(measure(wares))
+    with TaskGroup() as group:
+        handle = group.start(measure, wares[:])
+        other = group.start(show, cells[:])
+        print(f"{handle.result()} {other.result()}")
+    print(measure(wares))
+
+    big: uint64 = 18446744073709551615
+    print(wide([big, 1.5, true, None, "text", false, -0.0]))

@@ -1789,7 +1789,20 @@ impl Env {
             .and_then(try_clone_mir_value)
     }
 
-    fn take_tuple_element(&mut self, place: &str, index: usize) -> Result<Value> {
+    /// Moves element `index`, of type `element_type`, out of the tuple at
+    /// `place`, which keeps `None` in its place.
+    fn take_tuple_element(
+        &mut self,
+        place: &str,
+        index: usize,
+        element_type: &Type,
+    ) -> Result<Value> {
+        // An element whose own value is `None`, also as the type argument of
+        // a generic function, says nothing about an earlier move.
+        let may_hold_none = matches!(
+            substitute_type(element_type, &self.type_args),
+            Type::Unit | Type::TypeParam(_)
+        );
         self.ensure_place_move_allowed(place)?;
         let resolved_place = self.resolve_loan_place(place)?;
         let place = resolved_place.as_str();
@@ -1812,7 +1825,7 @@ impl Env {
                 "tuple MIR place `{place}` has no element at index {index}"
             ))
         })?;
-        if matches!(element, Value::Unit) {
+        if matches!(element, Value::Unit) && !may_hold_none {
             return Err(Diagnostic::new(format!(
                 "tuple element `{place}[{index}]` has already been moved"
             )));
@@ -5779,8 +5792,12 @@ impl MirRuntime {
             Rvalue::TupleTakeElement {
                 place,
                 index,
-                element_type: _,
-            } => Ok(RvalueOutcome::Value(env.take_tuple_element(place, *index)?)),
+                element_type,
+            } => Ok(RvalueOutcome::Value(env.take_tuple_element(
+                place,
+                *index,
+                element_type,
+            )?)),
             Rvalue::SetLiteral {
                 elements,
                 element_type,

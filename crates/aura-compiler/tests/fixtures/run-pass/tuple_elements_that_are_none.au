@@ -1,0 +1,27 @@
+# A tuple whose element is `None` gives it up like any other value, also
+# when a type parameter stands for it.
+
+
+def pair[T](value: own T) -> (str, T):
+    return ("made", value)
+
+
+class Shelf[T]:
+    values: list[T]
+
+    def put(mut self, value: own T) -> str:
+        text, kept = pair(value)
+        self.values.append(kept)
+        return text
+
+
+def main():
+    mut empty = Shelf[None](values=[])
+    print(empty.put(None))
+    print(empty.values.len())
+    mut full = Shelf[str](values=[])
+    print(full.put("kept"))
+    print(full.values[0])
+    name, nothing = pair(None)
+    assert nothing is None
+    print(name)

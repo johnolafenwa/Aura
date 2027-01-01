@@ -565,6 +565,17 @@ struct PlannedLend {
     mutable: bool,
 }
 
+/// A call the lending pass put lends around, some of which become inline
+/// lends (see [`Planner::lent_fields`]).
+struct LentCall {
+    call: Instruction,
+    inline: Vec<PlannedLend>,
+    /// The other lends, each with its end.
+    kept: Vec<(Instruction, Instruction)>,
+    /// How many instructions the call and its lends were.
+    replaced: usize,
+}
+
 struct Planner<'p, 'm> {
     program: &'p Program<'m>,
     keepers: &'p HashSet<Slot>,
@@ -947,38 +958,84 @@ impl Planner<'_, '_> {
         }
     }
 
-    /// The call at the start of `instructions` that the lending pass gave an
-    /// object an element holds inline, `body.pos.add(v)` for `body in mut
-    /// bodies`, as a call on that place, with the inline lend for it.
-    fn lent_element_field(
+    /// The call at the start of `instructions` with the lends the lending
+    /// pass put around it, `write(self.env, self.store, i)` or
+    /// `body.pos.add(v)` for `body in mut bodies`, when it lends objects
+    /// their holders keep inline: the call on those places, with the inline
+    /// lends for them, and the lends of other values as they are. The count
+    /// is that of the instructions these replace.
+    fn lent_fields(
         &self,
         function: &MirFunction,
         views: &HashMap<&str, bool>,
         instructions: &[Instruction],
-    ) -> Option<(Instruction, PlannedLend)> {
-        let [Instruction::Lend {
-            place,
-            temp,
-            mutable,
-        }, call, Instruction::EndLend { temp: ended, .. }, ..] = instructions
-        else {
-            return None;
-        };
-        if ended != temp || views.get(place.split('.').next()?) != Some(&true) {
-            return None;
-        }
-        self.program.inline_object_type(function, place)?;
+    ) -> Option<LentCall> {
+        let count = instructions
+            .iter()
+            .take_while(|instruction| matches!(instruction, Instruction::Lend { .. }))
+            .count();
+        let (lends, rest) = instructions.split_at(count);
+        let (call, rest) = rest.split_first()?;
+        let ends = rest.get(..count).filter(|_| count > 0)?;
         let mut direct = call.clone();
-        let Instruction::Assign { value, .. } = &mut direct else {
-            return None;
-        };
-        if !replace_call_place(value, temp, place) {
-            return None;
+        let mut inline = Vec::new();
+        let mut kept = Vec::new();
+        for (lend, end) in lends.iter().zip(ends.iter().rev()) {
+            let (
+                Instruction::Lend {
+                    place,
+                    temp,
+                    mutable,
+                },
+                Instruction::EndLend { temp: ended, .. },
+            ) = (lend, end)
+            else {
+                return None;
+            };
+            if ended != temp {
+                return None;
+            }
+            let Instruction::Assign { value, .. } = &mut direct else {
+                return None;
+            };
+            if self.program.inline_object_type(function, place).is_some()
+                && replace_call_place(value, temp, place)
+            {
+                inline.push((place, temp, *mutable));
+            } else {
+                kept.push((lend.clone(), end.clone()));
+            }
         }
-        let mut lends = self.plan(function, views, &direct);
-        let lend = lends.pop()?;
-        (lends.is_empty() && lend.place == *place && lend.mutable == *mutable)
-            .then_some((direct, lend))
+        // A place no inline lend can be made for keeps the lend it has.
+        loop {
+            let planned = self.plan(function, views, &direct);
+            let refused = inline.iter().position(|(place, _, mutable)| {
+                !planned
+                    .iter()
+                    .any(|lend| lend.place == **place && lend.mutable == *mutable)
+            });
+            let Some(refused) = refused else {
+                let lends = planned
+                    .into_iter()
+                    .filter(|lend| inline.iter().any(|(place, ..)| lend.place == **place))
+                    .collect::<Vec<_>>();
+                return (!lends.is_empty() && lends.len() == inline.len()).then_some(LentCall {
+                    call: direct,
+                    inline: lends,
+                    kept,
+                    replaced: 2 * count + 1,
+                });
+            };
+            let (place, temp, _) = inline.remove(refused);
+            let Instruction::Assign { value, .. } = &mut direct else {
+                return None;
+            };
+            replace_call_place(value, place, temp);
+            let index = lends.iter().position(
+                |lend| matches!(lend, Instruction::Lend { temp: lent, .. } if lent == temp),
+            )?;
+            kept.push((lends[index].clone(), ends[count - 1 - index].clone()));
+        }
     }
 
     fn keeps(&self, callee: &MirFunction, parameter: &str) -> bool {
@@ -1043,11 +1100,13 @@ fn lend_function(
             }
             let on_viewed = call_on_viewed(instruction, &viewed);
             let instruction = on_viewed.as_ref().map_or(instruction, |(call, _)| call);
-            if let Some((call, lend)) =
-                planner.lent_element_field(function, &views, &block.instructions[position..])
+            if let Some(lent) =
+                planner.lent_fields(function, &views, &block.instructions[position..])
             {
-                skipped = position + 3;
-                push_lent_call(&mut instructions, &mut locals, call, vec![lend]);
+                skipped = position + lent.replaced;
+                instructions.extend(lent.kept.iter().map(|(lend, _)| lend.clone()));
+                push_lent_call(&mut instructions, &mut locals, lent.call, lent.inline);
+                instructions.extend(lent.kept.into_iter().rev().map(|(_, end)| end));
                 continue;
             }
             if let Some((lend, path, ty)) =
@@ -1375,9 +1434,16 @@ fn select_whole_elements(function: &MirFunction, planner: &Planner<'_, '_>) -> O
                 .iter()
                 .enumerate()
                 .all(|(at, instruction)| match instruction {
-                    Instruction::Lend { place: held, .. } if *held == place => planner
-                        .lent_element_field(&selected, &views, &body[at..])
-                        .is_some(),
+                    Instruction::Lend { place: held, .. } if *held == place => {
+                        let outer = body[..at]
+                            .iter()
+                            .rev()
+                            .take_while(|outer| matches!(outer, Instruction::Lend { .. }))
+                            .count();
+                        planner
+                            .lent_fields(&selected, &views, &body[at - outer..])
+                            .is_some_and(|lent| lent.inline.iter().any(|lend| lend.place == place))
+                    }
                     instruction if calls.contains(&at) => planner
                         .plan(&selected, &views, instruction)
                         .iter()

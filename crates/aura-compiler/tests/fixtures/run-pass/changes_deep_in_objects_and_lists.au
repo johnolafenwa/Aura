@@ -1,0 +1,129 @@
+# Changes and reads of fields several objects and lists deep, where the value
+# lies, while copies made before keep what they held.
+
+
+enum Value:
+    Undefined
+    Number(value: int64)
+    Text(value: str)
+    Many(values: list[int64])
+
+
+class Binding:
+    name: str
+    current: Value
+    constant: bool
+
+
+class Frame:
+    parent: int64
+    bindings: list[Binding]
+
+
+class Scope:
+    frames: list[Frame]
+    writes: int64
+
+    def write(mut self, frame: int64, slot: int64, value: own Value) -> bool:
+        if self.frames[frame].bindings[slot].constant:
+            return false
+        self.frames[frame].bindings[slot].current = value
+        self.writes += 1
+        return true
+
+    def find(self, start: int64, name: str) -> int64:
+        mut frame = start
+        while frame >= 0:
+            for slot in range(len(self.frames[frame].bindings)):
+                if self.frames[frame].bindings[slot].name == name:
+                    return frame * 10 + slot
+            frame = self.frames[frame].parent
+        return -1
+
+    def show(self) -> str:
+        mut parts: list[str] = []
+        for frame in self.frames:
+            for binding in frame.bindings:
+                match binding.current:
+                    case Value.Undefined:
+                        parts.append(f"{binding.name}=?")
+                    case Value.Number(value):
+                        parts.append(f"{binding.name}={value}")
+                    case Value.Text(value):
+                        parts.append(f"{binding.name}='{value}'")
+                    case Value.Many(values):
+                        parts.append(f"{binding.name}={values}")
+        return " ".join(parts)
+
+
+class Store:
+    values: list[int64]
+    sums: int64
+
+
+class Machine:
+    scope: Scope
+    store: Store
+    other: Store
+    steps: int64
+
+    def step(mut self, turn: int64) -> int64:
+        record(self.scope, self.store, f"n{turn}")
+        exchange(self.store, self.other)
+        self.steps += 1
+        return self.store.sums
+
+    def replace(mut self):
+        renew(self.store)
+
+
+def record(scope: mut Scope, store: mut Store, text: own str):
+    store.values.append(text.byte_len())
+    store.sums += 1
+    _ = scope.write(store.sums % 2, 0, Value.Text(text))
+
+
+def exchange(first: mut Store, second: mut Store):
+    held = first.sums
+    first.sums = second.sums + 10
+    second.sums = held
+    first.values.append(len(second.values))
+
+
+def renew(store: mut Store):
+    kept = store.values[:]
+    store = Store(values=[], sums=kept.len())
+
+
+def main():
+    mut frames: list[Frame] = []
+    for number in range(2):
+        frames.append(
+            Frame(
+                parent=number - 1,
+                bindings=[
+                    Binding(name=f"a{number}", current=Value.Undefined, constant=false),
+                    Binding(name=f"b{number}", current=Value.Number(number), constant=true),
+                ],
+            )
+        )
+    mut machine = Machine(
+        scope=Scope(frames=frames, writes=0),
+        store=Store(values=[], sums=0),
+        other=Store(values=[7], sums=3),
+        steps=0,
+    )
+    before = machine.scope.frames[:]
+    print(machine.scope.write(1, 1, Value.Number(5)))
+    print(machine.scope.write(1, 0, Value.Many([1, 2])))
+    shared = machine.scope.frames[:]
+    print(machine.scope.write(1, 0, Value.Many([3])))
+    print(machine.scope.show())
+    print(Scope(frames=shared, writes=0).show())
+    for turn in range(5):
+        print(machine.step(turn))
+    machine.replace()
+    print(machine.scope.show())
+    print(f"{machine.store.values} {machine.store.sums} {machine.other.values} {machine.other.sums}")
+    print(f"{machine.scope.writes} {machine.steps} {machine.scope.find(1, "b0")} {machine.scope.find(0, "b1")}")
+    print(Scope(frames=before, writes=0).show())

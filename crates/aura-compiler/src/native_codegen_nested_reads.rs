@@ -523,6 +523,41 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
         self.collection_read(instructions, next, &held, &place, source)
     }
 
+    /// What reads a field of the object `element` that is no collection, as
+    /// `.hidden` does in `groups[g].items[i].hidden`, at `start`. The object
+    /// is to become a loan, and the read names the place in it.
+    fn value_read(
+        &self,
+        instructions: &[Instruction],
+        start: usize,
+        element: &str,
+    ) -> Option<Rewrite> {
+        self.program
+            .inline_class(&self.program.root_type(self.function, element)?)?;
+        let read = instructions.get(start)?;
+        let Instruction::Assign {
+            target,
+            value:
+                Rvalue::Member {
+                    object: Operand::Place(object),
+                    field,
+                },
+        } = read
+        else {
+            return None;
+        };
+        (object == element
+            && self.is_read_once(element)
+            && self.releases(instructions.get(start + 1), element))
+        .then(|| Rewrite {
+            instructions: vec![Instruction::Assign {
+                target: target.clone(),
+                value: Rvalue::Use(Operand::Place(format!("{element}.{field}"))),
+            }],
+            end: start + 2,
+        })
+    }
+
     /// The one operation that reads the collection `held`, a copy of the one
     /// at `place`, from `start` on, on a lend of `place` instead.
     fn collection_read(
@@ -562,7 +597,10 @@ impl<'p, 'm, 'f> Reads<'p, 'm, 'f> {
         // The reads in between may be nested ones too.
         let mut rewritten = self.rewrite_block(between);
         if let Some((selector, span, _)) = read.selected() {
-            if let Some(nested) = self.field_read(instructions, at + 2, read.target, source) {
+            let nested = self
+                .field_read(instructions, at + 2, read.target, source)
+                .or_else(|| self.value_read(instructions, at + 2, read.target));
+            if let Some(nested) = nested {
                 let (parent, projection) = place.split_once('.')?;
                 rewritten.push(Instruction::Reborrow {
                     loan: held.to_string(),

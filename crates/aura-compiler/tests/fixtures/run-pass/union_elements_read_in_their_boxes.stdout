@@ -1,0 +1,12 @@
+0 'text number 1' 13 20 'text number 3' 13 40 'text number 5' 13
+0 'text number 1' 13 20 'text number 3' 13 40 'text number 5' 13
+'first' 5 7 20 'text number 3' 13 40 'text number 5' 13
+'text number 3' 13 40 'text number 5' 13 'a longer text that lies outside its box' 39 7 'é' 2 'first' 5
+'first' 5 7 20 'text number 3' 13 40 'text number 5' 13
+'text number 3' 13 40 'text number 5' 13 'a longer text that lies outside its box' 39 7 'é' 2 'first' 5 -1 true
+1919 1919
+4954
+3851
+TaskResult.Ready(3851) TaskResult.Ready('text number 3' 13 40 'text number 5' 13 'a longer text that lies outside its box' 39 7 'é' 2 'first' 5 -1)
+3851
+u18446744073709551615 f1.5 btrue none text bfalse f-0.0

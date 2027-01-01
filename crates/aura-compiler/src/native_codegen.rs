@@ -176,6 +176,7 @@ fn validated_for_emission(module: &MirModule) -> std::result::Result<MirModule, 
     caller_chains::delay_integer_captures(&mut module);
     // These lends need the hosted runtime's boxes.
     if crate::freestanding_mode::freestanding_check_target().is_none() {
+        lent_releases::end_lends_first(&mut module);
         value_loans::read_plain_loans(&mut module);
         row_loops::hold_rows(&mut module);
         entry_forms::state_entry_reads(&mut module);
@@ -202,6 +203,8 @@ mod index_choices;
 mod constant_reads;
 #[path = "native_codegen_lane_checks.rs"]
 mod lane_checks;
+#[path = "native_codegen_lent_releases.rs"]
+mod lent_releases;
 #[path = "native_codegen_opened_elements.rs"]
 mod opened_elements;
 #[path = "native_codegen_peeled_loops.rs"]
@@ -1464,8 +1467,10 @@ impl<'a> NativeCodegen<'a> {
                 }
             } else if (small_leaf(function)
                 && (frameless_leaf(function, &classes)
-                    || frameless_caller(function, &classes, &total_leaves)))
+                    || frameless_caller(function, &classes, &total_leaves)
+                    || frame_free_callees.contains(&function.name)))
                 || inline_contract_leaf(function, &classes)
+                || (freestanding.is_none() && inline_contract_reader(function, &frame_free_callees))
             {
                 object.mark_inline(func_id);
             }
@@ -2664,13 +2669,11 @@ impl<'a> NativeCodegen<'a> {
             .flat_map(|block| &block.instructions)
             .filter_map(|instruction| match instruction {
                 Instruction::Assign {
-                    value:
-                        Rvalue::Call {
-                            callee: CallTarget::Name(name),
-                            ..
-                        },
+                    value: Rvalue::Call { callee, .. },
                     ..
-                } if self.frame_free_callees.contains(name) => function_refs.get(name, builder),
+                } => dispatched_callee(callee)
+                    .filter(|name| self.frame_free_callees.contains(*name))
+                    .and_then(|name| function_refs.get(name, builder)),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -22032,6 +22035,17 @@ impl<'a> FunctionCompiler<'a> {
                 return self.finish_join(list);
             }
         }
+        if op == RuntimeOp::Str(StrOp::ByteLen) {
+            if let (DirectType::Opaque(ty), [text]) = (&object.ty, object.values.as_slice()) {
+                if *ty == Type::named("str") {
+                    let (_, len) = self.str_box_words(*text);
+                    return Ok(ValueRef {
+                        values: vec![len],
+                        ty: DirectType::Scalar(ScalarKind::Int64),
+                    });
+                }
+            }
+        }
         if let RuntimeOp::Str(case @ (StrOp::ToLower | StrOp::ToUpper)) = op {
             if let Some(receiver) = self.owned_string_receiver.take() {
                 let text = self.take_place(&receiver)?;
@@ -25700,6 +25714,49 @@ fn inline_contract_leaf(function: &MirFunction, classes: &HashMap<String, MirCla
         && !has_cycle(function)
 }
 
+/// Whether `function` is a few reads behind its contract checks: it changes
+/// nothing, its calls are of `list.len` and of functions that need no
+/// record (see `frame_free_callees`), and it has no more blocks than a leaf
+/// with contracts may have (see `inline_contract_leaf`). The test a heap
+/// orders two of its items with is one. Inlined, the caller checks the
+/// object and its list once for all of them.
+fn inline_contract_reader(function: &MirFunction, free: &HashSet<String>) -> bool {
+    let mut checks = 0;
+    let mut cost = 0;
+    for block in &function.blocks {
+        if let Terminator::AssertFail { kind, .. } = &block.terminator {
+            checks += usize::from(matches!(kind, AssertKind::Requires | AssertKind::Ensures));
+        }
+        for instruction in &block.instructions {
+            let reads = match instruction {
+                Instruction::SourceLocation { .. } | Instruction::SourceName { .. } => continue,
+                Instruction::Lend { mutable, .. } => !mutable,
+                Instruction::BeginElementLoan { mutable, .. } => !mutable,
+                Instruction::EndLend { .. } | Instruction::EndLoan { .. } => true,
+                Instruction::Assign { value, .. } => match value {
+                    Rvalue::Use(_) | Rvalue::Binary { .. } | Rvalue::Unary { .. } => true,
+                    Rvalue::Call { callee, .. } => match callee {
+                        CallTarget::Runtime { op, .. } => *op == RuntimeOp::List(ListOp::Len),
+                        callee => dispatched_callee(callee).is_some_and(|name| free.contains(name)),
+                    },
+                    _ => false,
+                },
+                _ => false,
+            };
+            if !reads {
+                return false;
+            }
+            cost += 1;
+        }
+    }
+    checks > 0
+        && cost <= 2 * LEAF_INLINE_INSTRUCTIONS
+        && function.blocks.len() <= 3 * LEAF_INLINE_BLOCKS
+        && function.name != "main"
+        && !takes_mutable(function)
+        && !has_cycle(function)
+}
+
 /// Whether every `if` and jump of `function` goes to a block that comes
 /// later in the order of its blocks.
 fn branches_only_forward(function: &MirFunction) -> bool {
@@ -25990,10 +26047,11 @@ fn total_leaves(module: &MirModule, classes: &HashMap<String, MirClass>) -> Hash
 /// call without pushing it (see `defer_frame`): nothing on any of their
 /// ways can need the caller's record. Such a function is on no call cycle,
 /// so it neither checks the stack nor counts scheduling fuel, and it has
-/// no safepoint, no call of a function, and no trap: its instructions are
-/// copies, releases, scalar arithmetic and comparisons with no check,
-/// `str` equality, and reads of a variant's payload, and its terminators
-/// branch, match on the variant of an enum, and return. The runtime reads
+/// no safepoint, no trap, and no call but of another such function: its
+/// instructions are copies, releases, scalar arithmetic and comparisons
+/// with no check, `str` equality, and reads of a variant's payload or of a
+/// field of an object it borrows, and its terminators branch, match on the
+/// variant of an enum, and return. A hand-written `lt` of a class is one. The runtime reads
 /// a variant or a `str` box its generated code cannot read in place with
 /// helpers that fail only on a value of another type, which a well-typed
 /// program never passes; a release frees a value without running Aura
@@ -26013,7 +26071,17 @@ fn frame_free_callees(module: &MirModule, recursive: &HashSet<String>) -> HashSe
     };
     let text =
         |ty: &Type| matches!(ty, Type::Named(name, args) if args.is_empty() && name == "str");
-    let free = |function: &MirFunction| {
+    // The declared fields of a class with no type parameters.
+    let class_fields = |ty: &Type| match ty {
+        Type::Named(name, args) if args.is_empty() => module
+            .classes
+            .iter()
+            .find(|class| &class.name == name && class.type_params.is_empty())
+            .filter(|class| class.c_layout.is_none())
+            .map(|class| &class.fields),
+        _ => None,
+    };
+    let free = |function: &MirFunction, known: &HashSet<String>| {
         let types = function
             .local_types
             .iter()
@@ -26025,25 +26093,40 @@ fn frame_free_callees(module: &MirModule, recursive: &HashSet<String>) -> HashSe
                     .map(|param| (param.name.as_str(), &param.ty)),
             )
             .collect::<HashMap<_, _>>();
-        let typed = |operand: &Operand, accepts: &dyn Fn(&Type) -> bool| match operand {
-            Operand::Place(place) | Operand::MovePlace(place) => {
-                types.get(place.as_str()).is_some_and(|ty| accepts(ty))
+        // The type of a local, or of a scalar or `str` field at the end of a
+        // path of fields from one.
+        let place_type = |place: &str| {
+            let mut parts = place.split('.');
+            let mut ty = *types.get(parts.next()?)?;
+            for part in parts {
+                ty = &class_fields(ty)?
+                    .iter()
+                    .find(|field| field.name == part)?
+                    .ty;
             }
+            Some(ty)
+        };
+        let typed = |operand: &Operand, accepts: &dyn Fn(&Type) -> bool| match operand {
+            Operand::Place(place) => place_type(place).is_some_and(accepts),
+            Operand::MovePlace(place) => types.get(place.as_str()).is_some_and(|ty| accepts(ty)),
             Operand::Int(_) | Operand::Bool(_) | Operand::Float(_) => {
                 accepts(&Type::named("int64"))
             }
             _ => false,
         };
-        let plain = |operand: &Operand| {
-            matches!(
+        let plain = |operand: &Operand| match operand {
+            Operand::Place(place) => {
+                !place.contains('.')
+                    || place_type(place).is_some_and(|ty| scalar_name(ty) || text(ty))
+            }
+            _ => matches!(
                 operand,
-                Operand::Place(_)
-                    | Operand::MovePlace(_)
+                Operand::MovePlace(_)
                     | Operand::Int(_)
                     | Operand::Float(_)
                     | Operand::Bool(_)
                     | Operand::Unit
-            )
+            ),
         };
         let instruction_free = |instruction: &Instruction| match instruction {
             Instruction::SourceLocation { .. }
@@ -26054,6 +26137,13 @@ fn frame_free_callees(module: &MirModule, recursive: &HashSet<String>) -> HashSe
                 let local = types.get(target.as_str()).copied();
                 match value {
                     Rvalue::Use(operand) => plain(operand),
+                    Rvalue::Unary { value, trap, .. } => {
+                        *trap == ArithmeticTrap::None && typed(value, &scalar_name)
+                    }
+                    Rvalue::Call { callee, args, .. } => {
+                        dispatched_callee(callee).is_some_and(|name| known.contains(name))
+                            && args.iter().all(|arg| plain(&arg.value))
+                    }
                     Rvalue::VariantPayload { scrutinee, .. } => {
                         typed(scrutinee, &enum_type)
                             && local.is_some_and(|ty| scalar_name(ty) || text(ty))
@@ -26103,27 +26193,47 @@ fn frame_free_callees(module: &MirModule, recursive: &HashSet<String>) -> HashSe
         };
         function.name != "main"
             && !function.blocks.is_empty()
-            && function.receiver.is_none()
+            && matches!(function.receiver, None | Some(MirReceiverKind::Borrow))
             && !recursive.contains(&function.name)
             && function
                 .params
                 .iter()
                 .all(|param| param.passing == MirReceiverKind::Borrow)
-            && types
-                .values()
-                .all(|ty| scalar_name(ty) || text(ty) || enum_type(ty))
+            && types.values().all(|ty| {
+                scalar_name(ty) || text(ty) || enum_type(ty) || class_fields(ty).is_some()
+            })
             && (scalar_name(&function.return_type) || function.return_type == Type::Unit)
             && function.blocks.iter().all(|block| {
                 block.instructions.iter().all(instruction_free)
                     && terminator_free(&block.terminator)
             })
     };
-    module
-        .functions
-        .iter()
-        .filter(|function| free(function))
-        .map(|function| function.name.clone())
-        .collect()
+    // A function that calls others waits until all of them are known.
+    let mut known = HashSet::new();
+    loop {
+        let more = module
+            .functions
+            .iter()
+            .filter(|function| !known.contains(&function.name) && free(function, &known))
+            .map(|function| function.name.clone())
+            .collect::<Vec<_>>();
+        if more.is_empty() {
+            return known;
+        }
+        known.extend(more);
+    }
+}
+
+/// The function a call runs when its text or its dispatch names one, a
+/// trait's method included.
+fn dispatched_callee(callee: &CallTarget) -> Option<&str> {
+    match callee {
+        CallTarget::TraitMember {
+            dispatch: Some(MethodDispatch::Static { function }),
+            ..
+        } => Some(function),
+        callee => result_slots::static_callee(callee),
+    }
 }
 
 /// Whether `function` keeps no frame record although it calls functions:
