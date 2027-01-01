@@ -33867,10 +33867,10 @@ nothing about its result.
 | `Node.entry` | the verifier does not model the `Lookup` that `list.get` returns; an entry is found only at a valid index of `keys`, so `keys` is not empty |
 | `Node.bound` | an internal node has exactly one more child than keys and `lower_bound` returns at most the key count, so `children[position]` is in range |
 | `Node.grow_root` | `values` runs parallel to `keys`, so it has a value to pop for each key moved |
-| `Node.split` | callers split only a full child (eleven keys and values, and none or twelve children), so the pops at 6 and the median pop are in range |
+| `Node.split` | callers split only a full child (31 keys and values, and none or 32 children), so each pop is in range |
 | `Node.insert` | an internal node has exactly one more child than keys and `lower_bound` returns at most the key count, so `children[position]` is in range; `values` runs parallel to `keys` |
-| `Node.rebalance` | `index` names a child of an internal node, whose siblings hold at least five keys, so each index, pop and set is in range |
-| `Node.extract_last` | it runs only on a node of a valid tree, which holds at least five keys, with `values` parallel to `keys`, so the pops find an entry |
+| `Node.rebalance` | `index` names a child of an internal node, whose siblings hold at least fifteen keys, so each index, pop and set is in range |
+| `Node.extract_last` | it runs only on a node of a valid tree, which holds at least fifteen keys, with `values` parallel to `keys`, so the pops find an entry |
 | `Node.remove` | an internal node has exactly one more child than keys and `lower_bound` returns at most the key count, so `children[position]` is in range; `values` runs parallel to `keys` |
 | `Node.collect_range` | an internal node has exactly one more child than keys and `lower_bound` returns at most the key count, so `children[position]` is in range |
 | `Node.drain` | `values` runs parallel to `keys`, so each key popped has a value to pop |

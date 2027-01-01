@@ -213,16 +213,16 @@ public class Heap[T: Ord[T]]:
         count = self.items.len()
         mut place = start
         while place < count // 2:
-            invariant start <= place and count == len(self.items)
+            invariant start <= place and (place < count or place == start) and count == len(self.items)
             mut child = place * 2 + 1
             if child + 1 < count and self.precedes(child + 1, child):
                 child += 1
             place = child
         while place > start and not self.precedes(place, start):
-            invariant start <= place and (place < count or place == start) and count == len(self.items)
+            invariant 0 <= place and (place < count or place == start) and count == len(self.items)
             place = (place - 1) // 2
         while place > start:
-            invariant start <= place and (place < count or place == start) and count == len(self.items)
+            invariant 0 <= place and (place < count or place == start) and count == len(self.items)
             self.items.swap(start, place)
             place = (place - 1) // 2
 
@@ -499,7 +499,7 @@ class Node[K: Ord[K], V]:
         view mut child = self.children[position]
         return child.remove(key)
 
-    @trusted("it runs only on a node of a valid tree, which holds at least five keys, with `values` parallel to `keys`, so the pops find an entry")
+    @trusted("it runs only on a node of a valid tree, which holds at least fifteen keys, with `values` parallel to `keys`, so the pops find an entry")
     def extract_last(mut self) -> (K, V):
         ensures len(self.values) == len(self.keys)
         if self.children.len() == 0:
