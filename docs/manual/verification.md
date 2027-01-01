@@ -83,6 +83,15 @@ The same holds for each such object inside a value that crosses a boundary:
   boundary: the values of a `dict`, the elements of a nested comprehension,
   rows of a list of lists, and an object deeper than the encoding follows
 
+A call through a function value, or on a trait object, does not show the
+verifier which function runs. A function that takes `list[Account]` and is
+used as a value, and a value whose fields hold an `Account` and that becomes
+a trait object, therefore leave an open check when the invariants of the
+objects inside are not proved. Such a function counts as runtime-checked. A
+build goes on at the level `contracts` and keeps every check of the whole
+program, so a broken invariant stops the run where it does harm, as in `aura
+run`. Level `strict` refuses the build.
+
 A method of an `impl Trait for Class:` block cannot be `public`, so no run
 checks the class invariants around it. The verifier treats it like a public
 method anyway. Its proof assumes the invariants on entry, and a `mut self`
@@ -110,8 +119,35 @@ def main():
     print(Square(side=2).area())  # 4
 ```
 
-The method assumes nothing when the program reaches it in a way that proves
-nothing about the receiver. Those ways are a call on a union value, a call
+A method that is not `public` may be a helper that repairs its object, so its
+proof never assumes the invariants of `self`. It does assume those of the
+objects in fields of `self` that it needs, which are the ones it calls a
+public method of or passes to a function:
+
+```aura
+class Counter:
+    count: int64
+    invariant self.count >= 0
+
+    public def read(self) -> int64:
+        return self.count
+
+
+class Holder:
+    counter: Counter
+
+    def peek(self) -> int64:
+        return self.counter.read()  # proved: `self.counter` keeps its invariant
+```
+
+In exchange, each call of `peek` proves it, and a `mut self` method proves it
+again on return. The method assumes nothing when it, or a function that calls
+it, writes a field of such an object directly. The same is true when it is
+called from module-level code or from a trait implementation method that does
+not assume its class invariant. Make the method `public` there.
+
+A trait implementation method assumes nothing when the program reaches it in
+a way that proves nothing about the receiver. Those ways are a call on a union value, a call
 in a generic function that the verifier could not copy for its type
 arguments, and `Display.display`, which printing calls. When the method
 belongs to an imported module, the function that reaches it this way gets an
@@ -329,8 +365,9 @@ not proved: 1 failed, 0 not modeled, 0 undecided
 ```
 
 The second line counts the functions by [status](#function-statuses). When
-a check is open, the last line counts the open checks by outcome: failed,
-not modeled, and undecided, and the `todo` stubs when there are any.
+a check is open, the next line counts the open checks by outcome: failed,
+not modeled, and undecided, and the `todo` stubs when there are any. When a
+check is undecided, one more line names each function the solver gave up in.
 
 | Code | Meaning |
 | --- | --- |
@@ -380,7 +417,7 @@ trusted body, or fails its function.
 | Status | Meaning | At run time |
 | --- | --- | --- |
 | proved | Every check and contract clause of the function is proved. | `aura build` leaves its proved checks out. |
-| runtime-checked | An implicit check (overflow, division, list index, `dict` key, `min` or `max` of an empty collection) is not proved or depends on a step the verifier does not model, or the body is a [`todo` stub](#stubs). Also a `requires` of a standard library function, an `Array` or `tensor` bounds or shape rule, or a [wait](#waits), that a call does not prove: the library checks it when the call runs. See [Library Contracts](/manual/library-contracts). Also the `requires` of a decorated function where its decorators receive the body, which the body checks when it runs. | Those checks stop a run that breaks them. |
+| runtime-checked | An implicit check (overflow, division, list index, `dict` key, `min` or `max` of an empty collection) is not proved or depends on a step the verifier does not model, or the body is a [`todo` stub](#stubs). Also a `requires` of a standard library function, an `Array` or `tensor` bounds or shape rule, or a [wait](#waits), that a call does not prove: the library checks it when the call runs. See [Library Contracts](/manual/library-contracts). Also the `requires` of a decorated function where its decorators receive the body, which the body checks when it runs. Also the class invariants of [objects inside a value](#what-it-proves) that a function value or a trait object takes. | Those checks stop a run that breaks them. |
 | trusted | The function is marked [`@trusted("reason")`](#trusted-functions). Its body is not proved. | Its contract is checked on entry and return. |
 | failed | A written check is not proved: an `ensures`, `requires` at a call of your own code, `assert`, loop `invariant`, `decreases`, or class invariant failed, is not modeled, or is undecided. Also a contract that can never hold, a check the solvers of a cross-check disagree about, and a [`@verified`](#functions-that-must-verify) function with any check that is not proved. | The checks stay, and a run that breaks one stops. |
 
@@ -875,6 +912,17 @@ processes, one with the problem on its own and one like the first, both
 with the full limit. The first answer that decides the check wins, and the
 other process stops.
 
+Some functions hold facts the solver cannot work with, so that nearly every
+check runs into the limit. After three undecided checks in a function, its
+other implicit checks (overflow, division, indexes and keys) get one second
+for the second attempt as well. A check the program wrote always gets the
+full limit, and a `--timeout` above 10000 gives the full limit to every check.
+
+When a function takes longer than 10 seconds, `aura verify`, `aura build` and
+the other commands that verify name it on standard error, such as ``aura:
+still proving `ordered` (sort.au:5) after 10 s``, and again each time the wait
+has doubled. With `--format json` they print no such line.
+
 A watchdog guards every answer. A solver that has not answered a little
 over two seconds past its wall-clock limit is stopped, the check is reported as
 undecided (`AU5102`), and the next check starts a fresh solver. Z3 does
@@ -1313,7 +1361,7 @@ relies on it.
 | Feature | What the verifier knows |
 | --- | --- |
 | A comprehension with more than one `for`, and `sum` of a literal list | Nothing about the result. A comprehension with one `for` is modeled: its length and each element. `sum`, and a loop that adds to a total, give bounds from what each item adds, and the exact total of a list of up to 16 items. |
-| `sorted` and `list.sort` with `key=`, or on `str` and `float` elements | The length and the elements, not their order. Plain `int` lists are known to be in order. |
+| `sorted` and `list.sort` with `key=`, `list.sort` with `compare=`, or on `str`, `float` and `Ord` elements | The length and the elements, not their order. Plain `int` lists are known to be in order. |
 | A change to a `dict` value through a borrow, such as `d[k].append(x)` | Nothing about the changed value. Reading, storing, and replacing a value that is a list or an object are modeled, and a value keeps its class invariant. |
 | Bit operations on `int128` and `uint128` | Bounds only. On other widths, `&`, `\|`, `^`, `~`, `<<`, and `>>` are exact. |
 | `str` methods `trim`, `replace`, `to_lower`, `to_upper`, `count`, and the digits of an integer in an f-string | Bounds on the length only. `split`, `find`, indexing, slicing, `strip_prefix`, `strip_suffix`, and `split_once` are exact. |

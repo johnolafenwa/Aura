@@ -493,7 +493,8 @@ impl Exec<'_> {
                 self.list_contains(&list, &item)
             }
             ListOp::Slice => self.list_slice(state, list, args),
-            ListOp::Reverse | ListOp::Sort | ListOp::SortByKeys => {
+            // `__permute` ends a sort through a comparator or a user `Ord`.
+            ListOp::Reverse | ListOp::Sort | ListOp::SortByKeys | ListOp::Permute => {
                 let Val::List { len, data, elem } = list else {
                     return None;
                 };

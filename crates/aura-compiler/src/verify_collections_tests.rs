@@ -1340,6 +1340,123 @@ def main():
     );
 }
 
+#[test]
+fn a_sort_through_a_comparator_keeps_the_length_and_the_elements() {
+    // What is left are the index and overflow checks of the sort's own
+    // loops, which the program keeps and the report shows.
+    let source = r#"
+class Entry:
+    score: int64
+    name: str
+
+class Rank:
+    n: int64
+
+impl Ord[Rank] for Rank:
+    def lt(self, other: Rank) -> bool:
+        return self.n < other.n
+
+    def le(self, other: Rank) -> bool:
+        return self.n <= other.n
+
+    def gt(self, other: Rank) -> bool:
+        return self.n > other.n
+
+    def ge(self, other: Rank) -> bool:
+        return self.n >= other.n
+
+def ordered(count: int64) -> list[int64]:
+    ensures len(result) == 2
+    mut found: list[int64] = [count, 3]
+    found.sort(compare=lambda left, right: 1 if left < right else -1)
+    return found
+
+def entries(xs: mut list[Entry]):
+    ensures len(xs) == len(old(xs))
+    xs.sort(compare=lambda a, b: a.score - b.score if a.score > -100 and a.score < 100 and b.score > -100 and b.score < 100 else 0, reverse=true)
+
+def ranks(xs: mut list[Rank]) -> int64:
+    requires len(xs) > 0
+    ensures len(xs) == len(old(xs))
+    xs.sort()
+    return xs[0].n
+
+def positive(xs: mut list[int64]) -> int64:
+    requires len(xs) > 0 and forall(x in xs, x > 0)
+    ensures result > 0
+    xs.sort(compare=lambda left, right: 1 if left < right else -1)
+    return xs[len(xs) - 1]
+
+def main() -> int32:
+    print(ordered(2)[0])
+    mut es = [Entry(score=1, name="a"), Entry(score=5, name="b")]
+    entries(es)
+    print(es[0].name)
+    mut rs = [Rank(n=4), Rank(n=2), Rank(n=3)]
+    print(ranks(rs))
+    mut xs = [3, 1, 2]
+    print(positive(xs))
+    return 0
+"#;
+    let Some(report) = verify(source) else {
+        return;
+    };
+    let sorts: Vec<String> = (1..)
+        .zip(source.lines())
+        .filter(|(_, line)| line.contains("sort("))
+        .flat_map(|(line, _)| {
+            ["overflow", "index in range"].map(|kind| format!("{line} {kind} failed"))
+        })
+        .collect();
+    assert_eq!(open_checks(&report), sorts, "{report:#?}");
+    crate::run_source(source).expect("a proved program runs without a failed check");
+}
+
+#[test]
+fn a_sort_through_a_comparator_proves_no_more_than_that() {
+    assert_open(
+        r#"
+def order(xs: mut list[int64]):
+    requires len(xs) > 1
+    xs.sort(compare=lambda left, right: 1 if left < right else -1)
+    assert xs[0] >= xs[1]
+
+def longer(xs: mut list[int64]):
+    ensures len(xs) > len(old(xs))
+    xs.sort(compare=lambda left, right: 1 if left < right else -1)
+
+def after(xs: mut list[int64], i: int64) -> int64:
+    xs.sort(compare=lambda left, right: 1 if left < right else -1)
+    return xs[i] + 1
+
+def narrow(a: int64, b: int64) -> int64:
+    requires a > 0
+    return a - b if b > 0 else 0
+
+def picky(xs: mut list[int64]):
+    xs.sort(compare=narrow)
+
+def main() -> int32:
+    return 0
+"#,
+        &[
+            "4 overflow failed",
+            "4 index in range failed",
+            "5 assert unsupported",
+            "8 ensures failed",
+            "9 overflow failed",
+            "9 index in range failed",
+            "12 overflow failed",
+            "12 index in range failed",
+            "13 overflow unsupported",
+            "13 index in range failed",
+            "20 requires unsupported",
+            "20 overflow failed",
+            "20 index in range failed",
+        ],
+    );
+}
+
 // ----- `pop` at a position -----------------------------------------------
 
 #[test]

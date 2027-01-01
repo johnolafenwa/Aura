@@ -17554,6 +17554,24 @@ impl<'a> FunctionChecker<'a> {
                                         vec![value_ty, crate::builtin_modules::io_error_type()],
                                     ))
                                 }
+                                BuiltinMember::TcpStreamSetNodelay => {
+                                    let enabled_arg = self.bound_argument(
+                                        &ordered_args,
+                                        0,
+                                        span,
+                                        "`set_nodelay` requires an `enabled` argument",
+                                    )?;
+                                    self.check_builtin_argument_type(
+                                        enabled_arg,
+                                        &Type::named("bool"),
+                                        locals,
+                                        "set_nodelay",
+                                    )?;
+                                    Ok(Type::Named(
+                                        "Result".to_string(),
+                                        vec![Type::Unit, crate::builtin_modules::io_error_type()],
+                                    ))
+                                }
                                 BuiltinMember::TcpStreamClose => Ok(Type::Unit),
                                 _ => unreachable!("unexpected tcp stream builtin member"),
                             };

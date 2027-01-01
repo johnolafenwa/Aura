@@ -289,6 +289,190 @@ fn a_release_build_removes_proved_checks_unless_told_to_keep_them() {
     assert!(!off.stderr.contains(REMOVED), "{}", off.stderr);
 }
 
+/// A function value and a trait object that receive an object whose class
+/// invariant the program broke. Nothing proves the invariant there, and the
+/// functions they reach index a list with it.
+const BROKEN_IN_FUNCTION_VALUE: &str = r#"class Slot:
+    at: int64
+    invariant 0 <= self.at and self.at < 4
+
+def pick(slots: list[Slot], data: list[int64]) -> int64:
+    requires len(slots) > 0 and len(data) == 4
+    return data[slots[0].at]
+
+def zero(slots: list[Slot], data: list[int64]) -> int64:
+    return 0
+
+def choose(first: bool) -> def(list[Slot], list[int64]) -> int64:
+    if first:
+        return reader
+    return zero
+
+def reader(slots: list[Slot], data: list[int64]) -> int64:
+    if len(slots) == 0 or len(data) != 4:
+        return 0
+    return data[slots[0].at]
+
+def main() -> int32:
+    mut slot = Slot(at=1)
+    slot.at = 5000
+    f = choose(true)
+    print(f([slot], [10, 20, 30, 40]))
+    return 0
+"#;
+const BROKEN_IN_TRAIT_OBJECT: &str = r#"class Slot:
+    at: int64
+    invariant 0 <= self.at and self.at < 4
+
+trait Reads:
+    def read(self) -> int64
+
+class Table:
+    slot: Slot
+    n: int64
+    invariant self.n >= 0
+
+impl Reads for Table:
+    def read(self) -> int64:
+        data = [10, 20, 30, 40]
+        return data[self.slot.at]
+
+def run(r: dyn Reads) -> int64:
+    return r.read()
+
+def main() -> int32:
+    mut t = Table(slot=Slot(at=1), n=1)
+    t.slot.at = 5000
+    rs: list[dyn Reads] = [t]
+    print(run(rs[0]))
+    return 0
+"#;
+/// The same steps on objects that keep their invariants.
+const KEPT_THROUGH_VALUES: &str = r#"class Slot:
+    at: int64
+    invariant 0 <= self.at and self.at < 4
+
+trait Reads:
+    def read(self) -> int64
+
+class Table:
+    slot: Slot
+
+impl Reads for Table:
+    def read(self) -> int64:
+        data = [10, 20, 30, 40]
+        return data[self.slot.at]
+
+def zero(slots: list[Slot], data: list[int64]) -> int64:
+    return 0
+
+def reader(slots: list[Slot], data: list[int64]) -> int64:
+    if len(slots) == 0 or len(data) != 4:
+        return 0
+    return data[slots[0].at]
+
+def choose(first: bool) -> def(list[Slot], list[int64]) -> int64:
+    if first:
+        return reader
+    return zero
+
+def main() -> int32:
+    f = choose(true)
+    print(f([Slot(at=1)], [10, 20, 30, 40]))
+    rs: list[dyn Reads] = [Table(slot=Slot(at=3))]
+    print(rs[0].read())
+    return 0
+"#;
+/// The function that relies on the invariant and the one that breaks it in
+/// two modules.
+const BREAKS_IN_MODULE: &str = r#"public class Slot:
+    public at: int64
+    invariant 0 <= self.at and self.at < 4
+
+public def apply(f: def(list[Slot], list[int64]) -> int64) -> int64:
+    mut slot = Slot(at=1)
+    slot.at = 5000
+    return f([slot], [10, 20, 30, 40])
+"#;
+const READS_IN_MAIN: &str = r#"import store
+
+def reader(slots: list[store.Slot], data: list[int64]) -> int64:
+    if len(slots) == 0 or len(data) != 4:
+        return 0
+    return data[slots[0].at]
+
+def main():
+    print(store.apply(reader))
+"#;
+
+#[test]
+fn a_build_keeps_every_check_when_an_invariant_is_not_proved_through_a_value() {
+    if !have_solver() {
+        return;
+    }
+    let out = format!("out{}", std::env::consts::EXE_SUFFIX);
+    let imported = BROKEN_IN_FUNCTION_VALUE
+        .replace("def main() -> int32:", "public def go() -> int64:")
+        .replace(
+            "    print(f([slot], [10, 20, 30, 40]))\n    return 0\n",
+            "    return f([slot], [10, 20, 30, 40])\n",
+        );
+    let inserted = BROKEN_IN_FUNCTION_VALUE.replace(
+        "    f = choose(true)\n",
+        "    mut fs: list[def(list[Slot], list[int64]) -> int64] = []\n    fs.insert(0, reader)\n    f = fs[0]\n",
+    );
+    let calls_go = "import store\n\ndef main():\n    xs = [1, 2, 3]\n    print(xs[1])\n    print(store.go())\n";
+    for (case, main, store) in [
+        ("function value", BROKEN_IN_FUNCTION_VALUE, ""),
+        ("trait object", BROKEN_IN_TRAIT_OBJECT, ""),
+        ("inserted function", inserted.as_str(), ""),
+        ("imported module", calls_go, imported.as_str()),
+        ("two modules", READS_IN_MAIN, BREAKS_IN_MODULE),
+        ("kept", KEPT_THROUGH_VALUES, ""),
+    ] {
+        let temp = TempDir::new("through-value");
+        temp.write("Aura.toml", MANIFEST);
+        temp.write("src/main.au", main);
+        if !store.is_empty() {
+            temp.write("src/store.au", store);
+        }
+        let build = aura(&temp.0, &["build", "-o", &out, "src/main.au"]);
+        assert_eq!(build.code, Some(0), "{case}: {}", build.stderr);
+        assert!(!build.stderr.contains(REMOVED), "{case}: {}", build.stderr);
+        let built = run_binary(&temp.0.join(&out));
+        let ran = aura(&temp.0, &["run", "src/main.au"]);
+        assert_eq!(built.stdout, ran.stdout, "{case}");
+        assert_eq!(built.code, ran.code, "{case}: {}", built.stderr);
+        if case == "kept" {
+            assert_eq!(built.stdout, "20\n40\n");
+            assert_eq!(built.code, Some(0), "{}", built.stderr);
+        } else {
+            assert!(
+                built.stderr.contains("error[AU4003]"),
+                "{case}: {}",
+                built.stderr
+            );
+            assert!(
+                ran.stderr.contains("error[AU4003]"),
+                "{case}: {}",
+                ran.stderr
+            );
+        }
+
+        temp.write(
+            "Aura.toml",
+            &format!("{MANIFEST}\n[verify]\nlevel = \"strict\"\n"),
+        );
+        let strict = aura(&temp.0, &["build", "-o", &out, "src/main.au"]);
+        assert_eq!(strict.code, Some(1), "{case}: {}", strict.stderr);
+        assert!(
+            strict.stderr.contains("(runtime-checked)"),
+            "{case}: {}",
+            strict.stderr
+        );
+    }
+}
+
 /// `pop(0)` leaves the elements after the first, so the last read is out of
 /// range.
 #[test]

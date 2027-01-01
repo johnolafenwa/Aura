@@ -1408,6 +1408,11 @@ fn builtin_member_io_network_and_process_metadata_is_stable() {
             "shutdown_both",
             BuiltinMember::TcpStreamShutdownBoth,
         ),
+        (
+            "net.TcpStream",
+            "set_nodelay",
+            BuiltinMember::TcpStreamSetNodelay,
+        ),
         ("net.TcpStream", "close", BuiltinMember::TcpStreamClose),
         (
             "net.UdpSocket",

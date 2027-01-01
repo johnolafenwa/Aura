@@ -15721,6 +15721,8 @@ fn accept_websocket_stream(
 ) -> io::Result<WebSocketStateKind> {
     check_deadline_and_cancellation(deadline, cancellation)?;
     stream.set_nonblocking(true)?;
+    // As for an outgoing WebSocket: messages are small and go both ways.
+    let _ = stream.set_nodelay(true);
     let socket = match run_protocol_step_before(
         move || {
             Ok(websocket_accept_with_config(
@@ -17717,6 +17719,15 @@ impl TcpStreamValue {
         };
         stream.shutdown(Shutdown::Both)
     }
+
+    /// Turns Nagle's algorithm off (`true`) or on (`false`).
+    pub fn set_nodelay(&self, enabled: bool) -> io::Result<()> {
+        let stream = lock_mutex(&self.inner.stream);
+        let Some(stream) = stream.as_ref() else {
+            return Err(closed_resource_error());
+        };
+        stream.set_nodelay(enabled)
+    }
 }
 
 impl UdpDatagramValue {
@@ -18706,6 +18717,9 @@ impl HttpListenerValue {
                 return Err(closed_resource_error());
             };
             drop(raw_stream_guard);
+            // A streamed response is many small writes. Nagle's algorithm
+            // would hold each until the client acknowledged the one before.
+            let _ = raw_stream.set_nodelay(true);
             let request =
                 match http_listener::prior_knowledge(&raw_stream, client_deadline, cancellation) {
                     Ok(true) => {

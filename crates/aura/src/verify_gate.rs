@@ -104,6 +104,7 @@ pub(super) fn verify(
     }
     let options = Options {
         cache_dir: super::verify_cache_root(),
+        notices: format == DiagnosticFormat::Human,
         written_only: setting.level.written_only(),
         engine_without_solver: true,
         cache_undecided: true,

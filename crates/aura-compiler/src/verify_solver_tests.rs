@@ -221,6 +221,39 @@ fn a_check_undecided_at_first_is_raced_in_a_scope_and_as_one_problem() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The first three checks that reach the full limit stay undecided, and
+/// each later one is proved there.
+#[cfg(unix)]
+#[test]
+fn after_three_undecided_checks_only_a_written_one_gets_the_full_limit() {
+    let source = "def f(a: int64, b: int64, c: int64) -> int64:\n    w = a * 2\n    x = b * 2\n    y = c * 2\n    z = a + b\n    assert w > x\n    return y + z\n\ndef main():\n    print(f(3, 2, 1))\n";
+    let dir = script_dir("undecided");
+    let open = |name: &str, timeout_ms: u64| {
+        let asked = dir.join(format!("{name}-asked"));
+        let asked = asked.display();
+        let alone = format!(
+            "echo x >> '{asked}'; if [ $(wc -l < '{asked}') -le 3 ]; then echo unknown; else echo unsat; fi"
+        );
+        let options = Options {
+            solver: Some(script(&dir, name, &racing("echo unknown", &alone))),
+            timeout_ms,
+            ..Options::default()
+        };
+        open_checks(&run(source, &options).expect("runs"))
+    };
+    let first = [
+        "2 overflow unknown",
+        "3 overflow unknown",
+        "4 overflow unknown",
+    ];
+    let usual = open("z3", Options::default().timeout_ms);
+    assert_eq!(usual[..3], first);
+    assert_eq!(usual[3..], ["5 overflow unknown", "7 overflow unknown"]);
+    // A longer limit than the usual one is meant for every check.
+    assert_eq!(open("z3-long", Options::default().timeout_ms + 1), first);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn the_second_solver_is_the_other_one_or_the_one_named() {
     let empty = std::ffi::OsStr::new("");

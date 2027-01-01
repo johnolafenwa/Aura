@@ -835,6 +835,7 @@ runtime_functions! {
     TcpStreamPeerAddr => ("aura_direct_tcp_stream_peer_addr", [I64], Some(I64)),
     TcpStreamShutdownRead => ("aura_direct_tcp_stream_shutdown_read", [I64], Some(I64)),
     TcpStreamShutdownWrite => ("aura_direct_tcp_stream_shutdown_write", [I64], Some(I64)),
+    TcpStreamSetNodelay => ("aura_direct_tcp_stream_set_nodelay", [I64, I64], Some(I64)),
     TcpStreamShutdownBoth => ("aura_direct_tcp_stream_shutdown_both", [I64], Some(I64)),
     TcpStreamClose => ("aura_direct_tcp_stream_close", [I64], Some(I64)),
     UdpSocketSendText => ("aura_direct_udp_socket_send_text", [I64, I64, I64, I64], Some(I64)),

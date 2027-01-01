@@ -1,0 +1,5 @@
+nodelay true!
+nodelay false!
+nodelay true!
+failed: io.Error.Closed
+served 3

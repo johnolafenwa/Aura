@@ -14,7 +14,7 @@
 //! one of its members, runs a method call on a union as one call for each
 //! member, and names the variants of an enum in a counterexample.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::exec::{
     and, conjoin, element_sort, scalar_term, set_in, structural_eq, symbols, Exec, Goal, State,
@@ -52,12 +52,28 @@ struct Inner {
     guards: Vec<String>,
     /// The object and its class, or `None` for a part that is not modeled.
     object: Option<(String, Val)>,
+    /// The class of each object on the way to it, itself included, up to
+    /// the first list, union, or enum. The value that crosses the boundary
+    /// is not one of them.
+    path: Vec<String>,
+    /// The type of a part that is not modeled.
+    ty: Option<Type>,
+}
+
+/// Which objects inside a value hold their invariants at a boundary.
+enum Scope {
+    /// Every one.
+    All,
+    /// For the receiver of a private method, the objects of these classes in
+    /// its fields, and what is inside them (see `verify_private`).
+    Fields(BTreeSet<String>),
 }
 
 /// Where the objects inside a value are being looked for.
 struct Walk {
     binders: Vec<String>,
     guards: Vec<String>,
+    path: Vec<String>,
     found: Vec<Inner>,
 }
 
@@ -113,6 +129,12 @@ impl<'a> Exec<'a> {
         false
     }
 
+    /// Whether a value of type `ty` is or holds an object that keeps the
+    /// invariants of its class across a function boundary.
+    pub(super) fn may_hold_objects(&self, ty: &Type) -> bool {
+        self.holds_objects(ty, TYPE_SEARCH_DEPTH)
+    }
+
     fn has_invariant(&self, class: &str) -> bool {
         self.cx
             .class_invariant(class)
@@ -135,19 +157,59 @@ impl<'a> Exec<'a> {
             })
     }
 
+    /// Whether a value of type `ty` is an object of one of `classes`, or
+    /// has one in a field.
+    fn has_field_object(&self, ty: &Type, classes: &BTreeSet<String>) -> bool {
+        let mut seen = vec![ty.clone()];
+        let mut level = 0;
+        for _ in 0..TYPE_SEARCH_DEPTH {
+            let end = seen.len();
+            for index in std::mem::replace(&mut level, end)..end {
+                let Type::Named(name, args) = &seen[index] else {
+                    continue;
+                };
+                let Some(fields) = self.cx.class_fields(name, args) else {
+                    continue;
+                };
+                if classes.contains(name) {
+                    return true;
+                }
+                for (_, field) in fields {
+                    if !seen.contains(&field) {
+                        seen.push(field);
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// Finds each object of a class with invariants inside `value`, of
-    /// type `ty`. The value itself is left to its own check when it is an
-    /// object.
-    fn inner_objects(&mut self, ty: &Type, value: &Val, label: &str) -> Vec<Inner> {
+    /// type `ty`, that `scope` holds. The value itself is left to its own
+    /// check when it is an object.
+    fn inner_objects(&mut self, ty: &Type, value: &Val, label: &str, scope: &Scope) -> Vec<Inner> {
         let mut walk = Walk {
             binders: Vec::new(),
             guards: Vec::new(),
+            path: Vec::new(),
             found: Vec::new(),
         };
         if self.holds_objects(ty, TYPE_SEARCH_DEPTH) {
             self.walk_objects(ty, value, label, None, &mut walk);
         }
-        walk.found
+        let mut found = walk.found;
+        if let Scope::Fields(classes) = scope {
+            found.retain(|inner| {
+                inner.path.iter().any(|class| classes.contains(class))
+                    || inner.guards.is_empty()
+                        && inner.binders.is_empty()
+                        && inner
+                            .ty
+                            .as_ref()
+                            .is_some_and(|ty| self.has_field_object(ty, classes))
+            });
+        }
+        found
     }
 
     /// `depth` is how deep the value is inside the one that crosses the
@@ -233,12 +295,18 @@ impl<'a> Exec<'a> {
                 in_store || !self.store_models(&args[0], 0)
             }
             (Type::Named(name, args), Val::Record(class, values)) => {
+                let in_field = !root && walk.binders.is_empty() && walk.guards.is_empty();
+                if in_field {
+                    walk.path.push(class.clone());
+                }
                 if !root && self.has_invariant(class) {
                     walk.found.push(Inner {
                         label: label.to_string(),
                         binders: walk.binders.clone(),
                         guards: walk.guards.clone(),
                         object: Some((class.clone(), value.clone())),
+                        path: walk.path.clone(),
+                        ty: None,
                     });
                 }
                 let fields = self.cx.class_fields(name, args).unwrap_or_default();
@@ -247,6 +315,9 @@ impl<'a> Exec<'a> {
                         let label = format!("{label}.{field}");
                         self.walk_objects(ty, value, &label, below, walk);
                     }
+                }
+                if in_field {
+                    walk.path.pop();
                 }
                 true
             }
@@ -276,6 +347,8 @@ impl<'a> Exec<'a> {
                 binders: walk.binders.clone(),
                 guards: walk.guards.clone(),
                 object: None,
+                path: walk.path.clone(),
+                ty: Some(ty.clone()),
             });
         }
     }
@@ -324,12 +397,12 @@ impl<'a> Exec<'a> {
         state: &State,
         ty: &Type,
         value: &Val,
-        label: &str,
+        (label, scope): (&str, &Scope),
         place: &str,
         span: Span,
     ) {
         let erasing = std::mem::replace(&mut self.erasing, true);
-        for inner in self.inner_objects(ty, value, label) {
+        for inner in self.inner_objects(ty, value, label, scope) {
             let Some((class, object)) = &inner.object else {
                 self.oblige(
                     ObligationKind::ClassInvariant,
@@ -367,9 +440,20 @@ impl<'a> Exec<'a> {
         self.erasing = erasing;
     }
 
+    /// Proves the invariants of each object inside `value`, an object of
+    /// `class` that becomes a trait object. A generic class has no guarded
+    /// method, so its fields need no type arguments here.
+    pub(super) fn prove_held_objects(&mut self, state: &State, class: &str, value: &Val) {
+        let ty = Type::Named(class.to_string(), Vec::new());
+        let place = "in the value a trait object takes";
+        let before = self.obligations.len();
+        self.prove_inner_invariants(state, &ty, value, (class, &Scope::All), place, self.span);
+        self.leave_to_run(before);
+    }
+
     /// Assumes the invariants of each object inside `value`.
-    fn assume_inner_invariants(&mut self, state: &State, ty: &Type, value: &Val) {
-        let found = self.inner_objects(ty, value, "");
+    fn assume_inner_invariants(&mut self, state: &State, ty: &Type, value: &Val, scope: &Scope) {
+        let found = self.inner_objects(ty, value, "", scope);
         let objects = found
             .iter()
             .filter_map(|inner| Some((inner, inner.object.as_ref()?)));
@@ -423,24 +507,28 @@ impl<'a> Exec<'a> {
             })
     }
 
-    /// The type of the parameter `param` of the function `callee`.
-    fn param_type(&self, callee: &str, param: &str) -> Option<Type> {
+    /// The type of the parameter `param` of the function `callee`, and which
+    /// objects inside it hold their invariants when the call starts and when
+    /// it returns.
+    fn param_scope(&self, callee: &str, param: &str) -> Option<(Type, Scope)> {
         let function = self.cx.function(callee)?;
         if param == "self" {
-            if !self.assumes_receiver(callee) {
-                return None;
-            }
+            let scope = if self.assumes_receiver(callee) {
+                Scope::All
+            } else {
+                Scope::Fields(self.cx.field_invariants(callee)?.clone())
+            };
             return function
                 .local_types
                 .iter()
                 .find(|local| local.name == "self")
-                .map(|local| local.ty.clone());
+                .map(|local| (local.ty.clone(), scope));
         }
         function
             .params
             .iter()
             .find(|candidate| candidate.name == param)
-            .map(|candidate| candidate.ty.clone())
+            .map(|candidate| (candidate.ty.clone(), Scope::All))
     }
 
     /// A call proves the invariants of each object inside an argument.
@@ -453,9 +541,9 @@ impl<'a> Exec<'a> {
     ) {
         let display = crate::mir::public_function_name(callee);
         for (param, value) in pre {
-            if let Some(ty) = self.param_type(callee, param) {
+            if let Some((ty, scope)) = self.param_scope(callee, param) {
                 let place = format!("passed to `{display}`");
-                self.prove_inner_invariants(state, &ty, value, param, &place, span);
+                self.prove_inner_invariants(state, &ty, value, (param, &scope), &place, span);
             }
         }
     }
@@ -475,12 +563,12 @@ impl<'a> Exec<'a> {
             if value == before {
                 continue;
             }
-            if let Some(ty) = self.param_type(callee, param) {
-                self.assume_inner_invariants(state, &ty, value);
+            if let Some((ty, scope)) = self.param_scope(callee, param) {
+                self.assume_inner_invariants(state, &ty, value, &scope);
             }
         }
         if let Some(function) = self.cx.function(callee) {
-            self.assume_inner_invariants(state, &function.return_type, result);
+            self.assume_inner_invariants(state, &function.return_type, result, &Scope::All);
         }
     }
 
@@ -491,10 +579,11 @@ impl<'a> Exec<'a> {
             .chain(self.function.params.iter().map(|param| param.name.clone()))
             .collect();
         for param in params {
-            if let (Some(ty), Some(value)) = (self.param_type(&name, &param), state.env.get(&param))
+            if let (Some((ty, scope)), Some(value)) =
+                (self.param_scope(&name, &param), state.env.get(&param))
             {
                 let value = value.clone();
-                self.assume_inner_invariants(state, &ty, &value);
+                self.assume_inner_invariants(state, &ty, &value, &scope);
             }
         }
     }
@@ -505,7 +594,14 @@ impl<'a> Exec<'a> {
         let name = self.function.name.clone();
         let span = self.span;
         let return_type = self.function.return_type.clone();
-        self.prove_inner_invariants(state, &return_type, result, "result", "on return", span);
+        self.prove_inner_invariants(
+            state,
+            &return_type,
+            result,
+            ("result", &Scope::All),
+            "on return",
+            span,
+        );
         let mut changed: Vec<String> = self
             .function
             .params
@@ -517,10 +613,18 @@ impl<'a> Exec<'a> {
             changed.push("self".to_string());
         }
         for param in changed {
-            if let (Some(ty), Some(value)) = (self.param_type(&name, &param), state.env.get(&param))
+            if let (Some((ty, scope)), Some(value)) =
+                (self.param_scope(&name, &param), state.env.get(&param))
             {
                 let value = value.clone();
-                self.prove_inner_invariants(state, &ty, &value, &param, "on return", span);
+                self.prove_inner_invariants(
+                    state,
+                    &ty,
+                    &value,
+                    (&param, &scope),
+                    "on return",
+                    span,
+                );
             }
         }
     }

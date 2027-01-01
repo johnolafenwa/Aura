@@ -129,3 +129,22 @@ fn generated_generator_bindings_are_not_source_locals() {
     let warnings = source_warnings(Path::new("main.au"), source);
     assert!(warnings.is_empty(), "{warnings:?}");
 }
+
+#[test]
+fn a_bound_of_an_imported_function_is_not_an_unused_import() {
+    let dir = std::env::temp_dir().join(format!("aura-imported-bound-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("smallest.au"),
+        "public def is_first[T: Ord[T]](items: list[T], value: T) -> bool:\n    view item = items[0]\n    return not (item < value) and not (value < item)\n",
+    )
+    .unwrap();
+    let main = dir.join("main.au");
+    let source = "from smallest import is_first\n\ndef main():\n    print(is_first([1, 2], 1))\n";
+    std::fs::write(&main, source).unwrap();
+    crate::check_path(&main).unwrap();
+    let warnings = source_warnings(&main, source);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

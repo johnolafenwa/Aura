@@ -254,3 +254,5 @@ progress on `codex/batch-1-phase-1`. Option removal remains phase 2.
 442. [ADR-0442: Objects that never leave a function](0442-objects-that-never-leave-a-function.md) — Deferred; a pass that would turn such objects into locals, set aside because few programs would gain
 443. [ADR-0443: Numbers in enums, unions and generic classes are kept as words](0443-numbers-in-enums-and-generics-are-words.md) — Accepted; enums and generic instances of numbers are records, union elements are read where the list keeps them, a changed payload is not written back
 444. [ADR-0444: Calls known while compiling run by name](0444-calls-known-while-compiling-run-by-name.md) — Accepted; decorated functions, `Array.map`, returned views, one-line methods and loops over a dictionary's list are resolved in MIR
+445. [ADR-0445: Private methods know the objects in their fields](0445-private-methods-know-objects-in-fields.md) — Accepted; a private method assumes the invariants of the field objects it hands on and
+     every call proves them; a sort through a comparator keeps the length

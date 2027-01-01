@@ -4839,6 +4839,7 @@ impl<'a> AnalysisBuilder<'a> {
                 | BuiltinMember::TcpStreamFlush
                 | BuiltinMember::TcpStreamShutdownRead
                 | BuiltinMember::TcpStreamShutdownWrite
+                | BuiltinMember::TcpStreamSetNodelay
                 | BuiltinMember::TcpStreamShutdownBoth => Some(Type::Named(
                     "Result".to_string(),
                     vec![Type::Unit, Type::Named("io.Error".to_string(), Vec::new())],
@@ -8477,6 +8478,7 @@ fn builtin_member_completions(receiver_type: &Type) -> Vec<AnalysisCompletion> {
         BuiltinMember::TcpStreamPeerAddr,
         BuiltinMember::TcpStreamShutdownRead,
         BuiltinMember::TcpStreamShutdownWrite,
+        BuiltinMember::TcpStreamSetNodelay,
         BuiltinMember::TcpStreamShutdownBoth,
         BuiltinMember::TcpStreamClose,
         BuiltinMember::UdpSocketSendText,

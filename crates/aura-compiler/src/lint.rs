@@ -699,6 +699,14 @@ impl<'a> Linter<'a> {
         } else {
             format!("`not {operand}`")
         };
+        let whole_end = if literal_left {
+            Span::new(right.span.line, right.span.column + operand.len())
+        } else {
+            end
+        };
+        if !self.is_plain_bool(&operand, left.span, whole_end) {
+            return None;
+        }
         let mut finding = Diagnostic::coded_at(
             BOOL_COMPARISON,
             left.span,
@@ -709,6 +717,22 @@ impl<'a> Linter<'a> {
             finding = finding.with_edit(start, end, replacement);
         }
         Some(finding)
+    }
+
+    /// Whether `operand`, whose comparison stands from `start` to `end`, is
+    /// a `bool` and not, for example, a `bool | None`, which has to be
+    /// compared. Only a `bool` checks under `not`, which gives a `bool` as
+    /// the comparison does.
+    fn is_plain_bool(&self, operand: &str, start: Span, end: Span) -> bool {
+        let Some(confirm) = &self.confirm else {
+            return true;
+        };
+        let compared = Diagnostic::coded_at(BOOL_COMPARISON, start, "").with_edit(
+            start,
+            end,
+            format!("(not ({operand}))"),
+        );
+        apply_fixes(self.source, &[compared]).is_none_or(|changed| confirm(&changed))
     }
 
     fn text_between(&self, start: Span, end: Span) -> Option<String> {

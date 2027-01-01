@@ -8763,6 +8763,10 @@ fn mir_runtime_network_member_helpers_cover_closed_and_validation_edges() {
     }
     for (method, args) in [
         (
+            "set_nodelay",
+            vec![mir_arg(Some("enabled"), Operand::Bool(true))],
+        ),
+        (
             "read_bytes",
             vec![
                 mir_arg(Some("max_bytes"), Operand::Int(4)),

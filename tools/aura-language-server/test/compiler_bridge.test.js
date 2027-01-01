@@ -4628,6 +4628,7 @@ test("compiler bridge includes builtin io/fs/net module and resource members", a
     assert.ok(streamNames.has("shutdown_read"));
     assert.ok(streamNames.has("shutdown_write"));
     assert.ok(streamNames.has("shutdown_both"));
+    assert.ok(streamNames.has("set_nodelay"));
     assert.ok(streamNames.has("close"));
 
     const udpNames = await completionsForLine("    udp.");

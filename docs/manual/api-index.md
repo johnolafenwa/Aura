@@ -818,6 +818,7 @@ and repeated headers.
 | `net.TcpStream` | `shutdown_read` | `shutdown_read() -> Result[None, io.Error]` |
 | `net.TcpStream` | `shutdown_write` | `shutdown_write() -> Result[None, io.Error]` |
 | `net.TcpStream` | `shutdown_both` | `shutdown_both() -> Result[None, io.Error]` |
+| `net.TcpStream` | `set_nodelay` | `set_nodelay(enabled: bool) -> Result[None, io.Error]` |
 | `net.TcpStream` | `close` | `close() -> None` |
 | `net.UdpSocket` | `send_text` | `send_text(address: str, text: str, timeout: Duration = ...) -> Result[None, io.Error]` |
 | `net.UdpSocket` | `send_bytes` | `send_bytes(address: str, bytes: list[uint8], timeout: Duration = ...) -> Result[None, io.Error]` |

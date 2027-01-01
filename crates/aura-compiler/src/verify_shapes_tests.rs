@@ -1394,3 +1394,259 @@ def main():
         assert!(!wrong.is_proved(), "{wrong:#?}");
     }
 }
+
+// ----- Private methods and objects in fields -----------------------------
+
+const COUNTER: &str = r#"
+class Counter:
+    count: int64
+    invariant self.count >= 0
+
+    public def read(self) -> int64:
+        ensures result >= 0
+        return self.count
+
+    public def bump(mut self):
+        requires self.count < 1000
+        self.count += 1
+
+    def raw(mut self, n: int64):
+        self.count = n
+"#;
+
+#[test]
+fn a_private_method_knows_the_invariant_of_an_object_in_a_field() {
+    assert_proved(&format!(
+        r#"{COUNTER}
+class Box:
+    inner: Counter
+
+    def read_inner(self) -> int64:
+        ensures result >= 0
+        return self.inner.read()
+
+class Holder:
+    counter: Counter
+    box: Box
+
+    def step(mut self) -> int64:
+        requires self.counter.count < 10
+        ensures result >= 0
+        self.counter.bump()
+        return max(self.box.read_inner(), self.counter.read())
+
+    # It names no object of its own, and calls a method that needs one.
+    def outer(mut self) -> int64:
+        ensures result >= 0
+        return self.step() if self.counter.count < 10 else 0
+
+    public def go(mut self) -> int64:
+        return self.outer()
+
+def main() -> int32:
+    mut h = Holder(counter=Counter(count=1), box=Box(inner=Counter(count=2)))
+    print(h.go())
+    print(h.outer())
+    return 0
+"#
+    ));
+}
+
+#[test]
+fn a_call_of_a_private_method_proves_what_it_assumes() {
+    // `h` is broken where it is passed, through a method the program checks
+    // nothing around, so the call is refused and not `peek`.
+    let Some(report) = verify(&format!(
+        r#"{COUNTER}
+def spoil(n: mut int64):
+    n = -3
+
+class Holder:
+    counter: Counter
+
+    def peek(self) -> int64:
+        ensures result >= 0
+        return self.counter.read()
+
+    def wreck(mut self):
+        spoil(self.counter.count)
+
+    public def bad(mut self) -> int64:
+        self.wreck()
+        return self.peek()
+
+def main() -> int32:
+    return 0
+"#
+    )) else {
+        return;
+    };
+    assert_eq!(
+        open_messages(&report),
+        [
+            "class invariant holds for `self.counter` on return: `self.count >= 0`",
+            "class invariant holds for `self.counter` passed to `Holder.peek`: `self.count >= 0`",
+        ],
+        "{report:#?}"
+    );
+}
+
+#[test]
+fn a_private_method_near_a_broken_object_assumes_nothing() {
+    // A caller that writes inside the object, a captured receiver, a
+    // private method of the object itself, and module-level code.
+    let Some(report) = verify(&format!(
+        r#"{COUNTER}
+class Written:
+    counter: Counter
+
+    def peek(self) -> int64:
+        return self.counter.read()
+
+    public def bad(mut self) -> int64:
+        self.counter.count = -5
+        return self.peek()
+
+class Raw:
+    counter: Counter
+
+    def peek(self) -> int64:
+        return self.counter.read()
+
+    public def bad(mut self) -> int64:
+        self.counter.raw(-5)
+        return self.peek()
+
+class Loose:
+    counter: Counter
+
+    def peek(self) -> int64:
+        return self.counter.read()
+
+mut loose = Loose(counter=Counter(count=1))
+loose.counter.count = -5
+print(loose.peek())
+"#
+    )) else {
+        return;
+    };
+    let open = open_messages(&report);
+    let before = "class invariant holds before `Counter.read`, which assumes it: `self.count >= 0`";
+    assert_eq!(
+        open.iter().filter(|message| *message == before).count(),
+        3,
+        "{open:#?}"
+    );
+}
+
+#[test]
+fn a_private_method_may_still_repair_an_object_in_a_field() {
+    assert_proved(&format!(
+        r#"{COUNTER}
+class Holder:
+    counter: Counter
+
+    def repair(mut self):
+        ensures self.counter.count >= 0
+        if self.counter.count < 0:
+            self.counter.count = 0
+        _ = self.counter.read()
+
+    public def reset(mut self, n: int64):
+        self.counter.count = n
+        self.repair()
+
+def main() -> int32:
+    mut h = Holder(counter=Counter(count=1))
+    h.reset(-4)
+    print(h.counter.count)
+    return 0
+"#
+    ));
+}
+
+#[test]
+fn a_function_value_that_takes_objects_inside_a_value_is_not_proved() {
+    let Some(report) = verify(&format!(
+        r#"{COUNTER}
+def first(xs: list[Counter]) -> int64:
+    requires len(xs) > 0
+    ensures result >= 0
+    return xs[0].count
+
+def count(xs: list[Counter]) -> int64:
+    ensures result >= 0
+    return xs[0].count if len(xs) > 0 else 0
+
+def none(xs: list[Counter]) -> int64:
+    ensures result >= 0
+    return 0
+
+def pick(all: bool) -> def(list[Counter]) -> int64:
+    return count if all else none
+
+def main() -> int32:
+    f = pick(true)
+    mut c = Counter(count=1)
+    c.count = -7
+    print(f([c]))
+    return 0
+"#
+    )) else {
+        return;
+    };
+    assert!(!report.is_proved(), "{report:#?}");
+    assert_runtime_checked(&report, "pick");
+}
+
+#[test]
+fn a_trait_object_proves_the_objects_inside_what_it_takes() {
+    let program = |count: i64| {
+        format!(
+            r#"{COUNTER}
+trait Go:
+    def go(self) -> int64
+
+class Holder:
+    counter: Counter
+    n: int64
+    invariant self.n >= 0
+
+impl Go for Holder:
+    def go(self) -> int64:
+        ensures result >= 0
+        return self.counter.count
+
+def run(g: dyn Go) -> int64:
+    return g.go()
+
+def main() -> int32:
+    mut h = Holder(counter=Counter(count=1), n=1)
+    h.counter.count = {count}
+    gs: list[dyn Go] = [h]
+    print(run(gs[0]))
+    return 0
+"#
+        )
+    };
+    assert_proved(&program(4));
+    let Some(report) = verify(&program(-9)) else {
+        return;
+    };
+    assert_eq!(
+        open_messages(&report),
+        ["class invariant holds for `Holder.counter` in the value a trait object takes: `self.count >= 0`"],
+        "{report:#?}"
+    );
+    assert_runtime_checked(&report, "main");
+}
+
+/// A build goes on, since `name` leaves the open check to the run.
+fn assert_runtime_checked(report: &Report, name: &str) {
+    let status = report
+        .function_reports
+        .iter()
+        .find(|function| function.name == name)
+        .map(|function| function.status);
+    assert_eq!(status, Some(FunctionStatus::RuntimeChecked), "{report:#?}");
+}

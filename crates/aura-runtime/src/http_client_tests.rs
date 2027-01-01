@@ -136,6 +136,25 @@ fn text(response: &mut HttpBody) -> String {
 }
 
 #[test]
+fn http1_requests_send_small_writes_at_once() {
+    let listener = StdListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let key = PoolKey {
+        tls: false,
+        force_http1: true,
+        host: "127.0.0.1".to_string(),
+        port,
+        ca_pem_path: String::new(),
+        proxy: None,
+    };
+    let connection = connect(&key, None, None).unwrap();
+    let Transport::Plain(socket) = &connection.transport else {
+        panic!("a plain connection");
+    };
+    assert!(socket.nodelay().unwrap());
+}
+
+#[test]
 fn a_body_is_read_in_pieces_and_its_connection_is_kept_for_the_next_request() {
     let (base, port, server) = serve(1, |request| {
         Reply::Send(ok(&format!("body of {}", request.line())))

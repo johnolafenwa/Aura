@@ -11407,6 +11407,14 @@ impl MirRuntime {
                     Err(error) => Ok(result_err(io_error(error))),
                 }
             }
+            "set_nodelay" => {
+                let bound = bind_builtin_args(&["enabled"], evaluate_named_args(args, env)?)?;
+                let enabled = expect_bool_value(&bound[0].value, "set_nodelay(...)")?;
+                match stream.set_nodelay(enabled) {
+                    Ok(()) => Ok(result_ok(Value::Unit)),
+                    Err(error) => Ok(result_err(io_error(error))),
+                }
+            }
             "shutdown_write" => {
                 bind_builtin_args(&[], evaluate_named_args(args, env)?)?;
                 match stream.shutdown_write() {

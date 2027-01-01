@@ -6883,6 +6883,12 @@ fn direct_backend_resource_member_success_paths_cover_remaining_network_surfaces
             result(Type::Unit),
         ),
         (
+            named("net.TcpStream"),
+            "set_nodelay",
+            vec![arg(None, Operand::Bool(true))],
+            result(Type::Unit),
+        ),
+        (
             named("net.UdpSocket"),
             "send_bytes",
             vec![
