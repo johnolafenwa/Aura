@@ -1339,3 +1339,71 @@ def main():
         &["6 ensures failed"],
     );
 }
+
+// ----- `pop` at a position -----------------------------------------------
+
+#[test]
+fn a_pop_at_a_position_moves_the_later_elements_down() {
+    let source = r#"
+class Point:
+    x: int64
+
+def take(xs: mut list[int64], i: int64) -> int64:
+    requires len(xs) > 3 and 0 <= i and i < len(xs)
+    ensures result == old(xs)[i]
+    ensures len(xs) == len(old(xs)) - 1
+    ensures all([xs[k] == old(xs)[k] for k in range(0, i)])
+    ensures all([xs[k] == old(xs)[k + 1] for k in range(i, len(xs))])
+    return xs.pop(i)
+
+def main():
+    mut a = [1, 2, 3, 4]
+    x = a.pop(0)
+    assert x == 1 and a[0] == 2 and a[2] == 4 and len(a) == 3
+    y = a.pop(-1)
+    assert y == 4 and a[1] == 3 and len(a) == 2
+    z = a.pop(-2)
+    assert z == 2 and a[0] == 3 and len(a) == 1
+    mut b = [1, 2, 3, 4]
+    b.pop(1)
+    b.append(9)
+    b[0] = 7
+    assert b[0] == 7 and b[1] == 3 and b[2] == 4 and b[3] == 9
+    mut rows = [[1, 2], [3], [4, 5, 6]]
+    rows.pop(0)
+    assert len(rows[1]) == 3 and rows[1][2] == 6
+    mut points = [Point(x=1), Point(x=2), Point(x=3)]
+    points.pop(1)
+    assert points[1].x == 3
+    mut c = [5, 6, 7, 8]
+    print(take(c, 2))
+"#;
+    assert_proved(source);
+    assert_runs(source);
+}
+
+#[test]
+fn a_pop_at_a_position_does_not_take_the_last_element() {
+    for (pop, claim) in [
+        ("xs.pop(0)", "xs[0] == 1"),
+        ("xs.pop(0)", "xs[2] == 3"),
+        ("xs.pop(1)", "xs[1] == 2"),
+        ("xs.pop(-2)", "xs[2] == 3"),
+        ("x = xs.pop(0)", "x == 4"),
+    ] {
+        assert_refuted_or_undecided(
+            &format!("def main():\n    mut xs = [1, 2, 3, 4]\n    {pop}\n    assert {claim}\n"),
+            &["4 assert failed"],
+        );
+    }
+}
+
+#[test]
+fn a_pop_outside_the_list_is_open() {
+    let Some(report) = verify(
+        "def take(xs: mut list[int64], i: int64) -> int64:\n    requires len(xs) > 0\n    return xs.pop(i)\n",
+    ) else {
+        return;
+    };
+    assert_eq!(open_checks(&report).len(), 1, "{report:#?}");
+}

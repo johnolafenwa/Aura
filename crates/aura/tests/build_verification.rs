@@ -289,6 +289,27 @@ fn a_release_build_removes_proved_checks_unless_told_to_keep_them() {
     assert!(!off.stderr.contains(REMOVED), "{}", off.stderr);
 }
 
+/// `pop(0)` leaves the elements after the first, so the last read is out of
+/// range.
+#[test]
+fn a_build_keeps_the_check_an_element_left_by_pop_needs() {
+    if !have_solver() {
+        return;
+    }
+    let temp = TempDir::new("pop");
+    temp.write(
+        "main.au",
+        "def main():\n    data = [10, 20, 30, 40]\n    mut ys = [1, 5000]\n    first = ys.pop(0)\n    print(data[first])\n    print(data[ys[0]])\n",
+    );
+    let out = format!("out{}", std::env::consts::EXE_SUFFIX);
+    let build = aura(&temp.0, &["build", "-o", &out, "main.au"]);
+    assert_eq!(build.code, Some(0), "{}", build.stderr);
+    let run = run_binary(&temp.0.join(&out));
+    assert_eq!(run.stdout, "20\n");
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(run.stderr.contains("error[AU4003]"), "{}", run.stderr);
+}
+
 #[test]
 fn without_a_solver_a_build_removes_only_what_the_engine_proves() {
     let temp = TempDir::new("removal-no-solver");
