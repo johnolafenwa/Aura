@@ -1,0 +1,18 @@
+# A class with a method named as a builtin one: nothing says what `len` does,
+# so a loop over a generator that calls it keeps the general form.
+from iter import Generator
+
+class Ring:
+    values: list[int64]
+
+    def len(self) -> int64:
+        return self.values.len()
+
+def ringed(ring: own Ring) -> Generator[int64]:
+    for i in range(ring.len()):
+        yield ring.values[i]
+
+def main():
+    for value in ringed(Ring(values=[4, 5])):
+        print(value)
+    print(sum(ringed(Ring(values=[4, 5]))))

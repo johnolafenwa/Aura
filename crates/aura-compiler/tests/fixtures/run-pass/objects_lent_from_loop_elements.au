@@ -1,0 +1,186 @@
+trait Shape:
+    def area(self) -> int64
+
+class Square:
+    side: int64
+
+impl Shape for Square:
+    def area(self) -> int64:
+        return self.side * self.side
+
+enum Mark:
+    Blank
+    Note(str)
+
+class Graph:
+    layers: list[int64]
+    names: list[str]
+    pair: (int64, str)
+    mark: Mark | None
+
+    def add(mut self, slot: int64):
+        for step in range(2):
+            self.layers.append(slot + step)
+        if len(self.layers) > 3:
+            self.layers.pop()
+
+class Holder:
+    graph: Graph | None
+    rows: list[list[str]]
+    size: float32
+
+class Store:
+    shelves: dict[str, list[Holder]]
+
+def graph() -> Graph:
+    return Graph(layers=[1], names=["n"], pair=(1, "one"), mark=Mark.Blank)
+
+def holder() -> Holder:
+    return Holder(graph=graph(), rows=[["a", "b"], ["c"]], size=1.5)
+
+def grow(target: mut Graph, slot: int64):
+    for step in range(2):
+        target.layers.append(slot * step)
+
+def payloads():
+    mut holders = [holder(), Holder(graph=None, rows=[], size=0.0), holder()]
+    for item in mut holders:
+        if item.graph is not None:
+            item.graph.add(4)
+        if item.graph is not None:
+            grow(item.graph, 5)
+        if item.graph is not None:
+            item.graph.names.append("more")
+        match mut item.graph:
+            case Graph as found:
+                found.add(6)
+                found.names[0] = "changed"
+            case None:
+                pass
+    for item in holders:
+        if item.graph is not None:
+            print(f"{item.graph.layers} {item.graph.names} {item.graph.pair}")
+        else:
+            print("empty")
+
+def texts(rows: mut list[list[str]]):
+    for row in mut rows:
+        for text in mut row:
+            old = text.clone()
+            text = old + "!"
+            text += "?"
+            if text.starts_with("b"):
+                text = "bee"
+        row.append("end")
+        size = len(row)
+        row.append(f"{size}")
+    for row in mut rows:
+        for text in row:
+            print(text)
+
+def marked(rows: mut list[list[str]]):
+    for row in mut rows:
+        for text in mut row:
+            text = text + "!"
+    for row in mut rows:
+        for text in mut row:
+            old = text.clone()
+            text = f"<{old}>"
+
+class Plain:
+    layers: list[int64]
+
+    def add(mut self, slot: int64):
+        for step in range(2):
+            self.layers.append(slot + step)
+
+class Slot:
+    plain: Plain | None
+    count: int64
+
+def taken():
+    mut slots = [Slot(plain=Plain(layers=[i]), count=i) for i in range(3)]
+    slots.append(Slot(plain=None, count=3))
+    for slot in mut slots:
+        if slot.plain is not None:
+            slot.plain.add(slot.count)
+        if slot.plain is not None:
+            slot.plain.layers.append(9)
+        slot.count += 1
+    for slot in slots:
+        if slot.plain is not None:
+            print(f"{slot.plain.layers} {slot.count}")
+        else:
+            print(f"none {slot.count}")
+
+def grown(rows: mut list[list[int64]], items: mut list[Plain]):
+    for row in mut rows:
+        for i in range(3):
+            row.append(i)
+    for item in mut items:
+        for i in range(3):
+            item.layers.append(i)
+
+def held(store: mut Store, name: str):
+    match mut store.shelves.lookup(name):
+        case Lookup.Found(items):
+            mut total: float64 = 0.0
+            for i in range(len(items)):
+                total += items[i].size as float64
+                items[i].size += 0.25
+                print(f"{items[i].size:.2f} {len(items):>3} {items[i].graph is None}")
+                items[i].rows.append(["new"])
+            print(f"{total:.3f}")
+        case Lookup.Missing:
+            print("no shelf")
+
+def blank(rows: mut list[list[str]]):
+    for row in mut rows:
+        for text in mut row:
+            text = "x"
+
+def number(rows: mut list[list[str]]):
+    mut n = 0
+    for row in mut rows:
+        for text in mut row:
+            n += 1
+            text = f"{n}"
+
+def longest(rows: mut list[list[str]]) -> int64:
+    mut best = 0
+    for row in mut rows:
+        for text in mut row:
+            best = max(best, len(text))
+    return best
+
+def joined(rows: mut list[list[str]]) -> str:
+    mut out = ""
+    for row in mut rows:
+        for text in mut row:
+            out += text
+    return out
+
+def main():
+    payloads()
+    mut rows = [["a", "b"], ["c"], []]
+    texts(rows)
+    marked(rows)
+    print(rows)
+    taken()
+    mut numbers = [[7], []]
+    mut items = [Plain(layers=[8])]
+    grown(numbers, items)
+    print(f"{numbers} {items[0].layers}")
+    mut store = Store(shelves={"x": [holder(), holder()]})
+    held(store, "x")
+    held(store, "x")
+    held(store, "y")
+    shapes: list[dyn Shape] = [Square(side=3)]
+    print(shapes[0].area())
+    mut words = [["a", "bbb"], ["c"]]
+    print(longest(words))
+    print(joined(words))
+    blank(words)
+    print(words)
+    number(words)
+    print(words)

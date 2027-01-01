@@ -1,0 +1,15 @@
+Column.Whole([1, 9, 10])
+Column.Named(n!, [2, 9])
+Column.Maybe(None, [4, 9])
+Column.Scaled([5, 9, 10], 4.0)
+Column.Count(15)
+Column.Whole([1, 5])
+[Column.Whole([2, 5]), Column.Named(x5, [3, 5])]
+Column.Whole([4, 5])
+Column.Whole([1, 4])
+[null]
+[3]
+Slot.Full([5, 7], 6)
+Slot.Full([10, 14], 10)
+Slot.Full([1, 2, 3], 3)
+{a: Slot.Full([5, 6], 6)}

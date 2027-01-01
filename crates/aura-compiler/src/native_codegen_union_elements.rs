@@ -150,13 +150,12 @@ pub(super) fn payload_views(
 }
 
 impl FunctionCompiler<'_> {
-    /// Assigns the element read `value` to lent local `target`, whose type
-    /// `ty` is `union`.
+    /// Assigns the element read `value` to lent local `target`, whose type is
+    /// `union`.
     pub(super) fn compile_lent_union_assign(
         &mut self,
         target: &str,
         value: &Rvalue,
-        ty: &DirectType,
         union: &DirectUnionType,
     ) -> std::result::Result<(), String> {
         let boxed_ty = DirectType::Opaque(union.union_type.clone());
@@ -167,12 +166,7 @@ impl FunctionCompiler<'_> {
         let compiled = compiled?;
         let flag_var = self.lent_elements[target];
         let zero = self.builder.iconst(types::I64, 0);
-        let Some(flag) = flag else {
-            let coerced = self.coerce_value(compiled, ty)?;
-            self.store_place(target, coerced)?;
-            self.builder.def_var(flag_var, zero);
-            return Ok(());
-        };
+        let flag = flag.ok_or_else(|| format!("the element `{target}` reads was not lent"))?;
         let boxed = compiled.values[0];
 
         let lent_block = self.builder.create_block();
@@ -253,11 +247,8 @@ impl FunctionCompiler<'_> {
         let flag = words
             .pop()
             .ok_or_else(|| "a lent union read passes its flag".to_string())?;
-        if self.emptied_store_root.as_deref() == Some(target) {
-            self.emptied_store_root = None;
-        } else {
-            self.release_root_words(target)?;
-        }
+        // The MIR released what the local held before this read.
+        self.emptied_store_root = None;
         let vars = self.local_vars(target)?;
         for (var, word) in vars.into_iter().zip(words) {
             self.builder.def_var(var, word);

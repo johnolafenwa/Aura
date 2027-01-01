@@ -22,10 +22,10 @@ use crate::native_runtime::{
     aura_direct_instance_set_field, aura_direct_instance_set_field_owned,
     aura_direct_instance_take_field, aura_direct_register_class_layouts,
     aura_direct_register_plain_layouts, aura_direct_release_value, aura_direct_retain_value,
-    aura_direct_vec_push_in_place, boxed_value, list_view_of, register_plain_layout,
-    share_direct_value, value_mut, value_ref, with_direct_task_runtime_scope,
-    with_task_runtime_error_capture, DirectPlainLayoutEntry, ElementBox, FieldRead, OpaqueValue,
-    UNREGISTERED_PLAIN_ACCESS,
+    aura_direct_vec_field_order, aura_direct_vec_push_in_place, boxed_value, list_view_of,
+    register_plain_layout, share_direct_value, value_mut, value_ref,
+    with_direct_task_runtime_scope, with_task_runtime_error_capture, DirectPlainLayoutEntry,
+    ElementBox, FieldRead, OpaqueValue, UNREGISTERED_PLAIN_ACCESS,
 };
 use crate::runtime_value::{
     run_lightweight_root_task, InstanceFields, InstanceValue, TupleValue, Value, VecValue,
@@ -1336,6 +1336,20 @@ fn appended_instances_lie_in_the_list_and_read_as_instances() {
         assert_eq!(elements.len(), 3);
         assert_eq!(elements.at(1).into_owned(), expected[1]);
         assert_eq!(elements.get(3), None);
+        // The block of an element is the one in the list, or the one an
+        // instance of its own keeps.
+        let (layout, block) = elements.instance_block(1).expect("a block");
+        assert!(std::ptr::eq(layout, meta));
+        assert_eq!(
+            unsafe { *block.add(layout.field("count").expect("a count").offset) },
+            2
+        );
+        assert!(elements.instance_block(3).is_none());
+        let alone = ListElements::from(vec![elements.at(1).into_owned(), text("none")]);
+        let (layout, copy) = alone.instance_block(0).expect("a block");
+        assert!(std::ptr::eq(layout, meta));
+        assert_ne!(copy, block);
+        assert!(alone.instance_block(1).is_none());
         assert_eq!(elements.to_vec(), expected);
         assert_eq!(
             elements
@@ -2195,4 +2209,130 @@ fn a_read_of_a_dict_entry_borrows_the_instance_where_the_dict_keeps_it() {
             aura_direct_release_value(map);
         }
     });
+}
+
+/// The positions `aura_direct_vec_field_order` gives for `elements`, or
+/// nothing when the caller has to sort them another way.
+fn field_order_of(elements: &ListElements, spec: &str, reverse: bool) -> Vec<i64> {
+    let list = boxed_value(Value::Vec(VecValue {
+        element_type: crate::runtime_value::SharedType::named("Book"),
+        elements: elements.clone(),
+        str_view: Default::default(),
+    }));
+    let spec = boxed_value(text(spec));
+    let order = aura_direct_vec_field_order(list, spec, i64::from(reverse));
+    let Value::Vec(positions) = (unsafe { value_ref(order) }) else {
+        panic!("a list of positions");
+    };
+    let ListElements::Int64(positions) = positions.elements else {
+        panic!("positions are numbers");
+    };
+    for value in [list, spec, order] {
+        unsafe { aura_direct_release_value(value) };
+    }
+    positions.to_vec()
+}
+
+#[test]
+fn instances_in_their_layouts_sort_by_their_fields() {
+    in_task(|| {
+        let prefix = "FieldOrder";
+        let layout = layout(prefix, FIRST_TEST_ACCESS + 0x7a00);
+        let class = format!("{prefix}Book");
+        let book = |small: i64, title: &str, ratio: f64, count: i64| {
+            let mut fields = book_fields(prefix);
+            fields.insert("small".to_string(), int32(small));
+            fields.insert("title".to_string(), text(title));
+            fields.insert("ratio".to_string(), Value::Float(ratio));
+            fields.insert("meta".to_string(), meta(prefix, title, count));
+            TypedFields::from_map(layout, fields).expect("every field fits")
+        };
+        let rows = [
+            (2, "b", 0.5, 1),
+            (-1, "z", 0.25, 5),
+            (2, "a longer title", -2.0, 1),
+            (2, "a longer titl", 0.5, 0),
+        ];
+        let mut values = rows
+            .iter()
+            .map(|(small, title, ratio, count)| {
+                instance(
+                    &class,
+                    InstanceFields::Typed(book(*small, title, *ratio, *count)),
+                )
+            })
+            .collect::<Vec<_>>();
+        let books = ListElements::from(values.clone());
+        for (spec, order, reversed) in [
+            ("i:small,s:title", [1, 3, 2, 0], [0, 2, 3, 1]),
+            ("f:ratio,i:meta.count", [2, 1, 3, 0], [0, 3, 1, 2]),
+            ("b:flag,s:meta.name", [3, 2, 0, 1], [1, 0, 2, 3]),
+        ] {
+            assert_eq!(field_order_of(&books, spec, false), order, "{spec}");
+            assert_eq!(field_order_of(&books, spec, true), reversed, "{spec}");
+        }
+        // Fields that are missing, or of another kind than the list says.
+        for spec in [
+            "i:missing",
+            "i:title",
+            "s:small",
+            "s:items",
+            "u:flag",
+            "u:small",
+        ] {
+            assert!(field_order_of(&books, spec, false).is_empty(), "{spec}");
+        }
+        // An instance with a map of its fields sorts beside the others, but
+        // one that holds another in its layout does not.
+        let mut mapped = book_fields(prefix);
+        mapped.insert("small".to_string(), int32(1));
+        values.push(instance(&class, mapped.into()));
+        let mixed = ListElements::from(values.clone());
+        assert_eq!(field_order_of(&mixed, "i:small", false), [1, 4, 0, 2, 3]);
+        let inner = instance(&class, InstanceFields::Typed(book(1, "inner", 0.0, 0)));
+        let holder = instance(
+            "Holder",
+            BTreeMap::from([("book".to_string(), inner)]).into(),
+        );
+        let holders = ListElements::from(vec![holder; 2]);
+        assert!(field_order_of(&holders, "i:book.small", false).is_empty());
+        // A text that was moved out leaves the list to the caller.
+        let mut emptied = book(0, "gone", 0.0, 0);
+        assert_eq!(emptied.take_path(&["title"]), Some(Some(text("gone"))));
+        values.push(instance(&class, InstanceFields::Typed(emptied)));
+        let emptied = ListElements::from(values);
+        assert!(field_order_of(&emptied, "s:title", false).is_empty());
+    });
+}
+
+#[test]
+fn instances_a_list_keeps_in_place_sort_by_their_fields() {
+    in_task(|| {
+        let prefix = "FieldOrderInPlace";
+        let meta = register_class_layout(descriptor(prefix, "Meta"), FIRST_TEST_ACCESS + 0x7a01)
+            .expect("the class is laid out");
+        let list = meta_list(prefix);
+        for (name, count) in [("b", 2), ("a", 2), ("c", 1)] {
+            push_meta(list, cell_of(meta), name, count);
+        }
+        let elements = list_elements(list);
+        assert!(matches!(elements, ListElements::Instances(_)));
+        assert_eq!(
+            field_order_of(&elements, "i:count,s:name", false),
+            [2, 1, 0]
+        );
+        unsafe { aura_direct_release_value(list) };
+    });
+}
+
+#[test]
+fn a_field_sort_needs_its_fields_as_text() {
+    let message = runtime_failure(|| {
+        let list = boxed_value(ints(&[2, 1]));
+        aura_direct_vec_field_order(list, boxed_value(int64(1)), 0);
+    });
+    assert!(
+        message.contains("the fields of a sort must be a `str`"),
+        "{message}"
+    );
 }

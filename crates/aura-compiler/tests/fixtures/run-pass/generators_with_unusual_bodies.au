@@ -1,0 +1,218 @@
+# Generator bodies and readers that the fast forms take apart in their rarer
+# branches, or leave to the general form. Each must print the same either way.
+import iter
+from iter import Generator
+
+class Box:
+    items: list[int64]
+    rows: list[list[int64]]
+
+class Shelf:
+    box: Box
+
+def tuples(n: int64) -> Generator[(int64, int64)]:
+    for i in range(n):
+        pair = (i, i * i)
+        yield pair
+
+def first_last(rows: own list[(int64, int64)]) -> Generator[int64]:
+    for low, high in rows:
+        yield low + high
+
+def mixed(rows: own list[(int64, str)]) -> Generator[str]:
+    for number, name in rows:
+        yield f"{number}{name}"
+
+def nested(rows: own list[(int64, (int64, int64))]) -> Generator[int64]:
+    for a, (b, c) in rows:
+        yield a + b * c
+
+def stepped(n: int64, step: int64) -> Generator[int64]:
+    for i in range(0, n, step):
+        yield i
+
+def from_five(names: own list[str]) -> Generator[str]:
+    for i, name in enumerate(names, start=5):
+        yield f"{i}{name}"
+
+def whole_pairs(xs: own list[int64]) -> Generator[int64]:
+    for pair in enumerate(xs):
+        yield pair[0] * 10 + pair[1]
+
+def mapped(apply: def(int64) -> int64, xs: list[int64]) -> list[int64]:
+    return [apply(x) for x in xs]
+
+def doubled(xs: own list[int64]) -> Generator[int64]:
+    for x in mapped(lambda x: x * 2, xs):
+        yield x
+
+def called(steps: own list[def(int64) -> int64]) -> Generator[int64]:
+    for step in steps:
+        yield step(10)
+
+def boxed(box: own Box) -> Generator[int64]:
+    for x in box.items:
+        yield x
+
+def shelved(shelf: own Shelf) -> Generator[int64]:
+    for x in shelf.box.items:
+        yield x + 1
+
+def raised(xs: own list[int64]) -> Generator[int64]:
+    mut mine = [x for x in xs]
+    for x in mut mine:
+        x += 1
+    for x in mine:
+        yield x
+
+def twice_over(n: int64) -> Generator[int64]:
+    for i in range(n):
+        yield i
+    for i in range(n):
+        yield i * 10
+
+def one_name(names: own list[str], rows: own list[list[int64]]) -> Generator[str]:
+    for i in names:
+        yield i.clone()
+    for i, name in enumerate(names):
+        yield f"{i}{name}"
+    for name in range(2):
+        yield f"{name}"
+    for name in rows:
+        yield f"{name.len()}"
+
+def one_list(rows: own list[list[int64]], ints: own list[int64]) -> Generator[int64]:
+    for row in ints:
+        yield row
+    for row in rows:
+        yield row.len()
+
+def filled(n: int64) -> Generator[int64]:
+    mut slots: list[list[int64]] = [[] for _ in range(n)]
+    mut box = Box(items=[], rows=[])
+    for i in range(n):
+        row = [i, i + 1]
+        slots[i] = row
+        more = [i, i, i]
+        box.items = more
+        last = [i]
+        box.rows.append(last)
+        box.rows[i] = [i, 1]
+        yield slots[i].len() + box.items.len() + box.rows[i].len()
+
+def remarked(n: int64) -> Generator[int64]:
+    for i in range(n):
+        i + 1
+        yield i
+
+def picked(tables: own list[list[int64]], n: int64) -> Generator[int64]:
+    def double(x: int64) -> int64:
+        return x * 2
+    for i in range(n):
+        yield double(tables[i][0])
+
+def written(n: int64) -> Generator[(int64, int64)]:
+    for i in range(n):
+        yield (i, i + 1)
+
+def chosen(steps: own list[def(int64) -> int64], n: int64) -> Generator[int64]:
+    for i in range(n):
+        yield steps[0](i)
+
+def made(n: int64) -> Generator[int64]:
+    if n > 2:
+        return twice_over(n=n)
+    return twice_over(n)
+
+def held(n: int64) -> Generator[int64]:
+    if n > 2:
+        source = twice_over(n)
+        return source
+    return twice_over(n)
+
+def positive(n: int64) -> Result[int64, str]:
+    if n > 0:
+        return Result.Ok(n)
+    return Result.Err("none")
+
+def tried(n: int64) -> Result[int64, str]:
+    count = try positive(twice_over(n).count())
+    return Result.Ok(count)
+
+def counted[I: iter.Iterator[int64]](source: own I) -> int64:
+    return source.count()
+
+class Meter:
+    top: int64
+
+    def readings(self) -> Generator[int64]:
+        return twice_over(self.top)
+
+class Desk:
+    meter: Meter
+
+def maybe_read(desk: Desk | None) -> int64:
+    if desk is not None:
+        return sum(desk.meter.readings())
+    return -1
+
+def main():
+    for a, b in tuples(3):
+        print(f"{a} {b}")
+    for _, b in tuples(3):
+        print(b)
+    for a, b in first_last_pairs():
+        print(f"{a} {b}")
+    print(list(first_last([(1, 2), (3, 4)])))
+    print(list(mixed([(1, "a"), (2, "b")])))
+    print(list(nested([(1, (2, 3)), (4, (5, 6))])))
+    print(list(stepped(10, 3)))
+    print(list(from_five(["a", "b"])))
+    print(list(whole_pairs([7, 8])))
+    print(list(doubled([1, 2])))
+    print(list(called([lambda x: x + 1, lambda x: x * 3])))
+    print(list(boxed(Box(items=[1, 2], rows=[]))))
+    print(list(shelved(Shelf(box=Box(items=[1, 2], rows=[])))))
+    print(list(raised([1, 2])))
+    print(sum(twice_over(3)))
+    print(list(one_name(["x", "y"], [[1], [2, 3]])))
+    print(list(one_list([[1], [2, 3]], [7, 8])))
+    print(list(filled(3)))
+    print(list(remarked(2)))
+    print(list(picked([[1], [2]], 2)))
+    print(list(made(2)))
+    print(list(made(3)))
+    print(list(held(2)))
+    print(list(held(3)))
+    mut source = twice_over(2)
+    match source.next():
+        case iter.Step.Item(0):
+            print("zero")
+        case iter.Step.Item(other):
+            print(other)
+        case iter.Step.End:
+            print("end")
+    match source.next():
+        case iter.Step.Item(0):
+            print("zero")
+        case _:
+            print("other")
+    for low, _ in written(2):
+        print(low)
+    print(list(chosen([lambda x: x + 1], 2)))
+    slots = [0, 0]
+    mut counts = slots
+    counts[counts.len() - 1] = twice_over(2).count()
+    print(counts)
+    print(twice_over(3).map(lambda x: sum([x + y for y in [1, 2]])).collect())
+    print(twice_over(3).map(lambda x: mapped(lambda y: y + x, [1]).len()).count())
+    print(tried(2))
+    print(tried(0))
+    print(counted(twice_over(4)))
+    print(maybe_read(Desk(meter=Meter(top=4))))
+    print(maybe_read(None))
+
+def first_last_pairs() -> Generator[(int64, int64)]:
+    for i in range(2):
+        row = (i, i + 1)
+        yield row

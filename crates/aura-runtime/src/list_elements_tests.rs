@@ -1539,3 +1539,79 @@ fn an_element_is_counted_and_found_in_every_form() {
         (None, 0)
     );
 }
+
+/// A `ListTestKey` of whole numbers, whose equal values have equal words.
+fn key_record(x: i64, flag: bool) -> Value {
+    static LAYOUT: OnceLock<&'static PlainLayout> = OnceLock::new();
+    LAYOUT.get_or_init(|| {
+        let env = LayoutEnv {
+            classes: [(
+                "ListTestKey".to_string(),
+                ClassDefinition {
+                    type_params: Vec::new(),
+                    fields: vec![
+                        ("x".to_string(), Type::named("int64")),
+                        ("flag".to_string(), Type::named("bool")),
+                    ],
+                },
+            )]
+            .into(),
+            enums: Default::default(),
+        };
+        let descriptor = encode_descriptor(&Type::named("ListTestKey"), &env).expect("a layout");
+        plain_layout_for_descriptor(&descriptor).expect("the record has a plain layout")
+    });
+    Value::Instance(InstanceValue {
+        class_name: crate::runtime_value::RuntimeName::from("ListTestKey".to_string()),
+        fields: [
+            ("x".to_string(), int(x)),
+            ("flag".to_string(), Value::Bool(flag)),
+        ]
+        .into(),
+    })
+}
+
+#[test]
+fn every_form_finds_and_counts_equal_elements() {
+    // Records of whole numbers compare by their words, and records with a
+    // float by value, where -0.0 equals 0.0.
+    let keys = ListElements::from(vec![
+        key_record(1, true),
+        key_record(2, false),
+        key_record(2, true),
+        key_record(2, false),
+    ]);
+    let records = ListElements::from(vec![record(3), record(4), record(3)]);
+    for list in [&keys, &records] {
+        assert!(matches!(list, ListElements::Typed(_)));
+    }
+    let texts = ListElements::texts(["a", "b", "a"].into_iter().map(Into::into).collect());
+    let values = ListElements::from(vec![text("a"), int(1), text("a")]);
+    for (list, needle, first, count) in [
+        (&keys, key_record(2, false), Some(1), 2),
+        (&keys, key_record(3, false), None, 0),
+        (&keys, int(2), None, 0),
+        (&records, record(3), Some(0), 2),
+        (&records, record(5), None, 0),
+        (&texts, text("b"), Some(1), 1),
+        (&texts, text("a"), Some(0), 2),
+        (&texts, text("c"), None, 0),
+        (&texts, int(1), None, 0),
+        (&values, text("a"), Some(0), 2),
+    ] {
+        assert_eq!(list.position_of(&needle), first, "{}", needle.render());
+        assert_eq!(list.count_of(&needle), count, "{}", needle.render());
+        assert_eq!(list.contains(&needle), first.is_some());
+    }
+}
+
+#[test]
+fn only_a_list_of_boxes_gives_an_element_up_in_its_box() {
+    let mut list = ListElements::from(vec![text("a"), text("b")]);
+    assert!(list.remove_box(0).is_none());
+    let lent = list.lend(0).expect("a box").as_ptr();
+    let removed = list.remove_box(0).expect("the box");
+    assert_eq!(removed.as_ptr(), lent);
+    assert_eq!(removed.into_value(), text("a"));
+    assert_eq!(list.to_vec(), vec![text("b")]);
+}
