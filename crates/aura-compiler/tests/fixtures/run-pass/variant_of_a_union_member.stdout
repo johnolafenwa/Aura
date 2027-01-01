@@ -1,0 +1,9 @@
+none
+Result.Err(odd)
+Result.Ok(2)
+Result.Err(late)
+Result.Ok(7)
+Result.Ok(8)
+2
+text Result.Ok(text)
+Lookup.Found(5)

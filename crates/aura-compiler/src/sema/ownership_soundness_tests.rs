@@ -513,3 +513,29 @@ fn a_mutable_view_is_suspended_whole_by_a_view_taken_from_it() {
     ]);
     assert_accepted(&[("a view of each part", &parts)]);
 }
+
+#[test]
+fn an_argument_sees_the_names_it_binds_itself() {
+    assert_accepted(&[
+        (
+            "names bound inside an argument",
+            include_str!("../../tests/fixtures/run-pass/names_bound_inside_an_argument.au"),
+        ),
+        (
+            "a variant of a union member",
+            include_str!("../../tests/fixtures/run-pass/variant_of_a_union_member.au"),
+        ),
+    ]);
+    assert_rejected(&[
+        (
+            "a view lent by a match arm",
+            "AU3002 cannot borrow `slot`",
+            include_str!("../../tests/fixtures/check-fail/match_argument_lends_changed_value.au"),
+        ),
+        (
+            "a variant of several union members",
+            "AU2011 this variant matches multiple members",
+            include_str!("../../tests/fixtures/check-fail/variant_of_several_union_members.au"),
+        ),
+    ]);
+}

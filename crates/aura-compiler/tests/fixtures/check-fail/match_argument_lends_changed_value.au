@@ -1,0 +1,23 @@
+class Item:
+    name: str
+
+    def label(self) -> view str from self:
+        return view self.name
+
+
+enum Slot:
+    Full(item: Item)
+    Spare(item: Item)
+
+
+def empty(name: str, slot: mut Slot) -> int64:
+    slot = Slot.Spare(Item(name="new"))
+    return len(name)
+
+
+def main():
+    mut slot = Slot.Full(Item(name="old"))
+    print(empty(match slot:
+        case Full(item): item.label()
+        case Spare(item): item.label()
+    , slot))

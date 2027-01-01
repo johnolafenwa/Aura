@@ -171,6 +171,59 @@ impl FunctionChecker<'_> {
             || Self::is_contextual_none_expr(expr)
     }
 
+    /// The object of a variant construction, `Result` in `Result.Ok(4)` and
+    /// `Shape` in `Shape.Empty`.
+    fn variant_enum_object(expr: &Expr) -> Option<&Expr> {
+        let target = match &expr.kind {
+            ExprKind::Call { callee, .. } => callee,
+            _ => expr,
+        };
+        match &target.kind {
+            ExprKind::Member { object, .. } => Some(object),
+            _ => None,
+        }
+    }
+
+    fn names_builtin_enum(expr: &Expr) -> bool {
+        matches!(
+            Self::variant_enum_object(expr).map(|object| &object.kind),
+            Some(ExprKind::Name(name)) if Self::is_builtin_enum_name(name)
+        )
+    }
+
+    /// The members of `union` that are an instance of the enum whose variant
+    /// `expr` builds without naming type arguments.
+    fn union_members_of_variant(&self, expr: &Expr, union: &super::UnionType) -> Vec<usize> {
+        let Some(object) = Self::variant_enum_object(expr) else {
+            return Vec::new();
+        };
+        let enum_name = match &object.kind {
+            ExprKind::Name(name) if Self::is_builtin_enum_name(name) => name.clone(),
+            ExprKind::Name(name) if self.resolve_enum_info(name).is_some() => {
+                self.canonical_enum_name(name)
+            }
+            _ => {
+                let Some(name) = self.qualified_module_item(object).and_then(|(path, name)| {
+                    let info = self.module_namespace(&path)?.enums.get(&name)?;
+                    Some(self.canonical_enum_name(&self.module_enum_type_name(&path, info)))
+                }) else {
+                    return Vec::new();
+                };
+                name
+            }
+        };
+        union
+            .members
+            .iter()
+            .enumerate()
+            .filter(|(_, member)| {
+                matches!(member, Type::Named(name, _)
+                    if *name == enum_name || self.canonical_enum_name(name) == enum_name)
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
     pub(super) fn type_union_injection(
         &self,
         expr: &Expr,
@@ -218,9 +271,32 @@ impl FunctionChecker<'_> {
                 })?
             }
         } else {
-            // In particular, an outer union cannot infer a generic call's
-            // arguments backward from its result boundary.
-            self.type_of_expr(expr, locals)?
+            match self.union_members_of_variant(expr, union).as_slice() {
+                // `Result.Ok(4)` for `Result[int64, str] | None` can only be
+                // the one `Result` among the members.
+                [index] => self.type_of_expr_hint(expr, locals, Some(&union.members[*index]))?,
+                several if several.len() > 1 && Self::names_builtin_enum(expr) => {
+                    return Err(Diagnostic::coded_at(
+                        "AU2011",
+                        expr.span,
+                        format!(
+                            "this variant matches multiple members of '{expected}': {}",
+                            several
+                                .iter()
+                                .map(|index| union.members[*index].to_string())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    )
+                    .with_help(format!(
+                        "name the member's type before the variant, as in `{}.`",
+                        union.members[several[0]]
+                    )))
+                }
+                // In particular, an outer union cannot infer a generic call's
+                // arguments backward from its result boundary.
+                _ => self.type_of_expr(expr, locals)?,
+            }
         };
         if actual == expected {
             return Ok(expected);
