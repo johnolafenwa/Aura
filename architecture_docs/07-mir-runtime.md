@@ -255,6 +255,20 @@ keeps that worker for its lifetime
 stack never migrates, and no worker steals a task that has started.
 Consequently `yield_now()` requeues only on the current worker.
 
+A child that has just been added is left to its own worker for a short time:
+20 microseconds for the newest one and 250 for an older one. An idle worker
+looks for a child to steal, and looks again only when one could be old enough.
+Looking more often would slow the worker that adds them, because both use the
+same memory. When every child is too young, one idle worker stays to watch
+them and the others sleep. The watcher waits longer after each look that finds
+nothing, up to 250 microseconds.
+
+A queue whose items are a class or a tuple of numbers keeps them as plain
+bytes, one after another, as a list does. Native code puts and receives such
+an item as its words, so neither side makes an object for it. A value of
+another shape, such as one put by the interpreter's general path, makes the
+queue hold values until it is empty again.
+
 Queue and Task handle internals provide the synchronized cross-worker
 notification and observation paths. Accepted ADR-0033 supplies the
 share-nothing boundary for everything else: captures and results cross only as

@@ -4,6 +4,7 @@
 // raw-pointer and safety-doc lints do not describe them.
 #![allow(clippy::not_unsafe_ptr_arg_deref, clippy::missing_safety_doc)]
 
+use crate::runtime_value::TrySendResult;
 use std::borrow::{Borrow, Cow};
 #[cfg(test)]
 use std::cell::Cell;
@@ -159,8 +160,9 @@ mod typed_layout;
 #[path = "native_wide_integers.rs"]
 pub mod wide_integers;
 
+pub(crate) use typed_layout::celled_plain_layout;
 pub(crate) use typed_layout::read_tag as layout_tag;
-use typed_layout::{celled_plain_layout, registered_plain_layout};
+use typed_layout::registered_plain_layout;
 pub use typed_layout::{
     plain_layout_for_descriptor, plain_layout_for_value, register_plain_layout, PlainLayout,
     PlainLayoutCell, FIRST_PLAIN_ACCESS, PLAIN_LAYOUT_CELL_ACCESS_OFFSET, PLAIN_LAYOUT_CELL_BYTES,
@@ -226,11 +228,23 @@ impl DirectStaticFrameText {
         if ptr.is_null() {
             return Err(());
         }
-        let bytes = unsafe { slice::from_raw_parts(ptr, len) };
-        str::from_utf8(bytes).map_err(|_| ())?;
-        Ok(Self {
-            address: ptr as usize,
-            len,
+        // The text at an address never changes, and a loop that starts
+        // tasks passes the same few texts each time.
+        thread_local! {
+            static KNOWN: [std::cell::Cell<(usize, usize)>; 8] = const { [const { std::cell::Cell::new((0, 0)) }; 8] };
+        }
+        let text = (ptr as usize, len);
+        KNOWN.with(|known| {
+            let known = &known[(text.0 ^ (text.0 >> 3) ^ (text.0 >> 6)) % known.len()];
+            if known.get() != text {
+                let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+                str::from_utf8(bytes).map_err(|_| ())?;
+                known.set(text);
+            }
+            Ok(Self {
+                address: text.0,
+                len,
+            })
         })
     }
 
@@ -2967,6 +2981,63 @@ unsafe fn value_ref(ptr: *mut OpaqueValue) -> Value {
     with_value(ptr, Clone::clone)
 }
 
+/// Runs `act` on the queue that `ptr` holds, without a copy of it, whose
+/// count every task of the queue would share. `None` when `ptr` holds no
+/// queue, for the caller's general path. `act` may not suspend the task.
+///
+/// # Safety
+///
+/// As for [`value_ref`].
+#[inline]
+unsafe fn with_queue_now<R>(
+    ptr: *mut OpaqueValue,
+    act: impl FnOnce(&ChannelValue) -> R,
+) -> Option<R> {
+    // SAFETY: the caller's contract.
+    let header = unsafe { ptr.as_ref() }?;
+    let _access = header.shared_read_access();
+    // SAFETY: as in `with_value`.
+    match unsafe { &*header.value.get() } {
+        Value::Channel(channel) => Some(act(channel)),
+        _ => None,
+    }
+}
+
+/// Sends `value` when the queue has room, and otherwise returns it for the
+/// send that waits. A closed queue drops it, as a discarded result does.
+///
+/// # Safety
+///
+/// As for [`with_queue_now`].
+unsafe fn send_now(ptr: *mut OpaqueValue, value: Value) -> Option<Value> {
+    let mut value = Some(value);
+    // SAFETY: the caller's contract.
+    let sent = unsafe {
+        with_queue_now(ptr, |channel| {
+            match value.take().map(|value| channel.try_send(value)) {
+                Some(TrySendResult::Full(value)) => Some(value),
+                _ => None,
+            }
+        })
+    };
+    sent.unwrap_or(value)
+}
+
+/// The value a receive finds in the queue now, after which the task may
+/// yield to others, or `None` for the receive that waits.
+///
+/// # Safety
+///
+/// As for [`with_queue_now`].
+unsafe fn receive_now(ptr: *mut OpaqueValue) -> Option<Value> {
+    // SAFETY: the caller's contract.
+    let (value, yields) = unsafe { with_queue_now(ptr, ChannelValue::receive_now) }.flatten()?;
+    if yields {
+        yield_now_with_runtime_scheduler();
+    }
+    Some(value)
+}
+
 /// [`value_ref`] of a box that generated code passes as a `Queue`. The
 /// queue is copied by its one count, without the general copy of a value.
 /// A box that holds anything else is copied as `value_ref` copies it, for
@@ -3850,6 +3921,8 @@ fn retag_changes(value: &Value, tag: &RuntimeTypeTag) -> bool {
             .is_some_and(|tagged| std::ptr::eq(tagged.as_str(), variant.enum_name.as_str())),
         // An Array records its dtype and shape itself.
         (Value::Array(_), _) => false,
+        (Value::Channel(channel), _) => !channel.is_named(&tag.name),
+        (Value::Task(task), _) => !task.is_named(&tag.name),
         _ => true,
     }
 }
@@ -4002,8 +4075,8 @@ fn retag_value(value: &mut Value, tag: &RuntimeTypeTag) {
                 variant.enum_name = name;
             }
         }
-        Value::Channel(channel) => channel.set_runtime_type_name(runtime_type_name.to_string()),
-        Value::Task(task) => task.set_runtime_type_name(runtime_type_name.to_string()),
+        Value::Channel(channel) => channel.set_runtime_type_name(&tag.name),
+        Value::Task(task) => task.set_runtime_type_name(&tag.name),
         Value::Function(function) => {
             if matches!(parsed, Type::Function { .. } | Type::Closure { .. }) {
                 assign_type(&mut Arc::make_mut(function).signature, parsed);
@@ -26671,20 +26744,8 @@ pub extern "C-unwind" fn aura_direct_channel_send_discarded(
     channel: *mut OpaqueValue,
     value: *mut OpaqueValue,
 ) {
-    task_runtime_boundary(|| {
-        let value = unsafe { consume_owned_value(value) };
-        match unsafe { queue_value_ref(channel) } {
-            Value::Channel(channel) => {
-                // An unsent value is dropped, as the discarded `Result`
-                // that held it would have been.
-                let _ = channel.send_with_cancellation(value, Some(&current_cancellation()));
-            }
-            other => runtime_error(format!(
-                "expected `Queue`, found `{}`",
-                value_type_name(other)
-            )),
-        }
-    })
+    // SAFETY: generated code passes live boxes.
+    task_runtime_boundary(|| unsafe { send_discarded(channel, consume_owned_value(value)) })
 }
 
 /// [`aura_direct_channel_send_discarded`] for an `int64` item, which
@@ -26694,16 +26755,57 @@ pub extern "C-unwind" fn aura_direct_channel_send_discarded_i64(
     channel: *mut OpaqueValue,
     value: i64,
 ) {
-    task_runtime_boundary(|| match unsafe { queue_value_ref(channel) } {
+    // SAFETY: generated code passes a live queue box.
+    task_runtime_boundary(|| unsafe {
+        send_discarded(channel, Value::Int(IntegerValue::from_i64(value)))
+    })
+}
+
+/// [`aura_direct_channel_send_discarded`] for an item that generated code
+/// keeps as the words of its layout: those at `src`, in the layout of
+/// `cell`, as a list element has them, so no box is made for it.
+///
+/// # Safety
+///
+/// As for [`aura_direct_box_plain`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_channel_send_discarded_plain(
+    channel: *mut OpaqueValue,
+    src: *const u8,
+    cell: *const PlainLayoutCell,
+) {
+    // SAFETY: the caller's contract.
+    task_runtime_boundary(|| unsafe {
+        let layout = plain_layout_in(cell);
+        let sent = with_queue_now(channel, |channel| {
+            channel.send_plain_now(layout, src.cast())
+        });
+        if sent != Some(true) {
+            send_discarded(channel, layout.read(src));
+        }
+    })
+}
+
+/// Sends `value`, waiting for room. An unsent value is dropped, as the
+/// discarded `Result` that holds it would be.
+///
+/// # Safety
+///
+/// `channel` is a live box.
+unsafe fn send_discarded(channel: *mut OpaqueValue, value: Value) {
+    // SAFETY: the caller's contract, here and below.
+    let Some(value) = (unsafe { send_now(channel, value) }) else {
+        return;
+    };
+    match unsafe { queue_value_ref(channel) } {
         Value::Channel(channel) => {
-            let value = Value::Int(IntegerValue::from_i64(value));
             let _ = channel.send_with_cancellation(value, Some(&current_cancellation()));
         }
         other => runtime_error(format!(
             "expected `Queue`, found `{}`",
             value_type_name(other)
         )),
-    })
+    }
 }
 
 #[cfg_attr(not(coverage), no_mangle)]
@@ -26843,6 +26945,78 @@ pub extern "C-unwind" fn aura_direct_channel_recv_with_registered_producers(
     })
 }
 
+/// What a receive that waits for an item gets from the queue `channel`.
+///
+/// # Safety
+///
+/// `channel` is a live box.
+unsafe fn receive_item(channel: *mut OpaqueValue) -> RecvValueResult {
+    // SAFETY: the caller's contract, here and below.
+    if let Some(value) = unsafe { receive_now(channel) } {
+        return RecvValueResult::Value(value);
+    }
+    match unsafe { queue_value_ref(channel) } {
+        Value::Channel(channel) => direct_timer_result_or_trap(
+            channel.recv_result_with_cancellation(None, Some(&current_cancellation())),
+        ),
+        other => runtime_error(format!(
+            "expected `Queue`, found `{}`",
+            value_type_name(other)
+        )),
+    }
+}
+
+/// [`receive_item`] for a receive inside a task group.
+///
+/// # Safety
+///
+/// `channel` and `task_group` are live boxes.
+unsafe fn receive_item_in_task_group(
+    channel: *mut OpaqueValue,
+    task_group: *mut OpaqueValue,
+) -> RecvValueResult {
+    // SAFETY: the caller's contract, here and below.
+    if let Some(value) = unsafe { receive_now(channel) } {
+        return RecvValueResult::Value(value);
+    }
+    let channel = unsafe { queue_value_ref(channel) };
+    let task_group = unsafe { value_ref(task_group) };
+    match (channel, task_group) {
+        (Value::Channel(channel), Value::TaskGroup(group)) => {
+            recv_for_task_group_iteration(&channel, &current_cancellation(), &group)
+        }
+        (Value::Channel(_), other) => runtime_error(format!(
+            "expected `TaskGroup`, found `{}`",
+            value_type_name(other)
+        )),
+        (other, _) => runtime_error(format!(
+            "expected `Queue`, found `{}`",
+            value_type_name(other)
+        )),
+    }
+}
+
+/// [`receive_item`] that ends when every task that could send has finished.
+///
+/// # Safety
+///
+/// `channel` is a live box.
+unsafe fn receive_item_with_registered_producers(channel: *mut OpaqueValue) -> RecvValueResult {
+    // SAFETY: the caller's contract, here and below.
+    if let Some(value) = unsafe { receive_now(channel) } {
+        return RecvValueResult::Value(value);
+    }
+    match unsafe { queue_value_ref(channel) } {
+        Value::Channel(channel) => {
+            recv_for_registered_producers_iteration(&channel, &current_cancellation())
+        }
+        other => runtime_error(format!(
+            "expected `Queue`, found `{}`",
+            value_type_name(other)
+        )),
+    }
+}
+
 /// A receive's item, boxed, or null for any other outcome. Generated code
 /// calls the `_item` helpers for a receive whose match tests only
 /// `QueueReceive.Item`, so no `QueueReceive` is built.
@@ -26860,15 +27034,8 @@ fn received_item_box(result: RecvValueResult) -> *mut OpaqueValue {
 pub extern "C-unwind" fn aura_direct_channel_recv_item(
     channel: *mut OpaqueValue,
 ) -> *mut OpaqueValue {
-    task_runtime_boundary(|| match unsafe { queue_value_ref(channel) } {
-        Value::Channel(channel) => received_item_box(direct_timer_result_or_trap(
-            channel.recv_result_with_cancellation(None, Some(&current_cancellation())),
-        )),
-        other => runtime_error(format!(
-            "expected `Queue`, found `{}`",
-            value_type_name(other)
-        )),
-    })
+    // SAFETY: generated code passes a live queue box.
+    task_runtime_boundary(|| received_item_box(unsafe { receive_item(channel) }))
 }
 
 /// [`aura_direct_channel_recv_in_task_group`] for a receive slot.
@@ -26877,22 +27044,9 @@ pub extern "C-unwind" fn aura_direct_channel_recv_in_task_group_item(
     channel: *mut OpaqueValue,
     task_group: *mut OpaqueValue,
 ) -> *mut OpaqueValue {
+    // SAFETY: generated code passes live boxes.
     task_runtime_boundary(|| {
-        let channel_value = unsafe { queue_value_ref(channel) };
-        let task_group_value = unsafe { value_ref(task_group) };
-        match (channel_value, task_group_value) {
-            (Value::Channel(channel), Value::TaskGroup(group)) => received_item_box(
-                recv_for_task_group_iteration(&channel, &current_cancellation(), &group),
-            ),
-            (Value::Channel(_), other) => runtime_error(format!(
-                "expected `TaskGroup`, found `{}`",
-                value_type_name(other)
-            )),
-            (other, _) => runtime_error(format!(
-                "expected `Queue`, found `{}`",
-                value_type_name(other)
-            )),
-        }
+        received_item_box(unsafe { receive_item_in_task_group(channel, task_group) })
     })
 }
 
@@ -26902,15 +27056,9 @@ pub extern "C-unwind" fn aura_direct_channel_recv_in_task_group_item(
 pub extern "C-unwind" fn aura_direct_channel_recv_with_registered_producers_item(
     channel: *mut OpaqueValue,
 ) -> *mut OpaqueValue {
-    task_runtime_boundary(|| match unsafe { queue_value_ref(channel) } {
-        Value::Channel(channel) => received_item_box(recv_for_registered_producers_iteration(
-            &channel,
-            &current_cancellation(),
-        )),
-        other => runtime_error(format!(
-            "expected `Queue`, found `{}`",
-            value_type_name(other)
-        )),
+    // SAFETY: generated code passes a live queue box.
+    task_runtime_boundary(|| {
+        received_item_box(unsafe { receive_item_with_registered_producers(channel) })
     })
 }
 
@@ -26942,21 +27090,8 @@ pub unsafe extern "C-unwind" fn aura_direct_channel_recv_item_word(
     channel: *mut OpaqueValue,
     out: *mut i64,
 ) -> i64 {
-    task_runtime_boundary(|| match unsafe { queue_value_ref(channel) } {
-        // SAFETY: the caller's contract.
-        Value::Channel(channel) => unsafe {
-            received_item_word(
-                direct_timer_result_or_trap(
-                    channel.recv_result_with_cancellation(None, Some(&current_cancellation())),
-                ),
-                out,
-            )
-        },
-        other => runtime_error(format!(
-            "expected `Queue`, found `{}`",
-            value_type_name(other)
-        )),
-    })
+    // SAFETY: the caller's contract.
+    task_runtime_boundary(|| unsafe { received_item_word(receive_item(channel), out) })
 }
 
 /// [`aura_direct_channel_recv_in_task_group_item`] for a `Queue[int64]`
@@ -26971,26 +27106,9 @@ pub unsafe extern "C-unwind" fn aura_direct_channel_recv_in_task_group_item_word
     task_group: *mut OpaqueValue,
     out: *mut i64,
 ) -> i64 {
-    task_runtime_boundary(|| {
-        let channel_value = unsafe { queue_value_ref(channel) };
-        let task_group_value = unsafe { value_ref(task_group) };
-        match (channel_value, task_group_value) {
-            // SAFETY: the caller's contract.
-            (Value::Channel(channel), Value::TaskGroup(group)) => unsafe {
-                received_item_word(
-                    recv_for_task_group_iteration(&channel, &current_cancellation(), &group),
-                    out,
-                )
-            },
-            (Value::Channel(_), other) => runtime_error(format!(
-                "expected `TaskGroup`, found `{}`",
-                value_type_name(other)
-            )),
-            (other, _) => runtime_error(format!(
-                "expected `Queue`, found `{}`",
-                value_type_name(other)
-            )),
-        }
+    // SAFETY: the caller's contract.
+    task_runtime_boundary(|| unsafe {
+        received_item_word(receive_item_in_task_group(channel, task_group), out)
     })
 }
 
@@ -27005,18 +27123,108 @@ pub unsafe extern "C-unwind" fn aura_direct_channel_recv_with_registered_produce
     channel: *mut OpaqueValue,
     out: *mut i64,
 ) -> i64 {
-    task_runtime_boundary(|| match unsafe { queue_value_ref(channel) } {
-        // SAFETY: the caller's contract.
-        Value::Channel(channel) => unsafe {
-            received_item_word(
-                recv_for_registered_producers_iteration(&channel, &current_cancellation()),
-                out,
-            )
+    // SAFETY: the caller's contract.
+    task_runtime_boundary(|| unsafe {
+        received_item_word(receive_item_with_registered_producers(channel), out)
+    })
+}
+
+/// A receive's item, written at `dst` in the layout of `cell`, and whether
+/// one came: 1 for an item, 0 for any other outcome, which writes nothing.
+/// `receive` is the receive that waits, for a queue that is empty now.
+///
+/// # Safety
+///
+/// `channel` is a live box, `cell` is a registered cell, and `dst` is valid
+/// for writes of the layout's stride.
+unsafe fn received_item_plain(
+    channel: *mut OpaqueValue,
+    dst: *mut u8,
+    cell: *const PlainLayoutCell,
+    receive: impl FnOnce() -> RecvValueResult,
+) -> i64 {
+    // SAFETY: the caller's contract, here and below.
+    let layout = unsafe { plain_layout_in(cell) };
+    let now = unsafe {
+        with_queue_now(channel, |channel| {
+            channel.receive_plain_now(layout, dst.cast())
+        })
+    };
+    let value = match now.flatten() {
+        Some((value, yields)) => {
+            if yields {
+                yield_now_with_runtime_scheduler();
+            }
+            match value {
+                Some(value) => value,
+                None => return 1,
+            }
+        }
+        None => match receive() {
+            RecvValueResult::Value(value) => value,
+            _ => return 0,
         },
-        other => runtime_error(format!(
-            "expected `Queue`, found `{}`",
-            value_type_name(other)
-        )),
+    };
+    unsafe { layout.write_checked(&value, dst) }.unwrap_or_else(|error| runtime_error(error));
+    1
+}
+
+/// [`aura_direct_channel_recv_item`] for a receive slot that keeps the item as
+/// the bytes of its layout (see [`received_item_plain`]).
+///
+/// # Safety
+///
+/// As for [`aura_direct_unbox_plain`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_channel_recv_item_plain(
+    channel: *mut OpaqueValue,
+    dst: *mut u8,
+    cell: *const PlainLayoutCell,
+) -> i64 {
+    // SAFETY: the caller's contract.
+    task_runtime_boundary(|| unsafe {
+        received_item_plain(channel, dst, cell, || receive_item(channel))
+    })
+}
+
+/// [`aura_direct_channel_recv_in_task_group_item`] for a receive slot that keeps the item as
+/// the bytes of its layout (see [`received_item_plain`]).
+///
+/// # Safety
+///
+/// As for [`aura_direct_unbox_plain`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_channel_recv_in_task_group_item_plain(
+    channel: *mut OpaqueValue,
+    task_group: *mut OpaqueValue,
+    dst: *mut u8,
+    cell: *const PlainLayoutCell,
+) -> i64 {
+    // SAFETY: the caller's contract.
+    task_runtime_boundary(|| unsafe {
+        received_item_plain(channel, dst, cell, || {
+            receive_item_in_task_group(channel, task_group)
+        })
+    })
+}
+
+/// [`aura_direct_channel_recv_with_registered_producers_item`] for a receive slot that keeps the item as
+/// the bytes of its layout (see [`received_item_plain`]).
+///
+/// # Safety
+///
+/// As for [`aura_direct_unbox_plain`].
+#[cfg_attr(not(coverage), no_mangle)]
+pub unsafe extern "C-unwind" fn aura_direct_channel_recv_with_registered_producers_item_plain(
+    channel: *mut OpaqueValue,
+    dst: *mut u8,
+    cell: *const PlainLayoutCell,
+) -> i64 {
+    // SAFETY: the caller's contract.
+    task_runtime_boundary(|| unsafe {
+        received_item_plain(channel, dst, cell, || {
+            receive_item_with_registered_producers(channel)
+        })
     })
 }
 
@@ -27723,15 +27931,12 @@ fn close_task_group(group: &TaskGroupValue, cancel_before: bool) {
         group.cancel();
     }
     for task in tasks {
-        match direct_timer_result_or_trap(
-            task.wait_result_with_cancellation(None, Some(&cancellation)),
-        ) {
-            TaskWaitStatus::Ready(_) => {
-                if let Some(error) = task.unobserved_error() {
-                    runtime_diagnostic_error(error);
-                }
+        let ended =
+            direct_timer_result_or_trap(task.wait_until_completed(None, Some(&cancellation)));
+        if ended == RuntimeSchedulerWakeReason::Ready {
+            if let Some(error) = task.unobserved_error() {
+                runtime_diagnostic_error(error);
             }
-            TaskWaitStatus::TimedOut | TaskWaitStatus::Cancelled => {}
         }
     }
 }

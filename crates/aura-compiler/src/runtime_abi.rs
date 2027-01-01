@@ -704,6 +704,7 @@ runtime_functions! {
     ChannelSend => ("aura_direct_channel_send", [I64, I64], Some(I64)),
     ChannelSendDiscarded => ("aura_direct_channel_send_discarded", [I64, I64], None),
     ChannelSendDiscardedInt64 => ("aura_direct_channel_send_discarded_i64", [I64, I64], None),
+    ChannelSendDiscardedPlain => ("aura_direct_channel_send_discarded_plain", [I64, I64, I64], None),
     ChannelSendTimeoutValue => ("aura_direct_channel_send_timeout_value", [I64, I64, I64], Some(I64)),
     ChannelTrySend => ("aura_direct_channel_try_send", [I64, I64], Some(I64)),
     ChannelRecv => ("aura_direct_channel_recv", [I64], Some(I64)),
@@ -715,6 +716,9 @@ runtime_functions! {
     ChannelRecvItemWord => ("aura_direct_channel_recv_item_word", [I64, I64], Some(I64)),
     ChannelRecvInTaskGroupItemWord => ("aura_direct_channel_recv_in_task_group_item_word", [I64, I64, I64], Some(I64)),
     ChannelRecvWithRegisteredProducersItemWord => ("aura_direct_channel_recv_with_registered_producers_item_word", [I64, I64], Some(I64)),
+    ChannelRecvItemPlain => ("aura_direct_channel_recv_item_plain", [I64, I64, I64], Some(I64)),
+    ChannelRecvInTaskGroupItemPlain => ("aura_direct_channel_recv_in_task_group_item_plain", [I64, I64, I64, I64], Some(I64)),
+    ChannelRecvWithRegisteredProducersItemPlain => ("aura_direct_channel_recv_with_registered_producers_item_plain", [I64, I64, I64], Some(I64)),
     ChannelRecvTimeoutValue => ("aura_direct_channel_recv_timeout_value", [I64, I64], Some(I64)),
     ChannelRecvOrNone => ("aura_direct_channel_recv_or_none", [I64], Some(I64)),
     ChannelRecvOrNoneTimeoutValue => ("aura_direct_channel_recv_or_none_timeout_value", [I64, I64], Some(I64)),
@@ -887,6 +891,7 @@ runtime_functions! {
     YieldNow => ("aura_direct_yield_now", [], None),
     SleepValueVoid => ("aura_direct_sleep_value_void", [I64], None),
     StartTaskCall => ("aura_direct_start_task_function_with_frames", [I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64], Some(I64)),
+    StartNamedTaskCall => ("aura_direct_start_task_call_with_frames", [I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64], Some(I64)),
 }
 
 impl RuntimeFn {

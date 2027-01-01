@@ -63,6 +63,37 @@ pub(super) fn box_thunk_tuple(
     values: &[Val],
     class: &PlainClassType,
 ) -> std::result::Result<Val, String> {
+    let record = codegen
+        .plain_records
+        .queue_record(&DirectType::PlainClass(class.clone()), builder.module())?;
+    let tuple = match record {
+        Some(record) => {
+            let slot = builder.create_sized_stack_slot(record.stride() as u32, 3);
+            let address = builder.stack_addr(types::I64, slot, 0);
+            plain::store_leaves(builder, record.leaves(), values, address);
+            let cell = builder.import_data(record.cell());
+            let cell = builder.symbol_value(types::I64, cell);
+            let box_plain = builder.import_function(codegen.runtime[RuntimeFn::BoxPlain]);
+            builder.call(box_plain, &[address, cell]).results[0]
+        }
+        None => box_thunk_elements(codegen, builder, values, class)?,
+    };
+    let encoded = crate::native_runtime::canonical_runtime_type_name(&class.ty());
+    let (type_ptr, type_len) = thunk_string_constant(codegen, builder, encoded.as_bytes())?;
+    let cell = word_cell(&mut codegen.tag_cells, builder, &encoded)?;
+    let tag = builder.import_function(codegen.runtime[RuntimeFn::TagValueType]);
+    builder.call(tag, &[tuple, cell, type_ptr, type_len]);
+    Ok(tuple)
+}
+
+/// A tuple made from a box for each element of `class`, a tuple whose words
+/// have no record the runtime reads in place.
+fn box_thunk_elements(
+    codegen: &mut NativeCodegen<'_>,
+    builder: &mut dyn FunctionBackend,
+    values: &[Val],
+    class: &PlainClassType,
+) -> std::result::Result<Val, String> {
     let buffer_new = builder.import_function(codegen.runtime[RuntimeFn::ArgBufferNew]);
     let buffer_store = builder.import_function(codegen.runtime[RuntimeFn::ArgBufferStoreOwned]);
     let tuple_new = builder.import_function(codegen.runtime[RuntimeFn::TupleNew]);
@@ -76,13 +107,7 @@ pub(super) fn box_thunk_tuple(
         builder.call(buffer_store, &[buffer, index, boxed]);
         start = end;
     }
-    let tuple = builder.call(tuple_new, &[buffer, count]).results[0];
-    let encoded = crate::native_runtime::canonical_runtime_type_name(&class.ty());
-    let (type_ptr, type_len) = thunk_string_constant(codegen, builder, encoded.as_bytes())?;
-    let cell = word_cell(&mut codegen.tag_cells, builder, &encoded)?;
-    let tag = builder.import_function(codegen.runtime[RuntimeFn::TagValueType]);
-    builder.call(tag, &[tuple, cell, type_ptr, type_len]);
-    Ok(tuple)
+    Ok(builder.call(tuple_new, &[buffer, count]).results[0])
 }
 
 /// The words of the plain tuple a thunk's box `raw` holds.
@@ -92,6 +117,12 @@ pub(super) fn unbox_thunk_tuple(
     raw: Val,
     class: &PlainClassType,
 ) -> std::result::Result<Vec<Val>, String> {
+    let record = codegen
+        .plain_records
+        .queue_record(&DirectType::PlainClass(class.clone()), builder.module())?;
+    if record.is_some() {
+        return word_enums::unbox_thunk_record(codegen, builder, raw, class);
+    }
     let element = builder.import_function(codegen.runtime[RuntimeFn::TupleElement]);
     let release = builder.import_function(codegen.runtime[RuntimeFn::ReleaseValue]);
     let mut values = Vec::new();

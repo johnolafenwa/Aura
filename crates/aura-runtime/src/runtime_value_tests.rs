@@ -30,10 +30,10 @@ use super::{
     InstanceValue, IntegerArithmeticMode, LightweightTaskFailureSignal, MapValue,
     ModuleNamespaceValue, ProcessChildValue, ProcessChildWaitStatus, ProcessCompletedValue,
     ProcessRestartPolicy, ProcessStdioConfig, ProcessSupervisorValue, ProcessSupervisorWaitStatus,
-    RangeValue, ReactorSubscription, RecvValueResult, RngValue, SetValue, TaskCancelledSignal,
-    TaskExecutionResult, TaskGroupValue, TaskValue, TaskWaitStatus, TcpListenerValue,
-    TcpStreamValue, TryRecvResult, TupleValue, UdpDatagramValue, UdpSocketValue, Value, VecValue,
-    WebSocketListenerValue, FILE_READ_BUFFER_BYTES, FILE_WRITE_BUFFER_BYTES,
+    RangeValue, ReactorSubscription, RecvValueResult, RngValue, RuntimeName, SetValue,
+    TaskCancelledSignal, TaskExecutionResult, TaskGroupValue, TaskValue, TaskWaitStatus,
+    TcpListenerValue, TcpStreamValue, TryRecvResult, TupleValue, UdpDatagramValue, UdpSocketValue,
+    Value, VecValue, WebSocketListenerValue, FILE_READ_BUFFER_BYTES, FILE_WRITE_BUFFER_BYTES,
     MAX_FILESYSTEM_READ_BYTES, MAX_STREAM_READ_BYTES,
 };
 use super::{install_after_select_queue_commit_hook, install_after_select_source_validation_hook};
@@ -9545,7 +9545,7 @@ fn task_and_cancellation_helpers_cover_current_runtime_contract() {
         Ok(Value::Int(IntegerValue::from_signed(9)))
     }));
     assert_eq!(task.runtime_type_name(), None);
-    task.set_runtime_type_name("Task[int32]".to_string());
+    task.set_runtime_type_name(&RuntimeName::from_static("Task[int32]"));
     assert_eq!(task.runtime_type_name().as_deref(), Some("Task[int32]"));
     assert_eq!(
         task.clone().runtime_type_name().as_deref(),
@@ -9586,7 +9586,7 @@ fn task_and_cancellation_helpers_cover_current_runtime_contract() {
 
     let channel = ChannelValue::new();
     assert_eq!(channel.runtime_type_name(), None);
-    channel.set_runtime_type_name("Queue[str]".to_string());
+    channel.set_runtime_type_name(&RuntimeName::from_static("Queue[str]"));
     assert_eq!(channel.runtime_type_name().as_deref(), Some("Queue[str]"));
     assert_eq!(
         channel.clone().runtime_type_name().as_deref(),
@@ -21389,9 +21389,24 @@ fn an_idle_trim_leaves_a_pool_within_the_idle_bound_alone() {
             super::TASK_STACK_POOL_IDLE_STACKS
         );
 
-        // Above the bound a batch goes, and the caller is told to come back
-        // while more remain.
+        // Above the bound nothing goes while the pool is in use, and the
+        // caller is told to come back.
         give(super::TASK_STACK_POOL_TRIM_BATCH + 1);
+        let full = super::TASK_STACK_POOL_IDLE_STACKS + super::TASK_STACK_POOL_TRIM_BATCH + 1;
+        assert!(super::trim_idle_task_stack_pool());
+        thread::sleep(super::TASK_STACK_POOL_QUIET * 2);
+        let taken = lock_mutex(&home).take(size).expect("a pooled stack");
+        assert!(super::trim_idle_task_stack_pool());
+        assert_eq!(lock_mutex(&home).stacks.len(), full - 1);
+        super::recycle_task_stack(super::PooledTaskStack {
+            stack: taken,
+            size,
+            home: Some(home.clone()),
+        });
+
+        // Once it has been quiet a batch goes at each look, and the caller
+        // comes back while more remain.
+        thread::sleep(super::TASK_STACK_POOL_QUIET * 2);
         assert!(super::trim_idle_task_stack_pool());
         assert_eq!(
             lock_mutex(&home).stacks.len(),
@@ -21475,6 +21490,21 @@ fn a_task_registers_once_for_each_queue_and_role_it_uses() {
     assert_eq!(queues[0].registered_sender_tasks().len(), 0);
 }
 
+#[test]
+fn a_task_keeps_each_wake_flag_of_its_groups_once() {
+    let flags: Vec<_> = (0..4)
+        .map(|_| Arc::new(super::RuntimeWakeSignal::new(false)))
+        .collect();
+    let mut kept = super::GroupWakeFlags::default();
+    assert!(!kept.set_all());
+    for flag in flags.iter().chain(&flags) {
+        kept.add(flag);
+    }
+    assert_eq!(kept.more.len(), 2);
+    assert!(kept.set_all());
+    assert!(flags.iter().all(|flag| flag.load(Ordering::SeqCst)));
+}
+
 fn prepared_test_task() -> super::PreparedLightweightTask {
     let (_task, request) =
         super::prepare_lightweight_task(None, None, true, Box::new(|| Ok(Value::Unit)), None)
@@ -21514,10 +21544,31 @@ fn worker_coordinator_places_steals_and_ages_children_that_have_not_run() {
         .take_newest(0, Some(Duration::from_secs(60)))
         .is_none());
     std::thread::sleep(super::NEWEST_CHILD_STEAL_AGE * 2);
-    assert!(workers.newest_is_stealable(&workers.inboxes[0]));
+    assert!(workers.has_stealable_work(1));
     let stolen_newest = workers.steal(2);
     assert_eq!(stolen_newest.len(), 1);
     assert_eq!(workers.pending_requests.load(Ordering::SeqCst), 0);
+
+    // A child too young to steal says how long that will last.
+    assert_eq!(workers.stealable_in(1), None);
+    workers.place_newest(0, prepared_test_task());
+    let wait = workers.stealable_in(1).expect("a waiting child");
+    assert!(wait <= super::NEWEST_CHILD_STEAL_AGE);
+    assert!(workers.has_own_children(0) && !workers.has_own_children(1));
+    std::thread::sleep(super::NEWEST_CHILD_STEAL_AGE * 2);
+    assert_eq!(workers.stealable_in(1), Some(Duration::ZERO));
+    assert_eq!(workers.steal(1).len(), 1);
+
+    // The last worker to stop searching wakes a parked one for a child that
+    // came while it searched.
+    workers.searching.fetch_add(2, Ordering::SeqCst);
+    workers.park(2);
+    workers.place_newest(0, prepared_test_task());
+    workers.stop_searching(1);
+    assert_eq!(workers.parked_workers.load(Ordering::SeqCst), 1);
+    workers.stop_searching(1);
+    assert_eq!(workers.parked_workers.load(Ordering::SeqCst), 0);
+    assert!(workers.take_newest(0, None).is_some());
 
     // A worker that has not started is never a victim.
     workers.inboxes[0].started.store(false, Ordering::SeqCst);

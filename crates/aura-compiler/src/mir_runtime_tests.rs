@@ -4875,7 +4875,9 @@ fn mir_tuple_operations_reject_invalid_shape_and_places() {
         .contains("tuple value has 1 elements but target type expects 0"));
 
     let queue = ChannelValue::new();
-    queue.set_runtime_type_name("Queue[int64]".to_string());
+    queue.set_runtime_type_name(&aura_runtime::runtime_value::RuntimeName::from_static(
+        "Queue[int64]",
+    ));
     let nested = Value::Tuple(TupleValue {
         element_types: vec![Type::Named("Queue".to_string(), vec![Type::named("int64")])].into(),
         elements: vec![Value::Channel(queue)],

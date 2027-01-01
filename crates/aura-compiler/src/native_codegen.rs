@@ -2910,15 +2910,34 @@ impl<'a> NativeCodegen<'a> {
                 )
             })
             .collect::<HashSet<_>>();
+        // A queue receive of a plain class keeps the item's words, after the
+        // two words every word slot has.
+        let mut item_slots = HashMap::new();
+        for name in &lookup_slots {
+            let Some(DirectType::Opaque(Type::Named(slot, args))) = variable_types.get(name) else {
+                continue;
+            };
+            let ("QueueReceive", [item]) = (slot.as_str(), args.as_slice()) else {
+                continue;
+            };
+            let Some(ty) = direct_type(item, &self.classes) else {
+                continue;
+            };
+            if let Some(record) = self.plain_records.queue_record(&ty, builder.module())? {
+                item_slots.insert(name.clone(), ItemSlot { record, ty });
+            }
+        }
         // Each nonescaping matched integer lookup has its own two words.
         let mut map_word_names = map_word_slots
             .intersection(&lookup_slots)
+            .chain(item_slots.keys())
             .collect::<Vec<_>>();
         map_word_names.sort_unstable();
         let map_word_slots = map_word_names
             .into_iter()
             .map(|name| {
-                let slot = builder.create_sized_stack_slot(16, 3);
+                let item = item_slots.get(name).map_or(0, |item| item.record.stride());
+                let slot = builder.create_sized_stack_slot(16 + item as u32, 3);
                 let address = builder.stack_addr(types::I64, slot, 0);
                 (name.clone(), address)
             })
@@ -3975,6 +3994,8 @@ impl<'a> NativeCodegen<'a> {
             deferred_str_copies: HashMap::new(),
             checked_scalar_body: checked_entry.then_some(func_id),
             function_thunk_refs,
+            module: self.module,
+            program_path: &self.program_path,
             callback_refs,
             cleanup_thunk_refs,
             function_return_types: self.function_return_types.clone(),
@@ -4019,6 +4040,8 @@ impl<'a> NativeCodegen<'a> {
             recovery_slots,
             indexed_ascii_literals: lookups::indexed_ascii_literals(function),
             map_word_slots,
+            item_slots,
+            lookup_record: None,
             text_byte_slices: lookups::text_byte_slices(function),
             byte_slice_words: HashMap::new(),
             deferred_byte_slice: None,
@@ -5005,6 +5028,27 @@ fn runtime_op_arg_layout(op: RuntimeOp, name: &str) -> RuntimeOpArgLayout {
     }
 }
 
+/// What a slot that holds a queue's item of a plain class keeps.
+struct ItemSlot {
+    record: plain::PlainRecord,
+    ty: DirectType,
+}
+
+/// The helper that receives an item of a plain class into a slot: it writes
+/// the item's words there and says whether one came.
+fn receive_plain_function(op: RuntimeOp) -> Option<RuntimeFn> {
+    match op {
+        RuntimeOp::Queue(QueueOp::Get) => Some(RuntimeFn::ChannelRecvItemPlain),
+        RuntimeOp::Queue(QueueOp::GetInTaskGroup) => {
+            Some(RuntimeFn::ChannelRecvInTaskGroupItemPlain)
+        }
+        RuntimeOp::Queue(QueueOp::GetWithRegisteredProducers) => {
+            Some(RuntimeFn::ChannelRecvWithRegisteredProducersItemPlain)
+        }
+        _ => None,
+    }
+}
+
 /// The helper that receives straight into a receive slot: the item's box,
 /// or null for any other `QueueReceive`. A `put` into a discarded slot
 /// sends and returns nothing.
@@ -5822,6 +5866,10 @@ struct FunctionCompiler<'a> {
     recovery_refs: CalleeRefs<'a>,
     checked_scalar_body: Option<FuncHandle>,
     function_thunk_refs: CalleeRefs<'a>,
+    /// The module and the path of the program, for the place a task's
+    /// function was declared at.
+    module: &'a MirModule,
+    program_path: &'a str,
     /// The entry code of each callback the module passes to C.
     callback_refs: HashMap<foreign::CallbackKey, FuncRef>,
     cleanup_thunk_refs: HashMap<String, FuncRef>,
@@ -5952,6 +6000,9 @@ struct FunctionCompiler<'a> {
     recovery_slots: HashMap<String, (Var, ScalarKind)>,
     /// Payload and presence of a nonescaping integer lookup in a shared map.
     map_word_slots: HashMap<String, Val>,
+    /// The slots of `map_word_slots` that hold a queue's item of a plain
+    /// class, whose words follow the slot's two.
+    item_slots: HashMap<String, ItemSlot>,
     /// The slices of a list of bytes that only the `str.from_bytes` right
     /// after each reads, which native code does not make. See
     /// `lookups::text_byte_slices`.
@@ -6067,6 +6118,9 @@ struct FunctionCompiler<'a> {
     /// Set while a `get` for a slot that keeps a found int64 as a word
     /// compiles: where the `get` writes the int64.
     lookup_word: Option<Val>,
+    /// The record a receive into one of `item_slots` writes, set with
+    /// `lookup_word`.
+    lookup_record: Option<plain::PlainRecord>,
     /// Whether the `get` that took `lookup_word` found its key, as a flag.
     lookup_word_found: Option<Val>,
     /// A tracked root the current instruction assigns. The MIR released its
@@ -19862,7 +19916,11 @@ impl<'a> FunctionCompiler<'a> {
             ..
         } = value
         {
-            if self.type_of_place(target)? == DirectType::Scalar(ScalarKind::Int64) {
+            let held = match self.item_slots.get(place.as_str()) {
+                Some(item) => item.ty.clone(),
+                None => DirectType::Scalar(ScalarKind::Int64),
+            };
+            if self.type_of_place(target)? == held {
                 if let Some(value) = self.map_lookup_word(place) {
                     return Ok(Some(value));
                 }
@@ -22206,6 +22264,18 @@ impl<'a> FunctionCompiler<'a> {
                 });
             }
         }
+        if op == RuntimeOp::Queue(QueueOp::Put) && self.lookup_payload == Some(false) {
+            if let [argument] = args {
+                if self.put_plain_item(object.values[0], &receiver_ty, argument)? {
+                    self.lookup_payload = Some(true);
+                    let null = self.builder.iconst(types::I64, 0);
+                    return Ok(ValueRef {
+                        values: vec![null],
+                        ty: DirectType::Opaque(Type::named("Unknown")),
+                    });
+                }
+            }
+        }
         let params = op.params();
         let mut lowered = Vec::with_capacity(params.len());
         let mut writeback = None;
@@ -22265,6 +22335,15 @@ impl<'a> FunctionCompiler<'a> {
             });
         }
         self.push_runtime_call_words(call, &mut words);
+        // So does a slot that keeps an item of a plain class in words.
+        if let Some(receive) =
+            receive_plain_function(op).filter(|_| self.lookup_payload == Some(false))
+        {
+            if let Some(found) = self.receive_plain_item(receive, &words) {
+                self.lookup_payload = Some(true);
+                return Ok(found);
+            }
+        }
         // A word slot asks for the received `int64` itself.
         if let Some(found) = receive_word_function(op)
             .filter(|_| self.lookup_payload == Some(false))
@@ -24870,8 +24949,6 @@ impl<'a> FunctionCompiler<'a> {
                 return Ok(result);
             }
         }
-        let function_value = self.load_operand(function)?;
-        let function_value = self.ensure_opaque(function_value)?;
         let function_params =
             match infer_operand_type(function, &self.variable_types, &self.classes) {
                 Some(DirectType::Callable(callable)) => {
@@ -24879,6 +24956,27 @@ impl<'a> FunctionCompiler<'a> {
                 }
                 _ => Vec::new(),
             };
+        let binding = bind_function_value_args(
+            &function_params,
+            args,
+            "task function value has no parameter named",
+            "duplicate task function-value argument",
+        )?;
+        // A start that names its function and passes every argument needs no
+        // function value: the runtime gets what it would read from one.
+        let named = match function {
+            Operand::Function { name, .. } if binding.slots.iter().all(Option::is_some) => {
+                self.named_task_function(name)?
+            }
+            _ => None,
+        };
+        let function_value = match &named {
+            Some(_) => None,
+            None => {
+                let value = self.load_operand(function)?;
+                Some(self.ensure_opaque(value)?.values[0])
+            }
+        };
         let arg_count_value = self
             .builder
             .iconst(types::I64, function_params.len() as i64);
@@ -24895,12 +24993,6 @@ impl<'a> FunctionCompiler<'a> {
             &function_params,
             &self.classes,
             "task function-value parameter",
-        )?;
-        let binding = bind_function_value_args(
-            &function_params,
-            args,
-            "task function value has no parameter named",
-            "duplicate task function-value argument",
         )?;
         for (arg, index) in args.iter().zip(&binding.source_slots) {
             let index = *index;
@@ -24926,16 +25018,13 @@ impl<'a> FunctionCompiler<'a> {
             self.builder
                 .call(self.runtime[store], &[buffer, index_value, value.values[0]]);
         }
-        let transfer_defaults = self.builder.iconst(types::I64, 1);
-        self.builder.call(
-            self.runtime[RuntimeFn::FunctionBindDefaults],
-            &[
-                function_value.values[0],
-                buffer,
-                arg_count_value,
-                transfer_defaults,
-            ],
-        );
+        if let Some(function_value) = function_value {
+            let transfer_defaults = self.builder.iconst(types::I64, 1);
+            self.builder.call(
+                self.runtime[RuntimeFn::FunctionBindDefaults],
+                &[function_value, buffer, arg_count_value, transfer_defaults],
+            );
+        }
         for (index, supplied) in binding.slots.iter().enumerate() {
             if supplied.is_some() {
                 continue;
@@ -24993,10 +25082,10 @@ impl<'a> FunctionCompiler<'a> {
             self.runtime[RuntimeFn::TaskArgBufferDisarm],
             &[buffer_guard],
         );
-        let call = self.builder.call(
-            self.runtime[RuntimeFn::StartTaskCall],
-            &[
-                function_value.values[0],
+        let call = if let Some(task_function) = named {
+            let [thunk, rest @ ..] = task_function;
+            let mut words = vec![
+                thunk,
                 buffer,
                 arg_count_value,
                 returns_handle_value,
@@ -25004,14 +25093,40 @@ impl<'a> FunctionCompiler<'a> {
                 result_is_copy_value,
                 stack_size_present_value,
                 stack_size_value,
+            ];
+            words.extend(rest);
+            words.extend([
                 parent_function_ptr,
                 parent_function_len,
                 spawn_path_ptr,
                 spawn_path_len,
                 spawn_line,
                 spawn_column,
-            ],
-        );
+            ]);
+            self.builder
+                .call(self.runtime[RuntimeFn::StartNamedTaskCall], &words)
+        } else {
+            let function_value = function_value.expect("a task starts a named function or a value");
+            self.builder.call(
+                self.runtime[RuntimeFn::StartTaskCall],
+                &[
+                    function_value,
+                    buffer,
+                    arg_count_value,
+                    returns_handle_value,
+                    task_group_value,
+                    result_is_copy_value,
+                    stack_size_present_value,
+                    stack_size_value,
+                    parent_function_ptr,
+                    parent_function_len,
+                    spawn_path_ptr,
+                    spawn_path_len,
+                    spawn_line,
+                    spawn_column,
+                ],
+            )
+        };
         // MIR checking/lowering has already assigned every handle-returning
         // start to its concrete `Task[T]` target. Carry that exact target
         // through codegen instead of independently reconstructing or
@@ -25028,6 +25143,32 @@ impl<'a> FunctionCompiler<'a> {
                 Ok(unit_value(&mut *self.builder))
             }
         }
+    }
+
+    /// What the runtime needs to start a task of the function `name`: its
+    /// thunk, the text and length of its name and of its path, and the line
+    /// and column it is declared at. These are the parts of the function
+    /// value `name` gives, so a trap names the same place either way.
+    fn named_task_function(&mut self, name: &str) -> std::result::Result<Option<[Val; 7]>, String> {
+        let Some(function) = self
+            .module
+            .functions
+            .iter()
+            .chain(self.module.top_level.iter())
+            .find(|function| function.name == name)
+        else {
+            return Ok(None);
+        };
+        let Some(thunk) = self.function_thunk_refs.get(name, &mut *self.builder) else {
+            return Ok(None);
+        };
+        let path = function.source_path.as_deref().unwrap_or(self.program_path);
+        let thunk = self.builder.func_addr(types::I64, thunk);
+        let (name, name_len) = self.string_constant(name.as_bytes())?;
+        let (path, path_len) = self.string_constant(path.as_bytes())?;
+        let line = self.builder.iconst(types::I64, function.span.line as i64);
+        let column = self.builder.iconst(types::I64, function.span.column as i64);
+        Ok(Some([thunk, name, name_len, path, path_len, line, column]))
     }
 
     /// A `control.recover` call of a named function, made as an ordinary

@@ -1,0 +1,7 @@
+TaskResult.Ready((42, None))
+TaskResult.Ready((7, false, 0.5, -7, 10.5))
+TaskResult.Ready((4, true, 0.5, -4, 8.0))
+TaskResult.Ready(((5, true), 0.25))
+TaskResult.Ready(-9)
+TaskResult.Ready(3)
+TaskResult.Error(assertion failed)

@@ -248,6 +248,19 @@ impl PlainRecords {
             .ok_or_else(|| format!("direct backend has no layout for `{}`", class.class_name))
     }
 
+    /// The record of `ty`, when it is a plain class whose values a queue
+    /// takes and gives as their words.
+    pub(super) fn queue_record(
+        &mut self,
+        ty: &DirectType,
+        object: &mut dyn ModuleBackend,
+    ) -> std::result::Result<Option<PlainRecord>, String> {
+        match ty {
+            DirectType::PlainClass(class) if !class.is_enum => self.record(ty, object),
+            _ => Ok(None),
+        }
+    }
+
     /// The record of a plain class or a union in words, made on first use. A
     /// union whose members keep a word in different bytes, a class with such
     /// a field, or one whose layout the runtime cannot keep in place, has

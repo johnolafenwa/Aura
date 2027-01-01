@@ -87,6 +87,8 @@ pub struct ClassLayout {
     /// in a box, or a class or tuple of such fields, and the block needs no more than 8-byte
     /// alignment.
     in_list: bool,
+    /// Whether a field, or a part of one, could hold a `Queue`.
+    may_hold_queue: bool,
     /// The type tag of the class, the one generated code tags a new
     /// instance with through a cell. A new instance takes it at once, so
     /// that tag finds the shape it records and makes no call.
@@ -174,6 +176,7 @@ impl ClassLayout {
                 drops_boxes_only: self.drops_boxes_only,
                 inline: false,
                 in_list: self.in_list,
+                may_hold_queue: self.may_hold_queue,
                 type_tag: self.type_tag.clone(),
                 // An instance names the lender's (see `TypedFields::layout`).
                 key: None,
@@ -510,7 +513,44 @@ fn only_boxes(table: &LayoutTable, id: LayoutId) -> bool {
     }
 }
 
+/// Whether a value laid out as `id` could hold a `Queue`, which the types of
+/// its parts tell. A type this does not know counts as one that could.
+fn part_may_hold_queue(table: &LayoutTable, id: LayoutId) -> bool {
+    fn type_may(ty: &Type) -> bool {
+        match ty {
+            Type::Unit => false,
+            Type::Tuple(parts) => parts.iter().any(type_may),
+            Type::Union(union) => union.members.iter().any(type_may),
+            Type::Named(name, args) => {
+                let plain = match name.as_str() {
+                    "None" | "str" => args.is_empty(),
+                    "list" | "set" | "dict" => !args.iter().any(type_may),
+                    name => {
+                        args.is_empty() && aura_core::layout::ScalarLayout::of_name(name).is_some()
+                    }
+                };
+                !plain
+            }
+            _ => true,
+        }
+    }
+    let layout = table.get(id);
+    match &layout.kind {
+        LayoutKind::Unit | LayoutKind::Scalar(_) => false,
+        LayoutKind::Struct { fields, .. } => fields
+            .iter()
+            .any(|field| part_may_hold_queue(table, field.layout)),
+        LayoutKind::Handle | LayoutKind::Optional { .. } => type_may(&layout.ty),
+        LayoutKind::Indirect(_) | LayoutKind::Tagged { .. } => true,
+    }
+}
+
 impl ClassLayout {
+    /// Whether an instance could hold a `Queue` somewhere.
+    pub fn may_hold_queue(&self) -> bool {
+        self.may_hold_queue
+    }
+
     fn from_descriptor(descriptor: &str, access: u32) -> Result<Self, String> {
         let layout = TypedLayout::from_descriptor(descriptor)?;
         let table = layout.table();
@@ -562,6 +602,7 @@ impl ClassLayout {
             !generic && fits_list(table, layout.root()) && layout.align() <= 8 && layout.size() > 0;
         let type_tag =
             super::shared_runtime_type_tag(super::canonical_runtime_type_name(&root.ty).as_bytes());
+        let may_hold_queue = part_may_hold_queue(table, layout.root());
         let class_name = class_name.clone();
         let key = KeyPlan::of(table, layout.root());
         Ok(Self {
@@ -577,6 +618,7 @@ impl ClassLayout {
             drops_boxes_only,
             inline,
             in_list,
+            may_hold_queue,
             type_tag,
             ops: &typed_layout::FIELD_OPS,
             lender: None,

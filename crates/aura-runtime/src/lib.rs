@@ -84,6 +84,7 @@ pub mod numbers_host;
 #[cfg(any(windows, test))]
 #[cfg(not(target_arch = "wasm32"))]
 mod pipe_bridge;
+mod queue_items;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod randomness;
 #[cfg(not(target_arch = "wasm32"))]
