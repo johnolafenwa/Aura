@@ -1,0 +1,97 @@
+# Enums of numbers whose variants keep numbers of different kinds in the same
+# place, and matches on them that name only some variants.
+
+
+enum Small:
+    Signed(int16)
+    Unsigned(uint16)
+    Bytes(uint8, uint8)
+    Off
+
+
+enum Wide:
+    Big(int128)
+    Little(int64)
+
+
+enum Pairs:
+    Two((int64, int64))
+    One(float32)
+
+
+copy class Nothing:
+    pass
+
+
+enum Hollow:
+    Empty(Nothing)
+    Full(int64)
+
+
+def signed(value: Small) -> int64:
+    match value:
+        case Small.Signed(number):
+            return number as int64
+        case _:
+            return -1
+
+
+def always(value: Small) -> int64:
+    match value:
+        case _:
+            return 7
+
+
+def guarded(value: Small, limit: int64) -> int64:
+    match value:
+        case Small.Signed(number) if number as int64 > limit:
+            return 1
+        case Small.Unsigned(number):
+            return number as int64
+        case _ if limit > 5:
+            return 2
+        case _:
+            return 3
+
+
+def wide(value: Wide) -> int128:
+    match value:
+        case Wide.Big(number):
+            return number
+        case Wide.Little(number):
+            return number as int128
+
+
+def pairs(value: Pairs) -> float64:
+    match value:
+        case Pairs.Two(pair):
+            return (pair[0] + pair[1]) as float64
+        case Pairs.One(number):
+            return number as float64
+
+
+def hollow(value: Hollow) -> int64:
+    match value:
+        case Hollow.Empty(_):
+            return 0
+        case Hollow.Full(number):
+            return number
+
+
+def main() -> None:
+    for value in [
+        Small.Signed(-3),
+        Small.Unsigned(65535),
+        Small.Bytes(1, 2),
+        Small.Off,
+    ]:
+        print(value)
+        print(signed(value))
+        print(always(value))
+        print(guarded(value, 5))
+        print(guarded(value, 6))
+    print(guarded(Small.Signed(9), 6))
+    print(Small.Bytes(255, 255) == Small.Unsigned(65535))
+    print(wide(Wide.Big(7)) + wide(Wide.Little(1)))
+    print(pairs(Pairs.Two((1, 2))) + pairs(Pairs.One(0.5)))
+    print(hollow(Hollow.Full(3)) + hollow(Hollow.Empty(Nothing())))
