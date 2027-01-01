@@ -4082,7 +4082,7 @@ impl<'a> Exec<'a> {
         )
     }
 
-    fn oblige_index(&mut self, state: &State, span: Span, len: &str, index: &str) {
+    pub(super) fn oblige_index(&mut self, state: &State, span: Span, len: &str, index: &str) {
         // A position a span index gave was checked against the span, whose
         // range lies inside the list.
         if self.span_positions.contains(index) {
@@ -5978,6 +5978,15 @@ impl<'a> Exec<'a> {
                             );
                         }
                         Some(Val::Unit)
+                    }
+                    ListOp::Pop
+                        if args
+                            .first()
+                            .is_some_and(|arg| !matches!(arg.value, Operand::Default(_))) =>
+                    {
+                        let index = arg(self, state, 0, Some(IntTy::INT64));
+                        let list = Val::List { len, data, elem };
+                        Some(self.pop_at(state, list, &index, receiver_place))
                     }
                     ListOp::Pop => {
                         self.oblige(

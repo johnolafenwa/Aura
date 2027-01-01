@@ -610,6 +610,73 @@ impl Exec<'_> {
         Some(joined)
     }
 
+    /// `list.pop(index)`: the element at `index`, which counts from the end
+    /// when negative. The elements after it move down by one position.
+    pub(super) fn pop_at(
+        &mut self,
+        state: &mut State,
+        list: Val,
+        index: &Val,
+        receiver_place: Option<&str>,
+    ) -> Val {
+        let Val::List { len, data, elem } = &list else {
+            return Val::Opaque;
+        };
+        let pc = state.pc.clone();
+        let index = match index {
+            Val::Int(index, _) => index.clone(),
+            // The run stops unless the position it has is one of the list.
+            _ => {
+                let index = self.fresh_const("Int", "index");
+                self.oblige(
+                    ObligationKind::IndexInRange,
+                    self.span,
+                    "list index in range",
+                    &pc,
+                    Goal::Unsupported("this list index is not modeled yet".into()),
+                );
+                index
+            }
+        };
+        let span = self.span;
+        self.oblige_index(state, span, len, &index);
+        self.assume(
+            &pc,
+            format!("(and (<= (- {len}) {index}) (< {index} {len}))"),
+        );
+        let at = self.normalize_index(len, &index);
+        let value = self.element(&list, &at, "popped");
+        if let Some(place) = receiver_place {
+            let data = data.as_ref().map(|store| self.closed_store(store, &at));
+            let len = self.define("Int", "len", format!("(- {len} 1)"));
+            let elem = elem.clone();
+            self.write_place(state, place, Val::List { len, data, elem });
+        }
+        value
+    }
+
+    /// The store of a list whose store was `store` once the element at
+    /// `at` is taken out.
+    fn closed_store(&mut self, store: &Store, at: &str) -> Store {
+        if at == "0" {
+            return Store::Shifted(Box::new(store.clone()), "1".to_string());
+        }
+        let rest = self.fresh_like(store, "rest");
+        let i = self.bound_name();
+        let from = format!("(ite (< {i} {at}) {i} (+ {i} 1))");
+        let same = leaf_selects(&rest, &i)
+            .iter()
+            .zip(leaf_selects(store, &from))
+            .map(|(new, old)| format!("(= {new} {old})"))
+            .collect::<Vec<_>>();
+        let arrays = leaf_arrays(&rest);
+        self.lazy_fact(
+            &arrays.iter().map(String::as_str).collect::<Vec<_>>(),
+            format!("(forall (({i} Int)) (and {}))", same.join(" ")),
+        );
+        rest
+    }
+
     /// `list[start:end]`: a new list of the elements from `start` up to
     /// `end`. A bound counts from the end when negative, and a missing one
     /// is that end of the list. The program stops unless the bounds are in
