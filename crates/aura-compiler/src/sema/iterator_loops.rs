@@ -30,6 +30,7 @@
 //! statements.
 
 use super::generator_exprs::GeneratorSource;
+use super::generator_loops::Candidates;
 use super::{
     BTreeMap, BTreeSet, Diagnostic, Expr, ExprKind, FunctionChecker, Item, Module, ModuleContext,
     ReceiverKind, Result, Stmt, Type,
@@ -55,7 +56,7 @@ pub(crate) const INTO_ITERATOR_METHOD: &str = "into_iter";
 const BUILTIN_LOOP_SOURCES: [&str; 5] = ["list", "set", "Span", "Range", "Queue"];
 
 /// A source position: line and column of the `for` statement.
-type LoopSite = (usize, usize);
+pub(super) type LoopSite = (usize, usize);
 
 #[derive(Default)]
 struct LoopState {
@@ -76,6 +77,17 @@ struct LoopState {
     reducers: BTreeMap<LoopSite, String>,
     /// Iterator arguments of builtin reductions, collected into lists.
     collected: BTreeSet<LoopSite>,
+    /// Generator expressions that can run as the loop that consumes them.
+    candidates: Candidates,
+}
+
+/// The loop a builtin's generator expression argument can become (ADR-0404).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EagerForm {
+    /// `sum`, `min`, `max`, `any` and `all` fold the items in one loop.
+    Reduction,
+    /// `list`, `sorted` and `reversed` read a list comprehension.
+    List,
 }
 
 /// How a discovered loop advances without a boxed `Step`.
@@ -101,12 +113,135 @@ fn hidden_iterator_name(span: crate::diag::Span) -> String {
     format!("iterator {}:{}", span.line, span.column)
 }
 
-/// Checks a module, rewriting `for` loops over user iterators until the
-/// check discovers no further such loops.
+/// Checks a module, rewriting `for` loops over user iterators and generator
+/// expressions.
+///
+/// The lazy form of a generator expression decides whether the program is
+/// valid. A valid program is then checked again with the generators a
+/// builtin reads at once written as loops. A generator whose loop form does
+/// not check keeps its lazy form. With `lazy_only`, a check that reports
+/// every error it finds, there is no second check.
 pub(super) fn check_with_iterator_loops(
     module: Module,
     context: ModuleContext,
+    lazy_only: bool,
     check: impl Fn(Module, ModuleContext) -> Result<super::Program>,
+) -> Result<super::Program> {
+    let mut candidates = Candidates::default();
+    let mut found = GeneratorUses::default();
+    let lazy = check_rewritten(
+        module.clone(),
+        context.clone(),
+        &check,
+        &mut candidates,
+        &mut found,
+    )?;
+    while !lazy_only && !candidates.is_empty() {
+        let mut folded = module.clone();
+        let mut chosen = candidates.clone();
+        let count = super::generator_loops::fold(&mut folded, &mut chosen);
+        if count == 0 && chosen.forms.is_empty() {
+            break;
+        }
+        // The first pass found how each generator reads its source, so this
+        // pass starts from the rewritten module.
+        let mut folded_context = context.clone();
+        let mut uses = found.clone();
+        uses.make_eager(&chosen.forms);
+        uses.rewrite(&mut folded, &mut folded_context);
+        let result = check_rewritten(
+            folded,
+            folded_context,
+            &check,
+            &mut Candidates::default(),
+            &mut GeneratorUses::default(),
+        );
+        let error = match result {
+            Ok(program) => return Ok(program),
+            Err(error) => error,
+        };
+        // The generator the error is in is the last one that starts before
+        // it.
+        if !error
+            .span
+            .is_some_and(|span| candidates.give_up_at(site(span)))
+        {
+            break;
+        }
+    }
+    Ok(lazy)
+}
+
+/// The generator expressions a check found, and how each is read.
+#[derive(Clone, Default)]
+struct GeneratorUses {
+    generators: BTreeMap<LoopSite, GeneratorSource>,
+    reducers: BTreeMap<LoopSite, String>,
+    collected: BTreeSet<LoopSite>,
+}
+
+impl GeneratorUses {
+    /// Gives the generators in `forms` their loop form.
+    fn make_eager(&mut self, forms: &BTreeMap<LoopSite, EagerForm>) {
+        for (site, source) in &mut self.generators {
+            // An iterator source stays lazy: a comprehension would collect it.
+            if let Some(form) = forms.get(site).filter(|_| source.is_builtin()) {
+                let clone = source.clones_items();
+                *source = match form {
+                    EagerForm::Reduction => GeneratorSource::Reduction { clone },
+                    EagerForm::List => GeneratorSource::List { clone },
+                };
+                // A loop has no iterator to collect.
+                self.collected.remove(site);
+            }
+        }
+    }
+
+    /// Writes generator expressions as adapter calls or loops, and iterator
+    /// arguments of builtin reductions as `collect()` calls; the next check
+    /// sees ordinary method calls. Returns whether anything changed.
+    fn rewrite(&self, module: &mut Module, context: &mut ModuleContext) -> bool {
+        if self.generators.is_empty() && self.collected.is_empty() {
+            return false;
+        }
+        if rewrite_generator_expressions(module, &self.generators, &self.reducers, &self.collected)
+            == 0
+        {
+            return false;
+        }
+        if self.generators.values().any(|source| !source.is_eager()) {
+            let namespace =
+                crate::builtin_sources::internal_builtin_namespace(&[ITER_MODULE.to_string()])
+                    .expect("the builtin `iter` module is importable");
+            // The adapters live in the Aura-source part of `iter`, which the
+            // module's registry holds only once the module imports `iter`.
+            context
+                .module_registry
+                .insert(ITER_MODULE.to_string(), namespace.clone());
+            context.imported_bindings.insert(
+                super::generator_exprs::ITER_ALIAS.to_string(),
+                super::ImportedBinding::Module(namespace),
+            );
+        }
+        true
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.generators.extend(other.generators);
+        self.reducers.extend(other.reducers);
+        self.collected.extend(other.collected);
+    }
+}
+
+/// Checks a module, rewriting it until the check discovers nothing further.
+/// `candidates` gathers the generator expressions that could become loops,
+/// and `found` every generator expression.
+fn check_rewritten(
+    module: Module,
+    context: ModuleContext,
+    check: &impl Fn(Module, ModuleContext) -> Result<super::Program>,
+    candidates: &mut Candidates,
+    found: &mut GeneratorUses,
 ) -> Result<super::Program> {
     let mut context = context;
     let module_name = if context.module_name.is_empty() {
@@ -126,6 +261,7 @@ pub(super) fn check_with_iterator_loops(
                 generators: BTreeMap::new(),
                 reducers: BTreeMap::new(),
                 collected: BTreeSet::new(),
+                candidates: Candidates::default(),
             })
         });
         struct Pop;
@@ -138,53 +274,31 @@ pub(super) fn check_with_iterator_loops(
         }
         let pop = Pop;
         let result = check(module.clone(), context.clone());
-        let (discovered, lockstep, into_iter, fast, generators, reducers, collected) = LOOP_STATE
-            .with(|state| {
-                state
-                    .borrow_mut()
-                    .last_mut()
-                    .map(|state| {
-                        (
-                            std::mem::take(&mut state.discovered),
-                            std::mem::take(&mut state.lockstep),
-                            std::mem::take(&mut state.into_iter),
-                            std::mem::take(&mut state.fast),
-                            std::mem::take(&mut state.generators),
-                            std::mem::take(&mut state.reducers),
-                            std::mem::take(&mut state.collected),
-                        )
-                    })
-                    .unwrap_or_default()
-            });
+        let (discovered, lockstep, into_iter, fast, uses) = LOOP_STATE.with(|state| {
+            state
+                .borrow_mut()
+                .last_mut()
+                .map(|state| {
+                    candidates.merge(std::mem::take(&mut state.candidates));
+                    (
+                        std::mem::take(&mut state.discovered),
+                        std::mem::take(&mut state.lockstep),
+                        std::mem::take(&mut state.into_iter),
+                        std::mem::take(&mut state.fast),
+                        GeneratorUses {
+                            generators: std::mem::take(&mut state.generators),
+                            reducers: std::mem::take(&mut state.reducers),
+                            collected: std::mem::take(&mut state.collected),
+                        },
+                    )
+                })
+                .unwrap_or_default()
+        });
         drop(pop);
-        // Generator expressions become adapter calls, and iterator arguments
-        // of builtin reductions become `collect()` calls; the next check
-        // sees ordinary method calls.
-        if !generators.is_empty() || !collected.is_empty() {
-            let rewritten =
-                rewrite_generator_expressions(&mut module, &generators, &reducers, &collected);
-            if rewritten > 0 {
-                if generators
-                    .values()
-                    .any(|source| *source != GeneratorSource::Reduction)
-                {
-                    let namespace = crate::builtin_sources::internal_builtin_namespace(&[
-                        ITER_MODULE.to_string(),
-                    ])
-                    .expect("the builtin `iter` module is importable");
-                    // The adapters live in the Aura-source part of `iter`,
-                    // which the module's registry holds only once the
-                    // module imports `iter`.
-                    context
-                        .module_registry
-                        .insert(ITER_MODULE.to_string(), namespace.clone());
-                    context.imported_bindings.insert(
-                        super::generator_exprs::ITER_ALIAS.to_string(),
-                        super::ImportedBinding::Module(namespace),
-                    );
-                }
-                continue;
-            }
+        let rewritten = uses.rewrite(&mut module, &mut context);
+        found.merge(uses);
+        if rewritten {
+            continue;
         }
         // `IntoIterator` sources become `into_iter()` calls first; the next
         // check then finds ordinary iterator loops.
@@ -238,6 +352,34 @@ pub(super) fn discover_lazy_reducer(module: &str, span: crate::diag::Span, reduc
         if let Some(state) = state.borrow_mut().last_mut() {
             if state.module == module {
                 state.reducers.insert(site(span), reducer.to_string());
+            }
+        }
+    });
+}
+
+/// Records that a builtin reads `argument` at once, so that a generator
+/// expression there can become a loop.
+pub(super) fn discover_eager_generator(module: &str, argument: &Expr, form: EagerForm) {
+    LOOP_STATE.with(|state| {
+        if let Some(state) = state.borrow_mut().last_mut() {
+            if state.module == module {
+                let forms = match argument.kind {
+                    ExprKind::Name(_) => &mut state.candidates.consumers,
+                    _ => &mut state.candidates.forms,
+                };
+                forms.insert(site(argument.span), form);
+            }
+        }
+    });
+}
+
+/// Records that the generator expression at `span` reads only locals nothing
+/// can change. `clone` says whether a bare target must be cloned.
+pub(super) fn discover_foldable_generator(module: &str, span: crate::diag::Span, clone: bool) {
+    LOOP_STATE.with(|state| {
+        if let Some(state) = state.borrow_mut().last_mut() {
+            if state.module == module {
+                state.candidates.foldable.insert(site(span), clone);
             }
         }
     });
@@ -625,12 +767,27 @@ impl Rewriter<'_> {
             if matches!(&callee.kind, ExprKind::Name(name) if name == "any" || name == "all")
                 && args.len() == 1
                 && self.reducers.contains_key(&site(args[0].value.span))
-                && self.generators.contains_key(&site(args[0].value.span))
+                && self
+                    .generators
+                    .get(&site(args[0].value.span))
+                    .is_some_and(|source| !source.is_eager())
             {
                 let mut argument = args.remove(0).value;
                 self.generator(&mut argument);
                 *expr = argument;
                 return;
+            }
+        }
+        // `list(genexp)` is the comprehension itself.
+        if let ExprKind::Call { callee, args } = &mut expr.kind {
+            if matches!(&callee.kind, ExprKind::Name(name) if name == "list")
+                && args.len() == 1
+                && matches!(
+                    self.generators.get(&site(args[0].value.span)),
+                    Some(GeneratorSource::List { .. })
+                )
+            {
+                *expr = args.remove(0).value;
             }
         }
         let ExprKind::Comprehension {

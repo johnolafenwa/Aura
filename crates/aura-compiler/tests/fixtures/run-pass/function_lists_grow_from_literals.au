@@ -1,0 +1,57 @@
+# Lists of functions written with their first elements, then grown in loops.
+class Rule:
+    applies: def(int64) -> bool
+    more: list[def(int64) -> int64]
+
+def even(x: int64) -> bool:
+    return x % 2 == 0
+
+def twice(x: int64) -> int64:
+    return x * 2
+
+def at_least(n: int64) -> def(int64) -> bool:
+    return lambda x: x >= n
+
+def add(n: int64) -> def(int64) -> int64:
+    return lambda x: x + n
+
+def make(count: int64) -> list[Rule]:
+    mut rules: list[Rule] = [Rule(applies=even, more=[twice]), Rule(applies=lambda x: x > 3, more=[])]
+    for i in range(count):
+        mut more: list[def(int64) -> int64] = [twice, twice]
+        for j in range(i):
+            more.append(add(j))
+        rules.append(Rule(applies=at_least(i), more=more))
+    return rules
+
+def plain(count: int64) -> list[def(int64) -> int64]:
+    mut out: list[def(int64) -> int64] = [twice]
+    mut i = 0
+    while i < count:
+        out.append(add(i))
+        i += 1
+    return out
+
+def table(count: int64) -> dict[str, def(int64) -> int64]:
+    mut out: dict[str, def(int64) -> int64] = {"twice": twice}
+    for i in range(count):
+        out[f"add{i}"] = add(i)
+    return out
+
+def pairs(count: int64) -> list[(int64, def(int64) -> int64)]:
+    mut out: list[(int64, def(int64) -> int64)] = [(0, add(0))]
+    for i in range(count):
+        out.append((i, add(i)))
+    return out
+
+def main():
+    for rule in make(3):
+        print(rule.applies(1))
+        for f in rule.more:
+            print(f(10))
+    for f in plain(3):
+        print(f(5))
+    t = table(2)
+    print(t["twice"](4) + t["add1"](4))
+    for n, f in pairs(2):
+        print(n + f(7))

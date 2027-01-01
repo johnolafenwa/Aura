@@ -18,7 +18,9 @@
 //! - no operand reaches into a different root through a field or an
 //!   element, because two borrowed parameters can name one instance;
 //! - no argument's type can hold a class instance or a callable, which
-//!   could alias the place's owner.
+//!   could alias the place's owner. A call that may change the place has
+//!   the owner to itself, so for a mutable lend only a callable, whose
+//!   captures the call may read, stands in the way.
 //!
 //! A mutable lend serves a `mut` parameter or receiver whose writeback is
 //! the lent place: the call writes the temporary back, and `EndLend`
@@ -77,6 +79,23 @@ impl<'f> LoanSources<'f> {
             sources.resolve_loan(loan, &mut HashSet::new());
         }
         sources
+    }
+
+    /// Whether `root` names a shared loan, which nothing writes through,
+    /// whatever its owner allows.
+    fn borrows_shared(&self, root: &str) -> bool {
+        self.begun.get(root).is_some_and(|begun| {
+            begun.iter().any(|instruction| {
+                matches!(
+                    instruction,
+                    Instruction::BeginLoan { mutable: false, .. }
+                        | Instruction::BeginElementLoan { mutable: false, .. }
+                        | Instruction::BeginReturnedLoan { mutable: false, .. }
+                        | Instruction::Reborrow { mutable: false, .. }
+                        | Instruction::ReborrowElement { mutable: false, .. }
+                )
+            })
+        })
     }
 
     fn resolve_loan(&mut self, loan: &'f str, visiting: &mut HashSet<&'f str>) -> Option<Resolved> {
@@ -178,10 +197,27 @@ fn overlaps(lent: &Resolved, other: &Resolved) -> bool {
             && (other.place.contains('.') || other.elements))
 }
 
+/// [`overlaps`] for the lend of `lent` that its call may change, when
+/// `mutable`: the call has the root of `lent` to itself, so a place in
+/// another root is another value.
+fn meets(lent: &Resolved, other: &Resolved, mutable: bool) -> bool {
+    if mutable {
+        mir_place_paths_overlap(&lent.place, &other.place)
+    } else {
+        overlaps(lent, other)
+    }
+}
+
 /// Whether a value of `ty` can hold a handle to a class instance or a
 /// callable, and so might reach a lent place's owner.
 fn may_reach_instance(context: &MirLoanValidationContext<'_>, ty: &Type) -> bool {
-    reaches_instance(context, ty, &mut Vec::new())
+    reaches_instance(context, ty, true, &mut Vec::new())
+}
+
+/// Whether a value of `ty`, outside the class instances it holds, can hold
+/// a callable or a value of a type not known here.
+fn may_hold_callable(context: &MirLoanValidationContext<'_>, ty: &Type) -> bool {
+    reaches_instance(context, ty, false, &mut Vec::new())
 }
 
 /// [`may_reach_instance`] for `ty` inside the enums in `expanding`. A
@@ -191,6 +227,7 @@ fn may_reach_instance(context: &MirLoanValidationContext<'_>, ty: &Type) -> bool
 fn reaches_instance(
     context: &MirLoanValidationContext<'_>,
     ty: &Type,
+    instances: bool,
     expanding: &mut Vec<Type>,
 ) -> bool {
     // An enum whose arguments keep growing, such as `Nest[list[T]]` inside
@@ -201,10 +238,10 @@ fn reaches_instance(
     }
     match ty {
         Type::Named(name, args) => {
-            if context.classes.contains_key(name.as_str())
+            if (instances && context.classes.contains_key(name.as_str()))
                 || args
                     .iter()
-                    .any(|arg| reaches_instance(context, arg, expanding))
+                    .any(|arg| reaches_instance(context, arg, instances, expanding))
             {
                 return true;
             }
@@ -229,6 +266,7 @@ fn reaches_instance(
                     reaches_instance(
                         context,
                         &substitute_type(payload, &substitutions),
+                        instances,
                         expanding,
                     )
                 });
@@ -237,11 +275,11 @@ fn reaches_instance(
         }
         Type::Tuple(items) => items
             .iter()
-            .any(|item| reaches_instance(context, item, expanding)),
+            .any(|item| reaches_instance(context, item, instances, expanding)),
         Type::Union(union) => union
             .members
             .iter()
-            .any(|member| reaches_instance(context, member, expanding)),
+            .any(|member| reaches_instance(context, member, instances, expanding)),
         Type::Unit | Type::Module(_) => false,
         _ => true,
     }
@@ -393,6 +431,23 @@ impl Planner<'_, '_> {
             {
                 return None;
             }
+            // An append of a plain record to a row of a local list writes
+            // the record at the end of the row where it lies.
+            if resolved.elements
+                && !resolved.place.contains('.')
+                && matches!(op, RuntimeOp::List(ListOp::Push))
+                && args.iter().any(|arg| match &arg.value {
+                    Operand::Place(value) | Operand::MovePlace(value) => {
+                        self.place_type(value).is_some_and(|ty| {
+                            may_reach_instance(self.context, &ty)
+                                && !type_needs_drop(self.context, &ty)
+                        })
+                    }
+                    _ => false,
+                })
+            {
+                return None;
+            }
             // An op with no declared passing, such as an element read, may
             // change a receiver it writes back when its owner allows it.
             let declared = self
@@ -403,6 +458,7 @@ impl Planner<'_, '_> {
             declared.unwrap_or(
                 if writes_back
                     && !resolved.elements
+                    && !self.sources.borrows_shared(root_of(place))
                     && self
                         .context
                         .root_allows_mutable_loan(self.function, root_of(&resolved.place))
@@ -438,9 +494,13 @@ impl Planner<'_, '_> {
             let (Operand::Place(other) | Operand::MovePlace(other)) = &arg.value else {
                 continue;
             };
-            if overlaps(&resolved, &self.sources.resolve(other)?)
-                || may_reach_instance(self.context, &self.place_type(other)?)
-            {
+            let other_ty = self.place_type(other)?;
+            let reaches = if mutable {
+                may_hold_callable(self.context, &other_ty)
+            } else {
+                may_reach_instance(self.context, &other_ty)
+            };
+            if reaches || meets(&resolved, &self.sources.resolve(other)?, mutable) {
                 return None;
             }
         }
@@ -472,20 +532,21 @@ impl Planner<'_, '_> {
                 .map(|param| param.passing),
         };
         let mut resolved = Vec::with_capacity(args.len());
+        // Whether an argument could reach the owner of a place the call
+        // only reads, and of one it may change.
+        let (mut reaches_read, mut reaches_changed) = (false, false);
         for arg in args {
             let (Operand::Place(place) | Operand::MovePlace(place)) = &arg.value else {
                 resolved.push(None);
                 continue;
             };
-            // Nothing is lent when an argument could reach the owner.
             let (Some(place_resolved), Some(ty)) =
                 (self.sources.resolve(place), self.place_type(place))
             else {
                 return Vec::new();
             };
-            if may_reach_instance(self.context, &ty) {
-                return Vec::new();
-            }
+            reaches_read |= may_reach_instance(self.context, &ty);
+            reaches_changed |= may_hold_callable(self.context, &ty);
             resolved.push(Some((place_resolved, ty)));
         }
         let mut lends = Vec::new();
@@ -498,6 +559,13 @@ impl Planner<'_, '_> {
                 (Some(MirReceiverKind::BorrowMut), Some(writeback)) if writeback == place => true,
                 _ => continue,
             };
+            if if mutable {
+                reaches_changed
+            } else {
+                reaches_read
+            } {
+                continue;
+            }
             let Some((lent, ty)) = &resolved[position] else {
                 continue;
             };
@@ -516,7 +584,7 @@ impl Planner<'_, '_> {
                 other != position
                     && entry
                         .as_ref()
-                        .is_some_and(|(candidate, _)| overlaps(lent, candidate))
+                        .is_some_and(|(candidate, _)| meets(lent, candidate, mutable))
             });
             if owner_is_instance && !overlapped {
                 lends.push(PlannedLend {

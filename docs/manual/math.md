@@ -143,10 +143,20 @@ value is finite and exactly equal to its truncation.
 Signed zero follows the IEEE-754 sign rules. Subnormal inputs and results are
 kept. Aura does not enable flush-to-zero.
 
-Finite transcendental results come from the target's binary64 math library.
-Portable programs can rely on the classifications and identities in the table.
-The last bit of a finite approximation can differ between target and libm
-pairs.
+Aura brings its own math library, a port of musl's, and does not call the
+system's. So a function returns the same number on every platform Aura
+supports, in `aura run` and in `aura build`, down to the last bit. The same
+holds for `**` on floats and for the methods of `numbers.Complex`. Two things
+can differ:
+
+- The sign and payload bits of a NaN that an operation makes. No function of
+  this module shows them, except `math.copysign` with a NaN as its `sign`.
+- The last bit of a result between two releases of Aura, when a release
+  updates the library.
+
+Most of these results are within one unit in the last place, not correctly
+rounded. `math.sqrt`, `math.floor`, `math.ceil` and `math.trunc` are exact or
+correctly rounded.
 
 ## Float Contracts
 
@@ -241,8 +251,7 @@ the [Numbers Module](/manual/numbers). The integer functions do not widen: a res
 `AU4002`. The logarithm functions take one value and have no alternate-base
 form.
 
-The final bits of finite transcendental results can differ across target and
-libm pairs. The host's rendering around an `AU4001` or `AU4002` failure
+The host's rendering around an `AU4001` or `AU4002` failure
 follows the general runtime diagnostic rules.
 
 ## Status

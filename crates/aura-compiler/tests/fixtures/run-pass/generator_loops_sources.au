@@ -1,0 +1,9 @@
+def main():
+    pairs = [(1, "one"), (2, "two")]
+    print(list(b.clone() for (a, b) in pairs if a > 1))
+    print(sum(a for (a, b) in pairs if b != "one"))
+    print(list(p for p in pairs))
+    counts = {"x": 3, "y": 4}
+    print(sum(counts[k] for k in counts.keys()))
+    print(sorted(k for k in {"q", "p"}))
+    print(list(c.clone() for c in "h y".split(" ")))

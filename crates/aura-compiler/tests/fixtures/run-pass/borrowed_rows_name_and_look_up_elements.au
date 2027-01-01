@@ -1,0 +1,51 @@
+# A `for` loop over a list of lists reads elements of each row it borrows:
+# to name one, and as the key of a `lookup`.
+class Row:
+    cells: list[str]
+
+
+def totals(rows: list[list[str]]) -> dict[str, int64]:
+    mut counts: dict[str, int64] = {}
+    for row in rows:
+        match mut counts.lookup(row[1]):
+            case Lookup.Found(count):
+                count += 1
+            case Lookup.Missing:
+                counts[row[1].clone()] = 1
+    return counts
+
+
+def show(rows: list[Row], names: dict[str, str]):
+    for row in rows:
+        last = row.cells[-1]
+        first = row.cells[0]
+        match names.lookup(row.cells[0]):
+            case Lookup.Found(name):
+                print(f"{first} {last} {name}")
+            case Lookup.Missing:
+                print(f"{first} {last}")
+
+
+def main():
+    rows = [["h", "x"], ["a", "bc"], ["b", "x"]]
+    mut counts: dict[str, int64] = {}
+    for row in rows:
+        match mut counts.lookup(row[1]):
+            case Lookup.Found(count):
+                count += 1
+            case Lookup.Missing:
+                counts[row[1].clone()] = 1
+        name = row[0]
+        print(name)
+    print(counts)
+    print(totals(rows))
+    for table in [{"k": "v"}, {"k": "w"}]:
+        value = table["k"]
+        print(value)
+    grid = [[["deep", "er"]], [["er", "deep"]]]
+    for plane in grid:
+        for line in plane:
+            word = line[1]
+            print(word)
+    show([Row(cells=["a", "z"]), Row(cells=["q", "y"])], {"a": "Ann"})
+    print(rows)

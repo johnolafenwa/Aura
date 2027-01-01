@@ -513,3 +513,37 @@ fn large_int64_lists_use_two_passes_only_for_a_bounded_spread() {
         assert_eq!(values, original);
     }
 }
+
+#[test]
+fn tuples_sort_by_each_element_in_turn() {
+    use aura_core::types::Type;
+    let pair = |left: Value, right: Value| {
+        Value::Tuple(crate::runtime_value::TupleValue {
+            element_types: vec![Type::named("str"), Type::named("Duration")],
+            elements: vec![left, right],
+        })
+    };
+    let wait = Value::Duration;
+    let mut pairs = list(vec![
+        pair(text("b"), wait(1)),
+        pair(text("a"), wait(3)),
+        pair(text("a"), wait(2)),
+        pair(text("a"), wait(3)),
+    ]);
+    let sorted = [
+        pair(text("a"), wait(2)),
+        pair(text("a"), wait(3)),
+        pair(text("a"), wait(3)),
+        pair(text("b"), wait(1)),
+    ];
+    sort_elements(&mut pairs, false).expect("the pairs have an order");
+    assert_eq!(pairs.to_vec(), sorted);
+    sort_elements(&mut pairs, true).expect("the pairs have an order");
+    assert_eq!(
+        pairs.to_vec(),
+        sorted.iter().rev().cloned().collect::<Vec<_>>()
+    );
+    // Tuples of other shapes have no order.
+    let mut mixed = list(vec![pair(text("a"), wait(1)), pair(wait(1), text("a"))]);
+    assert!(sort_elements(&mut mixed, false).is_err());
+}

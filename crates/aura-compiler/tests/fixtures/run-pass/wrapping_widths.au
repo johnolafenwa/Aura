@@ -1,0 +1,287 @@
+# Every wrapping and saturating operation at every integer width, at the ends
+# of the range and in between, with every kind of shift count.
+
+import control
+
+
+def ops_int8(a: int8, b: int8) -> str:
+    first = f"{a.wrapping_add(b)} {a.wrapping_sub(b)} {a.wrapping_mul(b)}"
+    return f"{first} {a.saturating_add(b)} {a.saturating_sub(b)} {a.saturating_mul(b)}"
+
+
+def shifts_int8(a: int8, count: int8) -> str:
+    return f"{a.wrapping_shl(count)} {a.wrapping_shr(count)} {a.saturating_shl(count)} {a.saturating_shr(count)}"
+
+
+def all_int8():
+    values: list[int8] = [-128, -127, -1, 0, 1, 7, 42, 126, 127]
+    counts: list[int8] = [0, 1, 4, 7]
+    outside: list[int8] = [-1, 8, 100]
+    print("int8")
+    for a in values:
+        for b in values:
+            print(ops_int8(a, b))
+        for count in counts:
+            print(shifts_int8(a, count))
+    for count in outside:
+        match control.recover(shifts_int8, values[2], count):
+            case Ok(value):
+                print(value)
+            case Err(trap):
+                print(trap.message)
+
+
+def ops_int16(a: int16, b: int16) -> str:
+    first = f"{a.wrapping_add(b)} {a.wrapping_sub(b)} {a.wrapping_mul(b)}"
+    return f"{first} {a.saturating_add(b)} {a.saturating_sub(b)} {a.saturating_mul(b)}"
+
+
+def shifts_int16(a: int16, count: int16) -> str:
+    return f"{a.wrapping_shl(count)} {a.wrapping_shr(count)} {a.saturating_shl(count)} {a.saturating_shr(count)}"
+
+
+def all_int16():
+    values: list[int16] = [-32768, -32767, -1, 0, 1, 7, 10922, 32766, 32767]
+    counts: list[int16] = [0, 1, 8, 15]
+    outside: list[int16] = [-1, 16, 100]
+    print("int16")
+    for a in values:
+        for b in values:
+            print(ops_int16(a, b))
+        for count in counts:
+            print(shifts_int16(a, count))
+    for count in outside:
+        match control.recover(shifts_int16, values[2], count):
+            case Ok(value):
+                print(value)
+            case Err(trap):
+                print(trap.message)
+
+
+def ops_int32(a: int32, b: int32) -> str:
+    first = f"{a.wrapping_add(b)} {a.wrapping_sub(b)} {a.wrapping_mul(b)}"
+    return f"{first} {a.saturating_add(b)} {a.saturating_sub(b)} {a.saturating_mul(b)}"
+
+
+def shifts_int32(a: int32, count: int32) -> str:
+    return f"{a.wrapping_shl(count)} {a.wrapping_shr(count)} {a.saturating_shl(count)} {a.saturating_shr(count)}"
+
+
+def all_int32():
+    values: list[int32] = [-2147483648, -2147483647, -1, 0, 1, 7, 715827882, 2147483646, 2147483647]
+    counts: list[int32] = [0, 1, 16, 31]
+    outside: list[int32] = [-1, 32, 100]
+    print("int32")
+    for a in values:
+        for b in values:
+            print(ops_int32(a, b))
+        for count in counts:
+            print(shifts_int32(a, count))
+    for count in outside:
+        match control.recover(shifts_int32, values[2], count):
+            case Ok(value):
+                print(value)
+            case Err(trap):
+                print(trap.message)
+
+
+def ops_int64(a: int64, b: int64) -> str:
+    first = f"{a.wrapping_add(b)} {a.wrapping_sub(b)} {a.wrapping_mul(b)}"
+    return f"{first} {a.saturating_add(b)} {a.saturating_sub(b)} {a.saturating_mul(b)}"
+
+
+def shifts_int64(a: int64, count: int64) -> str:
+    return f"{a.wrapping_shl(count)} {a.wrapping_shr(count)} {a.saturating_shl(count)} {a.saturating_shr(count)}"
+
+
+def all_int64():
+    values: list[int64] = [-9223372036854775808, -9223372036854775807, -1, 0, 1, 7, 3074457345618258602, 9223372036854775806, 9223372036854775807]
+    counts: list[int64] = [0, 1, 32, 63]
+    outside: list[int64] = [-1, 64, 100]
+    print("int64")
+    for a in values:
+        for b in values:
+            print(ops_int64(a, b))
+        for count in counts:
+            print(shifts_int64(a, count))
+    for count in outside:
+        match control.recover(shifts_int64, values[2], count):
+            case Ok(value):
+                print(value)
+            case Err(trap):
+                print(trap.message)
+
+
+def ops_uint8(a: uint8, b: uint8) -> str:
+    first = f"{a.wrapping_add(b)} {a.wrapping_sub(b)} {a.wrapping_mul(b)}"
+    return f"{first} {a.saturating_add(b)} {a.saturating_sub(b)} {a.saturating_mul(b)}"
+
+
+def shifts_uint8(a: uint8, count: uint8) -> str:
+    return f"{a.wrapping_shl(count)} {a.wrapping_shr(count)} {a.saturating_shl(count)} {a.saturating_shr(count)}"
+
+
+def all_uint8():
+    values: list[uint8] = [0, 1, 3, 7, 85, 254, 255]
+    counts: list[uint8] = [0, 1, 4, 7]
+    outside: list[uint8] = [8, 100]
+    print("uint8")
+    for a in values:
+        for b in values:
+            print(ops_uint8(a, b))
+        for count in counts:
+            print(shifts_uint8(a, count))
+    for count in outside:
+        match control.recover(shifts_uint8, values[2], count):
+            case Ok(value):
+                print(value)
+            case Err(trap):
+                print(trap.message)
+
+
+def ops_uint16(a: uint16, b: uint16) -> str:
+    first = f"{a.wrapping_add(b)} {a.wrapping_sub(b)} {a.wrapping_mul(b)}"
+    return f"{first} {a.saturating_add(b)} {a.saturating_sub(b)} {a.saturating_mul(b)}"
+
+
+def shifts_uint16(a: uint16, count: uint16) -> str:
+    return f"{a.wrapping_shl(count)} {a.wrapping_shr(count)} {a.saturating_shl(count)} {a.saturating_shr(count)}"
+
+
+def all_uint16():
+    values: list[uint16] = [0, 1, 3, 7, 21845, 65534, 65535]
+    counts: list[uint16] = [0, 1, 8, 15]
+    outside: list[uint16] = [16, 100]
+    print("uint16")
+    for a in values:
+        for b in values:
+            print(ops_uint16(a, b))
+        for count in counts:
+            print(shifts_uint16(a, count))
+    for count in outside:
+        match control.recover(shifts_uint16, values[2], count):
+            case Ok(value):
+                print(value)
+            case Err(trap):
+                print(trap.message)
+
+
+def ops_uint32(a: uint32, b: uint32) -> str:
+    first = f"{a.wrapping_add(b)} {a.wrapping_sub(b)} {a.wrapping_mul(b)}"
+    return f"{first} {a.saturating_add(b)} {a.saturating_sub(b)} {a.saturating_mul(b)}"
+
+
+def shifts_uint32(a: uint32, count: uint32) -> str:
+    return f"{a.wrapping_shl(count)} {a.wrapping_shr(count)} {a.saturating_shl(count)} {a.saturating_shr(count)}"
+
+
+def all_uint32():
+    values: list[uint32] = [0, 1, 3, 7, 1431655765, 4294967294, 4294967295]
+    counts: list[uint32] = [0, 1, 16, 31]
+    outside: list[uint32] = [32, 100]
+    print("uint32")
+    for a in values:
+        for b in values:
+            print(ops_uint32(a, b))
+        for count in counts:
+            print(shifts_uint32(a, count))
+    for count in outside:
+        match control.recover(shifts_uint32, values[2], count):
+            case Ok(value):
+                print(value)
+            case Err(trap):
+                print(trap.message)
+
+
+def ops_uint64(a: uint64, b: uint64) -> str:
+    first = f"{a.wrapping_add(b)} {a.wrapping_sub(b)} {a.wrapping_mul(b)}"
+    return f"{first} {a.saturating_add(b)} {a.saturating_sub(b)} {a.saturating_mul(b)}"
+
+
+def shifts_uint64(a: uint64, count: uint64) -> str:
+    return f"{a.wrapping_shl(count)} {a.wrapping_shr(count)} {a.saturating_shl(count)} {a.saturating_shr(count)}"
+
+
+def all_uint64():
+    values: list[uint64] = [0, 1, 3, 7, 6148914691236517205, 18446744073709551614, 18446744073709551615]
+    counts: list[uint64] = [0, 1, 32, 63]
+    outside: list[uint64] = [64, 100]
+    print("uint64")
+    for a in values:
+        for b in values:
+            print(ops_uint64(a, b))
+        for count in counts:
+            print(shifts_uint64(a, count))
+    for count in outside:
+        match control.recover(shifts_uint64, values[2], count):
+            case Ok(value):
+                print(value)
+            case Err(trap):
+                print(trap.message)
+
+
+def ops_int128(a: int128, b: int128) -> str:
+    first = f"{a.wrapping_add(b)} {a.wrapping_sub(b)} {a.wrapping_mul(b)}"
+    return f"{first} {a.saturating_add(b)} {a.saturating_sub(b)} {a.saturating_mul(b)}"
+
+
+def shifts_int128(a: int128, count: int128) -> str:
+    return f"{a.wrapping_shl(count)} {a.wrapping_shr(count)} {a.saturating_shl(count)} {a.saturating_shr(count)}"
+
+
+def all_int128():
+    values: list[int128] = [-170141183460469231731687303715884105728, -170141183460469231731687303715884105727, -1, 0, 1, 7, 56713727820156410577229101238628035242, 170141183460469231731687303715884105726, 170141183460469231731687303715884105727]
+    counts: list[int128] = [0, 1, 64, 127]
+    outside: list[int128] = [-1, 128, 1099511627776]
+    print("int128")
+    for a in values:
+        for b in values:
+            print(ops_int128(a, b))
+        for count in counts:
+            print(shifts_int128(a, count))
+    for count in outside:
+        match control.recover(shifts_int128, values[2], count):
+            case Ok(value):
+                print(value)
+            case Err(trap):
+                print(trap.message)
+
+
+def ops_uint128(a: uint128, b: uint128) -> str:
+    first = f"{a.wrapping_add(b)} {a.wrapping_sub(b)} {a.wrapping_mul(b)}"
+    return f"{first} {a.saturating_add(b)} {a.saturating_sub(b)} {a.saturating_mul(b)}"
+
+
+def shifts_uint128(a: uint128, count: uint128) -> str:
+    return f"{a.wrapping_shl(count)} {a.wrapping_shr(count)} {a.saturating_shl(count)} {a.saturating_shr(count)}"
+
+
+def all_uint128():
+    values: list[uint128] = [0, 1, 3, 7, 113427455640312821154458202477256070485, 340282366920938463463374607431768211454, 340282366920938463463374607431768211455]
+    counts: list[uint128] = [0, 1, 64, 127]
+    outside: list[uint128] = [128, 1099511627776]
+    print("uint128")
+    for a in values:
+        for b in values:
+            print(ops_uint128(a, b))
+        for count in counts:
+            print(shifts_uint128(a, count))
+    for count in outside:
+        match control.recover(shifts_uint128, values[2], count):
+            case Ok(value):
+                print(value)
+            case Err(trap):
+                print(trap.message)
+
+
+def main():
+    all_int8()
+    all_int16()
+    all_int32()
+    all_int64()
+    all_uint8()
+    all_uint16()
+    all_uint32()
+    all_uint64()
+    all_int128()
+    all_uint128()

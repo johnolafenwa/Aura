@@ -249,7 +249,7 @@ unsafe fn expect_result_ok_payload(value: *mut OpaqueValue) -> *mut OpaqueValue 
 /// backend's active-member projection spelling.
 unsafe fn expect_optional_payload(value: *mut OpaqueValue) -> *mut OpaqueValue {
     let member_index = match unsafe { cloned_value(value) } {
-        Value::Union(union) if !matches!(union.payload, Value::Unit) => union.member_index,
+        Value::Union(union) if !matches!(*union.payload, Value::Unit) => union.member_index,
         other => panic!("expected a present `T | None` value, found {other:?}"),
     };
     let projection = format!("__union_payload_{member_index}");

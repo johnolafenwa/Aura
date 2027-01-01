@@ -1,0 +1,23 @@
+# The endpoints of a counted loop are read once, so the body may write to
+# the list a length came from.
+
+class Contact:
+    points: list[int64]
+    weight: int64
+
+
+def solve(contacts: mut list[Contact]):
+    for k in range(contacts[0].points.len()):
+        contacts[0].points[k] += 5
+    for k in range(contacts[1].weight, contacts[1].points.len()):
+        contacts[1].points[k] = contacts[0].points[k - 1]
+        contacts[1].weight += 1
+    for k in range(0, len(contacts[1].points), 2):
+        contacts[1].points.append(k)
+
+
+def main():
+    mut contacts = [Contact(points=[1, 2, 3], weight=0), Contact(points=[7, 8, 9], weight=1)]
+    solve(contacts)
+    for contact in contacts:
+        print(f"{contact.points} {contact.weight}")

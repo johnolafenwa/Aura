@@ -1628,6 +1628,20 @@ fn a_function_nothing_reaches_weighs_nothing_in_the_split() {
         defining_unit(&partition, &module, "caller"),
         defining_unit(&partition, &module, "callee")
     );
+    // The passes never see it, since they would only drop it.
+    let context = Context::create();
+    let machine = super::host_target_machine().expect("the host has a machine");
+    let lowered = module
+        .lower_unit(&context, &machine, &partition, 0)
+        .expect("the unit should lower");
+    let blocks = |name: &str| {
+        lowered
+            .get_function(name)
+            .map_or(0, |function| function.count_basic_blocks())
+    };
+    assert_eq!(blocks("unreached"), 0);
+    assert_ne!(blocks("caller"), 0);
+    assert_ne!(blocks("callee"), 0);
 }
 
 #[test]
@@ -2767,8 +2781,9 @@ fn a_function_whose_one_call_a_loop_copy_doubled_is_inlined() {
     module.inline_calls_copied_with_their_loops();
     assert!(module.functions[callee.0 as usize].inline);
 
+    // The loop's two versions call it. The thunk is left out.
     let before = ir(&module);
-    assert_eq!(before.matches("call i64 @callee").count(), 3, "{before}");
+    assert_eq!(before.matches("call i64 @callee").count(), 2, "{before}");
     let after = optimized_ir(&module);
     assert!(!after.contains("@callee"), "{after}");
 }
