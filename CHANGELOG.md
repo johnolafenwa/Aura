@@ -7,6 +7,14 @@ in this file.
 
 ## Unreleased
 
+- `Array[float32].matmul` is much faster, with AVX-512, AVX2 and NEON
+  kernels and threads that also share a single row. On four cores with
+  AVX-512, two 1024 by 1024 matrices take 5 ms against 94 ms in 0.19.
+- **Changed:** a `float32` `matmul` now rounds each product and its addition
+  once, together. The last digits can differ from 0.19 and from a
+  hand-written loop. They are the same on every CPU and any number of
+  threads. `float64` products do not change. An x86-64 CPU without FMA
+  computes `float32` products about ten times slower than before.
 - `examples/packages/inflate` unpacks gzip and zip files, and `aura verify
   --strict` proves that no input can crash it or make it read out of bounds.
   The proof does not cover correct output, which tests compare with zlib. See
