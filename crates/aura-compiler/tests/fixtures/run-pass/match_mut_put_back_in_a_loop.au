@@ -1,0 +1,144 @@
+# A loop puts a `match mut` payload back on every pass. The build never ended,
+# because the loan check named payloads of payloads without limit.
+from sync import Mutex
+
+enum E:
+    N(n: int64)
+    T(a: int64, b: int64)
+    S(text: str)
+    L(items: list[int64])
+    P(pair: indirect Pair)
+    I(inner: indirect Pair, k: int64)
+    Z
+
+class Pair:
+    x: int64
+    left: E
+    right: E
+
+class Holder:
+    e: E
+    p: Pair
+    n: int64
+
+class Gate:
+    id: int64
+    def __enter__(mut self):
+        print(self.id)
+    def __exit__(mut self) -> Result[None, str]:
+        if self.id == 4:
+            return Result.Err("gate")
+        return Result.Ok(None)
+
+def step(k: int64) -> Result[int64, str]:
+    if k % 5 == 4:
+        return Result.Err("step")
+    return Result.Ok(k)
+
+def add(n: mut int64, k: int64) -> Result[int64, str]:
+    n += k
+    if k % 5 == 3:
+        return Result.Err("add")
+    return Result.Ok(k)
+
+def yes(k: int64) -> bool:
+    return k % 2 == 0
+
+def show_pair(p: Pair) -> str:
+    return f"[{p.x} {show(p.left)} {show(p.right)}]"
+
+def show(e: E) -> str:
+    match e:
+        case E.N(n):
+            return f"N{n}"
+        case E.T(a, b):
+            return f"T{a},{b}"
+        case E.S(text):
+            return f"S{text}"
+        case E.L(items):
+            mut out = "L"
+            for i, v in enumerate(items):
+                if i > 0:
+                    out += ","
+                out += f"{v}"
+            return out + ";"
+        case E.P(pair):
+            return "P" + show_pair(pair)
+        case E.I(inner, k):
+            return f"I{k}" + show_pair(inner)
+        case E.Z:
+            return "Z"
+
+def f1(top: mut E, k: int64) -> Result[int64, str]:
+    lk = Mutex(k)
+    match mut top:
+        case E.I(inner25, k26) if yes(k + 4) or yes(k + 7):
+            if k26 > 8:
+                return Result.Ok(5)
+            for i27 in range(2):
+                print(i27)
+                match mut inner25.right:
+                    case E.N(n29):
+                        if yes(k + 5):
+                            _ = try add(k26, (k + 8))
+                        if k26 > 4:
+                            return Result.Err("r")
+                        b30 = yes(k + 1) and yes(k + 1)
+                        print(b30)
+                        if yes(k + 7):
+                            k26 = 1
+                        n29 += (k + 8)
+                    case E.Z:
+                        _ = try add(k26, (k + 6))
+                        if k26 > 7:
+                            return Result.Ok(6)
+                        if yes(k + 0):
+                            if k26 > 3:
+                                return Result.Err("r")
+                        else:
+                            if k26 > 1:
+                                if yes(k + 1) and yes(k + 5):
+                                    break
+                    case E.P(pair31):
+                        if yes(k + 4):
+                            continue
+                        k26 = 8
+                        k26 += 1
+                    case E.S(text32):
+                        if yes(k + 4) and yes(k + 7):
+                            break
+                        if yes(k + 3) and yes(k + 4):
+                            continue
+                        text32 += "z"
+                        if yes(k + 9):
+                            return Result.Err("r")
+                        b33 = yes(k + 5) and yes(k + 3)
+                        print(b33)
+                    case _:
+                        print("other")
+                if inner25.x > 6:
+                    break
+        case E.N(n34) if yes(k + 7):
+            pass
+        case E.Z:
+            pass
+        case E.T(a35, b36):
+            pass
+        case E.S(text37):
+            pass
+        case _:
+            print("other")
+    pass
+    return Result.Ok(0)
+
+def main():
+    mut m38 = E.I(Pair(x=6, left=E.I(Pair(x=8, left=E.P(Pair(x=3, left=E.S("a"), right=E.S("a"))), right=E.I(Pair(x=1, left=E.N(2), right=E.Z), 0)), 2), right=E.T(2, 9)), 7)
+    print(f1(m38, 2).is_ok())
+    print(show(m38))
+    mut m39 = E.P(Pair(x=9, left=E.S("a"), right=E.I(Pair(x=5, left=E.L([1, 3, 6]), right=E.I(Pair(x=8, left=E.T(2, 8), right=E.N(8)), 7)), 5)))
+    print(f1(m39, 3).is_ok())
+    print(show(m39))
+    mut m40 = E.T(1, 1)
+    print(f1(m40, 6).is_ok())
+    print(show(m40))
+

@@ -140,6 +140,26 @@ worked. The others, with what they had in common:
   read made the key as `(int64, int64)`; writes and `get` did not. The key of a
   read now takes the dictionary's type too.
 
+## Builds That Never Ended, and Loops Left Early in a `match mut` Arm
+
+Found by the random `match mut` programs of another session.
+
+- The loan check records which places a value borrows. A `match mut` in a loop
+  builds its value again from payloads borrowed out of the place it matched and
+  stores it back. The check then recorded that the place borrows its own
+  payload, on the next pass the payload of that payload, and so on without end.
+  A store that puts a place's own parts back now leaves the record as it was.
+  The same held for a store through a loan, as in a `match mut` of a loop's
+  element in an arm of an outer `match mut`.
+- `for i in mut items: i += try step(i)`, where `items` is a payload of an open
+  `match mut` arm, and `return` in such a loop, failed in `aura run` and
+  `aura build`. The exit stored the arm while the loop still held `items`. An
+  exit now ends the loans an arm opened before it stores the arm. The error
+  edge of such a `try` leaves the function by itself, as it does under a lock.
+
+Checked with about 100 random programs of that generator against its Python
+model, run and built, half of them with `return` in the loops.
+
 ## The Build That Did Not End
 
 LLVM inlines a function the compiler marked at every call, whatever its size,
