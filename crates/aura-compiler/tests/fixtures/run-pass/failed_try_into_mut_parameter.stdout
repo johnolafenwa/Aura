@@ -1,0 +1,19 @@
+Result.Ok(State(entries=[entry 1]))
+Result.Err(bad state)
+Result.Err(bad state)
+State(entries=[old])
+Result.Err(bad state)
+State(entries=[old])
+Result.Err(bad names)
+State(entries=[old])
+Result.Err(bad state)
+State(entries=[entry 1, added])
+Result.Ok(None)
+State(entries=[entry 1])
+Result.Ok(None)
+State(entries=[name 1])
+Result.Err(bad text)
+[name 1]
+text of size 1
+Shape.Named(text of size 1)
+1
