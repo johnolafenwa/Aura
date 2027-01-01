@@ -1,0 +1,16 @@
+class Note:
+    size: int64
+
+
+def change(notes: mut list[Note]) -> int64:
+    notes.append(Note(size=5))
+    return len(notes)
+
+
+def total(note: Note, more: int64) -> int64:
+    return note.size + more
+
+
+def main():
+    mut notes = [Note(size=1)]
+    print(total(notes[0], change(notes)))

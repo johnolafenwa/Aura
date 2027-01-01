@@ -1,0 +1,18 @@
+import names_like_modules_support.source as source
+
+
+class Parser:
+    anchor: int64
+
+    def parse(self) -> int64:
+        return self.anchor
+
+
+def measure(source: Parser) -> int64:
+    return source.parse() + source.anchor
+
+
+public def parse(text: str) -> int64:
+    parser = Parser(anchor=len(text))
+    extra = 1 if source.anchor(text) else 0
+    return parser.parse() + measure(parser) + extra

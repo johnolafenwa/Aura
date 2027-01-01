@@ -1945,6 +1945,9 @@ struct FunctionChecker<'a> {
     type_params: BTreeMap<String, ()>,
     type_param_bounds: BTreeMap<String, Vec<TraitBound>>,
     implicit_borrowed_params: BTreeMap<String, Type>,
+    /// The parameters in scope that hide an imported module of the same name.
+    /// A parameter may reuse such a name; no other binding may.
+    params_hiding_modules: Rc<RefCell<BTreeSet<String>>>,
     active_match_borrow_places: Rc<RefCell<Vec<ActiveMatchBorrow>>>,
     /// Collection places a `for ... in mut` loop holds exclusively while its
     /// body is checked, with the iterable's span.
@@ -3240,6 +3243,7 @@ impl<'a> FunctionChecker<'a> {
             type_params: BTreeMap::new(),
             type_param_bounds: BTreeMap::new(),
             implicit_borrowed_params: BTreeMap::new(),
+            params_hiding_modules: Default::default(),
             active_match_borrow_places: Rc::new(RefCell::new(Vec::new())),
             mutable_iteration_places: Rc::new(RefCell::new(Vec::new())),
             loop_exits: Rc::new(RefCell::new(Vec::new())),
@@ -3299,6 +3303,7 @@ impl<'a> FunctionChecker<'a> {
             type_params: self.type_params.clone(),
             type_param_bounds: self.type_param_bounds.clone(),
             implicit_borrowed_params: self.implicit_borrowed_params.clone(),
+            params_hiding_modules: Rc::clone(&self.params_hiding_modules),
             active_match_borrow_places: self.active_match_borrow_places.clone(),
             mutable_iteration_places: self.mutable_iteration_places.clone(),
             loop_exits: self.loop_exits.clone(),
@@ -3352,6 +3357,7 @@ impl<'a> FunctionChecker<'a> {
             type_params,
             type_param_bounds,
             implicit_borrowed_params: self.implicit_borrowed_params.clone(),
+            params_hiding_modules: Rc::clone(&self.params_hiding_modules),
             active_match_borrow_places: self.active_match_borrow_places.clone(),
             mutable_iteration_places: self.mutable_iteration_places.clone(),
             loop_exits: self.loop_exits.clone(),
@@ -3401,6 +3407,7 @@ impl<'a> FunctionChecker<'a> {
             type_params: self.type_params.clone(),
             type_param_bounds: self.type_param_bounds.clone(),
             implicit_borrowed_params: self.implicit_borrowed_params.clone(),
+            params_hiding_modules: Rc::clone(&self.params_hiding_modules),
             active_match_borrow_places: self.active_match_borrow_places.clone(),
             mutable_iteration_places: self.mutable_iteration_places.clone(),
             loop_exits: self.loop_exits.clone(),
@@ -3450,6 +3457,7 @@ impl<'a> FunctionChecker<'a> {
             type_params: self.type_params.clone(),
             type_param_bounds: self.type_param_bounds.clone(),
             implicit_borrowed_params: self.implicit_borrowed_params.clone(),
+            params_hiding_modules: Rc::clone(&self.params_hiding_modules),
             active_match_borrow_places: self.active_match_borrow_places.clone(),
             mutable_iteration_places: self.mutable_iteration_places.clone(),
             loop_exits: self.loop_exits.clone(),
@@ -3512,6 +3520,13 @@ impl<'a> FunctionChecker<'a> {
             })
             .map(|((param, ty), _)| (param.name.clone(), ty.clone()))
             .collect();
+        self.params_hiding_modules = Rc::new(RefCell::new(
+            params
+                .iter()
+                .filter(|param| self.visible_modules().contains_key(&param.name))
+                .map(|param| param.name.clone())
+                .collect(),
+        ));
         self
     }
 

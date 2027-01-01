@@ -1,0 +1,13 @@
+# This module does not import `source`, so the name means nothing here but
+# the parameter and the local it declares.
+public class Heading:
+    public anchor: str
+
+
+public def label(source: Heading) -> str:
+    return source.anchor.clone()
+
+
+public def double_label(text: str) -> str:
+    source = Heading(anchor=text.clone())
+    return source.anchor + source.anchor

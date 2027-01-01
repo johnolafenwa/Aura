@@ -177,6 +177,29 @@ with "unknown name", so they never reached a build.
   enum, and so does a generic enum of the program. With several such members
   the error is `AU2011` and says how to name one.
 
+## Names That Are Also a Module's Name
+
+Found by 30 more programs of the benchmark suite, 2027-01-01.
+
+- `def label(source: Heading)` read `source.anchor` as the function `anchor` of
+  a module `source`. A parameter now hides a module of its name, in functions,
+  methods, local functions and lambdas.
+- The same happened in a module that does not import `source`, when the
+  program's entry file does. The entry file's imports no longer reach into
+  other modules.
+- `parser = Parser(...)` in the module `parser`, followed by `parser.parse()`,
+  made the compiler panic: lowering took the local for the module itself.
+
+## An Element Lent While Its List Changes
+
+`size(notes[0], change(notes))`, where `change` takes `mut list[Note]`, passed
+the check, stopped in `aura run` and did not build. `notes[0].text`, a field and
+a whole list in the same position were refused already. The element now is too,
+with `AU3002`. A Copy element is read out first and stays allowed, and so does
+an element written after the call that changes the list. An element passed as
+`mut` failed the same way; it is refused only when what holds it changes, since
+`put(rows[0], rows[0].pop())` works.
+
 ## The Build That Did Not End
 
 LLVM inlines a function the compiler marked at every call, whatever its size,

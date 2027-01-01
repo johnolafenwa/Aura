@@ -1,0 +1,48 @@
+# A parameter may have the name of an imported module, and a module may use
+# the name of a module that only another file imports.
+import names_like_modules_support.draft as draft
+import names_like_modules_support.parser as parser
+import names_like_modules_support.source as source
+
+
+class Heading:
+    anchor: int64
+
+    def size(self) -> int64:
+        return self.anchor
+
+    def add(self, source: Heading) -> int64:
+        return source.size() + source.anchor + self.anchor
+
+
+def raise_by(source: mut Heading, by: int64):
+    requires by > 0
+    ensures source.anchor > old(source.anchor)
+    source.anchor += by
+
+
+def kind(source: source.Kind) -> int64:
+    return source.anchor
+
+
+def apply(number: int64, source: def(int64) -> int64) -> int64:
+    return source(number)
+
+
+def main():
+    mut heading = Heading(anchor=4)
+    raise_by(heading, 1)
+    print(heading.add(Heading(anchor=2)))
+    print(kind(source.Kind(anchor=8)))
+    print(apply(2, lambda source: source * 2))
+    field = lambda (source: Heading) -> int64: source.anchor
+    print(field(heading))
+
+    def local(source: Heading) -> int64:
+        return source.size() + source.anchor
+
+    print(local(heading))
+    print(source.anchor(""))
+    print(draft.label(draft.Heading(anchor="text")))
+    print(draft.double_label("ab"))
+    print(parser.parse("abc"))

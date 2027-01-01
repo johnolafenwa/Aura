@@ -1,0 +1,64 @@
+# Arguments are evaluated in the order they are written: an element selected
+# after a call that changes its list is lent from the changed list.
+class Note:
+    size: int64
+
+
+class Shelf:
+    notes: list[Note]
+    spare: list[Note]
+
+
+def change(notes: mut list[Note]) -> int64:
+    notes.append(Note(size=5))
+    return len(notes)
+
+
+def total(more: int64, note: Note) -> int64:
+    return note.size + more
+
+
+def read(number: int64, more: int64) -> int64:
+    return number + more
+
+
+def scaled(weight: float64, factor: float64) -> float64:
+    return weight * factor
+
+
+def raise_first(weights: mut Array[float64]) -> float64:
+    weights[0] = 9.0
+    return 2.0
+
+
+def measure(row: list[int64], number: int64) -> int64:
+    return len(row) * 10 + number
+
+
+def refill(row: mut list[int64], number: int64) -> int64:
+    row.append(number)
+    return len(row)
+
+
+def main():
+    mut notes = [Note(size=1)]
+    print(total(change(notes), notes[0]))
+    print(total(change(notes), notes[2]))
+    print(total(note=notes[1], more=len(notes)))
+    print(total(change(notes), notes[3] if len(notes) > 3 else notes[0]))
+
+    # A number is copied out before the next argument, and another field is
+    # another place.
+    mut numbers = [4, 2]
+    print(read(numbers[0], numbers.pop()))
+    mut weights = Array[float64].zeros([2])
+    weights[0] = 1.5
+    print(scaled(weights[0], raise_first(weights)))
+    mut shelf = Shelf(notes=[Note(size=1)], spare=[])
+    print(total(note=shelf.notes[0], more=change(shelf.spare)))
+
+    # A `mut` element may be changed itself while the arguments are built.
+    mut rows = [[1, 5], [2, 3]]
+    print(refill(rows[0], rows[0].pop()))
+    print(measure(rows[1], rows[0].pop()))
+    print(rows)

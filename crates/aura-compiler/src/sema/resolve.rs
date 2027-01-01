@@ -62,12 +62,16 @@ pub(super) fn validate_type_params(
 }
 
 impl<'a> FunctionChecker<'a> {
-    pub(super) fn seed_imported_modules(&self, locals: &mut HashMap<String, LocalBinding>) {
-        let imported_modules = self
-            .current_module_namespace()
+    /// The modules the checked module imports, by the name it gives them. The
+    /// imports of the program's entry file mean nothing in another module.
+    pub(super) fn visible_modules(&self) -> &BTreeMap<String, SharedNamespace> {
+        self.current_module_namespace()
             .map(|namespace| &namespace.imported_modules)
-            .unwrap_or(self.imported_modules);
-        for (name, namespace) in imported_modules {
+            .unwrap_or(self.imported_modules)
+    }
+
+    pub(super) fn seed_imported_modules(&self, locals: &mut HashMap<String, LocalBinding>) {
+        for (name, namespace) in self.visible_modules() {
             locals.insert(
                 name.clone(),
                 LocalBinding {
@@ -175,10 +179,10 @@ impl<'a> FunctionChecker<'a> {
 
     pub(super) fn infer_module_path(&self, expr: &Expr) -> Option<String> {
         match &expr.kind {
+            ExprKind::Name(name) if self.params_hiding_modules.borrow().contains(name) => None,
             ExprKind::Name(name) => self
-                .current_module_namespace()
-                .and_then(|namespace| namespace.imported_modules.get(name))
-                .or_else(|| self.imported_modules.get(name))
+                .visible_modules()
+                .get(name)
                 .map(|namespace| namespace.path.clone()),
             ExprKind::Specialize { expr, .. } => self.infer_module_path(expr),
             ExprKind::Member { object, field } => {

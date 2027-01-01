@@ -2345,9 +2345,10 @@ impl<'a> FunctionChecker<'a> {
         match &grouped_specialized_expr(expr).kind {
             ExprKind::Name(name) => {
                 let imported = if owner_module == self.module_name {
-                    self.current_module_namespace()
-                        .map(|namespace| &namespace.imported_modules)
-                        .unwrap_or(self.imported_modules)
+                    if self.params_hiding_modules.borrow().contains(name) {
+                        return None;
+                    }
+                    self.visible_modules()
                 } else {
                     &self.module_registry.get(owner_module)?.imported_modules
                 };
@@ -4505,6 +4506,74 @@ impl<'a> FunctionChecker<'a> {
         ));
         self.collect_expr_place_reads(expr, locals_before, value_label, &mut later_accesses);
         self.reject_retained_access_overlap(retained, &later_accesses)
+    }
+
+    /// Adds the elements `expr` lends to a parameter: `notes[0]`, in either
+    /// arm of a conditional too. A Copy element is read out, and an element of
+    /// an `Array` or a `fixed` array is no place, so nothing stays lent.
+    pub(super) fn collect_lent_elements(
+        &self,
+        expr: &Expr,
+        locals: &HashMap<String, LocalBinding>,
+        passing: ReceiverKind,
+        label: &str,
+        elements: &mut Vec<BorrowedCallPlace>,
+    ) {
+        match &expr.kind {
+            ExprKind::Group(inner) => {
+                self.collect_lent_elements(inner, locals, passing, label, elements)
+            }
+            ExprKind::Conditional {
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                for arm in [then_expr, else_expr] {
+                    self.collect_lent_elements(arm, locals, passing, label, elements);
+                }
+            }
+            ExprKind::Index { .. } if passing != ReceiverKind::Value => {
+                let Some(path) = self.borrow_call_place(expr) else {
+                    return;
+                };
+                if let Ok(Some(ty)) = self.place_path_type(&path, locals, expr.span) {
+                    if !self.is_copy_type(&ty) {
+                        elements.push(BorrowedCallPlace {
+                            path,
+                            passing,
+                            param_name: label.to_string(),
+                            origin_span: expr.span,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Refuses `size(notes[0], change(notes))`: the element is lent to the
+    /// call already, and the list may move or drop it. An element passed as
+    /// `mut` may still be changed itself, as in `put(rows[0], rows[0].pop())`,
+    /// because that leaves it where it is.
+    pub(super) fn reject_change_around_lent_elements(
+        &self,
+        elements: &[BorrowedCallPlace],
+        later: &[BorrowedCallPlace],
+    ) -> Result<()> {
+        for change in later {
+            if change.passing == ReceiverKind::Borrow {
+                continue;
+            }
+            for element in elements {
+                if element.passing == ReceiverKind::Borrow || change.path.holds(&element.path) {
+                    self.reject_retained_access_overlap(
+                        std::slice::from_ref(element),
+                        std::slice::from_ref(change),
+                    )?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn reject_retained_access_overlap(

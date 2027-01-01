@@ -539,3 +539,39 @@ fn an_argument_sees_the_names_it_binds_itself() {
         ),
     ]);
 }
+
+#[test]
+fn an_element_lent_to_a_call_keeps_its_collection_from_changing() {
+    assert_rejected(&[
+        (
+            "an element before the change",
+            "AU3002 cannot mutably borrow `notes` while `notes[0]`",
+            include_str!("../../tests/fixtures/check-fail/element_lent_while_list_changes.au"),
+        ),
+        (
+            "a `mut` element whose list changes",
+            "AU3002 cannot mutably borrow `rows` while `rows[0]`",
+            "def put(row: mut list[int64], value: int64) -> int64:\n    row.append(value)\n    return len(row)\n\ndef size(row: list[int64], value: int64) -> int64:\n    return len(row) + value\n\ndef drop(rows: mut list[list[int64]]) -> int64:\n    _ = rows.pop()\n    return 1\n\ndef main():\n    mut rows = [[1, 5], [2]]\n    print(put(rows[0], drop(rows)))\n",
+        ),
+        (
+            "a shared element that changes",
+            "AU3002 cannot mutably borrow `rows[0]` while `rows[0]`",
+            "def put(row: mut list[int64], value: int64) -> int64:\n    row.append(value)\n    return len(row)\n\ndef size(row: list[int64], value: int64) -> int64:\n    return len(row) + value\n\ndef drop(rows: mut list[list[int64]]) -> int64:\n    _ = rows.pop()\n    return 1\n\ndef main():\n    mut rows = [[1, 5], [2]]\n    print(size(rows[0], rows[0].pop()))\n",
+        ),
+        (
+            "an entry of a dict",
+            "AU3002 cannot mutably borrow `sizes` while `sizes[\"a\"]`",
+            "def grow(sizes: mut dict[str, str]) -> str:\n    sizes[\"b\"] = \"c\"\n    return \"d\"\n\ndef join(left: str, right: str) -> str:\n    return left + right\n\ndef main():\n    mut sizes = {\"a\": \"b\"}\n    print(join(sizes[\"a\"], grow(sizes)))\n",
+        ),
+    ]);
+    assert_accepted(&[
+        (
+            "an element after the change",
+            include_str!("../../tests/fixtures/run-pass/element_read_after_list_changes.au"),
+        ),
+        (
+            "a `mut` element that changes itself, and another element",
+            "def put(row: mut list[int64], value: int64) -> int64:\n    row.append(value)\n    return len(row)\n\ndef size(row: list[int64], value: int64) -> int64:\n    return len(row) + value\n\ndef drop(rows: mut list[list[int64]]) -> int64:\n    _ = rows.pop()\n    return 1\n\ndef main():\n    mut rows = [[1, 5], [2]]\n    print(put(rows[0], rows[0].pop()))\n    print(size(rows[1], rows[0].pop()))\n",
+        ),
+    ]);
+}

@@ -233,6 +233,12 @@ impl PlacePath {
         }
     }
 
+    /// Whether `part` is a place inside this one, such as `b.notes[0]` inside
+    /// `b.notes` and `b`.
+    pub(super) fn holds(&self, part: &Self) -> bool {
+        self.projections.0.len() < part.projections.0.len() && self.overlaps(part)
+    }
+
     pub(super) fn is_root(&self) -> bool {
         self.projections.0.is_empty()
     }

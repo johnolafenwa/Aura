@@ -15094,21 +15094,30 @@ impl<'a> Lowerer<'a> {
 
     fn infer_module_path(&self, expr: &Expr) -> Option<String> {
         match &expr.kind {
-            ExprKind::Name(name) => self
-                .current_module_namespace()
-                .and_then(|namespace| namespace.imported_modules.get(name))
-                .or_else(|| self.program.imported_modules.get(name))
-                .map(|namespace| namespace.path.clone())
-                .or_else(|| {
-                    // Builtin declarations retain their public qualified
-                    // spelling in default expressions (for example,
-                    // `process.pipe()`). A hidden default function is lowered
-                    // in that builtin's own namespace, where the module is not
-                    // also present as an import of itself.
-                    self.current_module_namespace()
-                        .filter(|namespace| namespace.path == *name)
-                        .map(|namespace| namespace.path.clone())
-                }),
+            // A local or a parameter hides a module of the same name.
+            ExprKind::Name(name)
+                if self
+                    .local_types
+                    .get(&self.render_local_name(name))
+                    .is_some_and(|ty| !matches!(ty, Type::Module(_))) =>
+            {
+                None
+            }
+            ExprKind::Name(name) => match self.current_module_namespace() {
+                Some(current) => current.imported_modules.get(name),
+                None => self.program.imported_modules.get(name),
+            }
+            .map(|namespace| namespace.path.clone())
+            .or_else(|| {
+                // Builtin declarations retain their public qualified
+                // spelling in default expressions (for example,
+                // `process.pipe()`). A hidden default function is lowered
+                // in that builtin's own namespace, where the module is not
+                // also present as an import of itself.
+                self.current_module_namespace()
+                    .filter(|namespace| namespace.path == *name)
+                    .map(|namespace| namespace.path.clone())
+            }),
             ExprKind::Specialize { expr, .. } => self.infer_module_path(expr),
             ExprKind::Group(inner) => self.infer_module_path(inner),
             ExprKind::Member { object, field } => {

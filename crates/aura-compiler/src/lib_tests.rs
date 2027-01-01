@@ -4707,6 +4707,18 @@ fn programs_the_checker_accepted_but_lowering_refused_run() {
     }
 }
 
+/// A parameter or a local with the name of a module means the binding, in the
+/// entry file and in modules it imports.
+#[test]
+fn a_binding_with_the_name_of_a_module_is_not_the_module() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run-pass");
+    let output = run_path(&fixtures.join("names_like_modules.au")).expect("the program runs");
+    assert_eq!(
+        output.stdout.replace("\r\n", "\n"),
+        include_str!("../tests/fixtures/run-pass/names_like_modules.stdout").replace("\r\n", "\n"),
+    );
+}
+
 #[test]
 fn a_for_invariant_that_ignores_the_target_is_checked_when_the_loop_runs_out() {
     let failed = run_source(include_str!(

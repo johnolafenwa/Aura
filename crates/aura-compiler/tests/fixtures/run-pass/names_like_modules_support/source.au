@@ -1,0 +1,6 @@
+public class Kind:
+    public anchor: int64
+
+
+public def anchor(text: str) -> bool:
+    return text != ""

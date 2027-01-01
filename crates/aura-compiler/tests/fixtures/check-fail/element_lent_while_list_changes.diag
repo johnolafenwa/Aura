@@ -1,0 +1,7 @@
+error[AU3002]: cannot mutably borrow `notes` while `notes[0]` remains shared-borrowed by the parameter `note`
+ --> crates/aura-compiler/tests/fixtures/check-fail/element_lent_while_list_changes.au:16:34
+   |
+16 |     print(total(notes[0], change(notes)))
+   |                                  ^
+  = related crates/aura-compiler/tests/fixtures/check-fail/element_lent_while_list_changes.au:16:17: shared access for the parameter `note` begins here
+  = help: call `.clone()` before the expression when an independent value is intended, or perform the mutation in a separate statement first

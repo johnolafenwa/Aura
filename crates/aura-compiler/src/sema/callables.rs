@@ -1020,7 +1020,29 @@ impl<'a> FunctionChecker<'a> {
         self.collection_callback_return_type("Array", "map", callback, element_ty, locals)
     }
 
+    /// Checks the defaults where they are evaluated, outside the function:
+    /// a parameter does not hide a module there.
     pub(super) fn check_param_defaults(
+        &self,
+        params: &[Param],
+        type_param_scope: &BTreeMap<String, ()>,
+        self_type: Option<&Type>,
+        allow_defaults: bool,
+        owner: &str,
+    ) -> Result<()> {
+        let hidden = self.params_hiding_modules.take();
+        let result = self.check_param_defaults_outside(
+            params,
+            type_param_scope,
+            self_type,
+            allow_defaults,
+            owner,
+        );
+        self.params_hiding_modules.replace(hidden);
+        result
+    }
+
+    fn check_param_defaults_outside(
         &self,
         params: &[Param],
         type_param_scope: &BTreeMap<String, ()>,
@@ -1511,6 +1533,24 @@ impl<'a> FunctionChecker<'a> {
     }
 
     pub(super) fn type_of_lambda(
+        &self,
+        request: LambdaTypingRequest<'_>,
+        locals: &mut HashMap<String, LocalBinding>,
+    ) -> Result<Type> {
+        let outer = self.params_hiding_modules.borrow().clone();
+        self.params_hiding_modules.borrow_mut().extend(
+            request
+                .params
+                .iter()
+                .filter(|param| self.visible_modules().contains_key(&param.name))
+                .map(|param| param.name.clone()),
+        );
+        let result = self.type_of_lambda_in_scope(request, locals);
+        *self.params_hiding_modules.borrow_mut() = outer;
+        result
+    }
+
+    fn type_of_lambda_in_scope(
         &self,
         request: LambdaTypingRequest<'_>,
         locals: &mut HashMap<String, LocalBinding>,
@@ -3416,6 +3456,7 @@ impl<'a> FunctionChecker<'a> {
 
         let mut source_order_accesses = seeded_borrowed_places.clone();
         let mut branch_only_accesses: Vec<BorrowedCallPlace> = Vec::new();
+        let mut lent_elements = Vec::new();
         for source_argument in args {
             let Some(index) = resolved_args.iter().position(|(argument, _, _, _)| {
                 argument.is_some_and(|argument| std::ptr::eq(argument, source_argument))
@@ -3423,6 +3464,7 @@ impl<'a> FunctionChecker<'a> {
                 continue;
             };
             self.reject_retained_access_overlap(&source_order_accesses, &resolved_args[index].2)?;
+            self.reject_change_around_lent_elements(&lent_elements, &resolved_args[index].3)?;
             let mut point_reads = Vec::new();
             self.collect_expr_place_reads(
                 &source_argument.value,
@@ -3431,6 +3473,13 @@ impl<'a> FunctionChecker<'a> {
                 &mut point_reads,
             );
             let label = format!("parameter `{}`", param_decls[index].name);
+            self.collect_lent_elements(
+                &source_argument.value,
+                locals,
+                param_passings[index],
+                &label,
+                &mut lent_elements,
+            );
             let mut direct_accesses = Vec::new();
             self.collect_result_place_accesses(
                 &source_argument.value,
