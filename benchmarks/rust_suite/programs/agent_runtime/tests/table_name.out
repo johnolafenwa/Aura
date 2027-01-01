@@ -1,0 +1,6 @@
+r1 done time=3 steps=1 tokens=0 records=4 state=d324dec285b108eb
+  result 1
+log r1 records=4 dropped=0
+r1 diverged time=4 steps=1 tokens=0 records=2 state=f8a2e8a9fb8535ad
+  record 2
+runs=2 records=6 tools=1 models=0 chunks=0 tokens=0

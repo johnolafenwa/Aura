@@ -1,0 +1,198 @@
+# Segment files with chunks of points, SPEC.md section 12.
+import binary
+import fs
+from binary import Cursor
+from faults import Fault
+from faults import stored
+from points import CHUNK
+from points import Points
+from points import Summary
+from points import append_chunk
+from points import empty_summary
+from points import read_chunk
+from points import summary_of
+from runs import Part
+
+OPENING: str = "XTSEG001"
+CLOSING: str = "XTSEGEND"
+# The bytes after the footer: its length, its checksum and the closing text.
+TRAILER: int64 = 16
+
+
+public class Entry:
+    """A chunk and what the footer says about it."""
+    public run: int64
+    public metric: str
+    public part: Part
+    public facts: Summary
+
+
+# Writing.
+
+
+public class SegmentWriter:
+    """The bytes of a segment that is being made."""
+    public number: int64
+    data: list[uint8]
+    public entries: list[Entry]
+    public points: int64
+
+    public def add(mut self, run: int64, metric: str, points: Points):
+        """Adds points of a series, in chunks."""
+        count = points.len()
+        mut start = 0
+        while start < count:
+            invariant 0 <= start
+            decreases count - start
+            end = min(start + CHUNK, count)
+            self.add_chunk(run, metric, points.part(start, end))
+            start = end
+
+    def add_chunk(mut self, run: int64, metric: str, points: Points):
+        mut body: list[uint8] = []
+        append_chunk(body, points)
+        part = Part(
+            segment=self.number,
+            offset=len(self.data),
+            length=len(body),
+            checksum=binary.crc32(body, 0) as int64,
+        )
+        self.entries.append(
+            Entry(run=run, metric=metric.clone(), part=part, facts=summary_of(points))
+        )
+        self.points += points.len()
+        self.data.extend(body)
+
+    public def bytes(self) -> list[uint8]:
+        """The whole file."""
+        mut footer: list[uint8] = []
+        binary.append_count(footer, len(self.entries))
+        for entry in self.entries:
+            append_entry(footer, entry)
+        mut file = self.data.copy()
+        file.extend(footer.copy())
+        binary.append_u32(file, len(footer))
+        binary.append_u32(file, binary.crc32(footer, 0) as int64)
+        file.extend(CLOSING.to_bytes())
+        return file
+
+
+public def new_segment(number: int64) -> SegmentWriter:
+    return SegmentWriter(number=number, data=OPENING.to_bytes(), entries=[], points=0)
+
+
+def append_entry(footer: mut list[uint8], entry: Entry):
+    facts = entry.facts
+    binary.append_count(footer, entry.run)
+    binary.append_string(footer, entry.metric)
+    binary.append_count(footer, entry.part.length)
+    binary.append_u32(footer, entry.part.checksum)
+    binary.append_count(footer, facts.count)
+    binary.append_count(footer, facts.nans)
+    binary.append_count(footer, facts.first_step)
+    binary.append_count(footer, facts.last_step)
+    if facts.values() > 0:
+        binary.append_count(footer, facts.first_value)
+        binary.append_count(footer, facts.last_value)
+        binary.append_zigzag(footer, facts.first)
+        binary.append_zigzag(footer, facts.last)
+        binary.append_zigzag(footer, facts.low)
+        binary.append_zigzag(footer, facts.high)
+        binary.append_total(footer, facts.total)
+
+
+# Reading.
+
+
+public class Segment:
+    """A segment file in use. Chunks are read from it when they are needed."""
+    public number: int64
+    map: fs.Mmap
+
+    public def size(self) -> int64:
+        return self.map.len()
+
+    public def chunk(self, part: Part) -> Result[Points, Fault]:
+        """The points of a chunk, once its checksum is right."""
+        bytes = try stored(self.map.read_slice(part.offset, part.offset + part.length))
+        if (binary.crc32(bytes, 0) as int64) != part.checksum:
+            return Result.Err(Fault.Corrupt)
+        mut cursor = Cursor(data=bytes, at=0)
+        return read_chunk(cursor)
+
+    public def entries(self) -> Result[list[Entry], Fault]:
+        """What the footer says, once it is checked."""
+        size = self.map.len()
+        if size < len(OPENING) + TRAILER:
+            return Result.Err(Fault.Corrupt)
+        opening = try stored(self.map.read_slice(0, 8))
+        end = try stored(self.map.read_slice(size - TRAILER, size))
+        mut trailer = Cursor(data=end, at=0)
+        length = try trailer.u32()
+        checksum = try trailer.u32()
+        if opening != OPENING.to_bytes() or try trailer.take(8) != CLOSING.to_bytes():
+            return Result.Err(Fault.Corrupt)
+        start = size - TRAILER - length
+        if start < len(OPENING):
+            return Result.Err(Fault.Corrupt)
+        footer = try stored(self.map.read_slice(start, size - TRAILER))
+        if (binary.crc32(footer, 0) as int64) != checksum:
+            return Result.Err(Fault.Corrupt)
+        return read_footer(footer, self.number, start)
+
+    public def close(mut self):
+        self.map.close()
+
+
+def read_footer(
+    footer: own list[uint8],
+    segment: int64,
+    end: int64,
+) -> Result[list[Entry], Fault]:
+    """The chunks of a segment, which go up to the position `end`."""
+    mut cursor = Cursor(data=footer, at=0)
+    count = try cursor.size()
+    mut offset = len(OPENING)
+    mut entries: list[Entry] = []
+    for _ in range(count):
+        run = try cursor.count()
+        metric = try cursor.string()
+        length = try cursor.count()
+        checksum = try cursor.u32()
+        if length > end - offset:
+            return Result.Err(Fault.Corrupt)
+        facts = try read_facts(cursor)
+        part = Part(segment=segment, offset=offset, length=length, checksum=checksum)
+        entries.append(Entry(run=run, metric=metric, part=part, facts=facts))
+        offset += length
+    if offset != end or cursor.left() != 0:
+        return Result.Err(Fault.Corrupt)
+    return Result.Ok(entries)
+
+
+def read_facts(cursor: mut Cursor) -> Result[Summary, Fault]:
+    mut facts = empty_summary()
+    facts.count = try cursor.count()
+    facts.nans = try cursor.count()
+    facts.first_step = try cursor.count()
+    facts.last_step = try cursor.count()
+    if facts.count > CHUNK or facts.nans > facts.count:
+        return Result.Err(Fault.Corrupt)
+    if facts.values() > 0:
+        facts.first_value = try cursor.count()
+        facts.last_value = try cursor.count()
+        facts.first = try cursor.zigzag()
+        facts.last = try cursor.zigzag()
+        facts.low = try cursor.zigzag()
+        facts.high = try cursor.zigzag()
+        facts.total = try cursor.total()
+    return Result.Ok(facts)
+
+
+public def segment_name(number: int64) -> str:
+    return f"segment-{number:06d}.col"
+
+
+public def open_segment(directory: str, number: int64) -> Result[Segment, Fault]:
+    map = try stored(fs.mmap_read(f"{directory}/{segment_name(number)}"))
+    return Result.Ok(Segment(number=number, map=map))

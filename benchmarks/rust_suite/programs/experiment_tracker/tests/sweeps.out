@@ -1,0 +1,243 @@
+ok
+trials=12
+trial,rung,run,state,lr,opt,warm
+1,0,,waiting,0.1,adam,true
+2,0,,waiting,0.1,adam,false
+3,0,,waiting,0.1,sgd,true
+4,0,,waiting,0.1,sgd,false
+5,0,,waiting,0.1,lion,true
+6,0,,waiting,0.1,lion,false
+7,0,,waiting,0.01,adam,true
+8,0,,waiting,0.01,adam,false
+9,0,,waiting,0.01,sgd,true
+10,0,,waiting,0.01,sgd,false
+11,0,,waiting,0.01,lion,true
+12,0,,waiting,0.01,lion,false
+run=1 trial=1 lr=0.1 opt="adam" warm=true
+run=2 trial=2 lr=0.1 opt="adam" warm=false
+error: order
+error: no such sweep
+error: no such sweep
+error: type
+run 1
+project p
+name "g-1"
+state running
+created 1
+param lr 0.1
+param opt "adam"
+param warm true
+tag sweep "g"
+error: duplicate
+error: no such project
+error: duplicate
+error: duplicate
+error: type
+error: range
+error: range
+error: range
+error: range
+error: range
+error: type
+error: syntax
+error: range
+trials=10
+trial,rung,run,state,a,b,c,d
+1,0,,waiting,-0.999685309,0.00372703,0,5
+2,0,,waiting,0.551379828,0.000092677,1,x
+3,0,,waiting,0.680686316,0.000016886,-3,false
+4,0,,waiting,-0.848784282,0.01004152,0,x
+5,0,,waiting,-0.727125372,0.621657263,-1,x
+6,0,,waiting,-0.840567531,0.783672772,-2,5
+7,0,,waiting,-0.378519992,0.024232074,3,x
+8,0,,waiting,-0.304176082,0.000002234,-2,x
+9,0,,waiting,-0.681605757,0.004221842,2,5
+10,0,,waiting,0.647979528,0.072353187,0,false
+run=3 trial=1 a=-0.999685309 b=0.00372703 c=0 d=5
+run=4 trial=2 a=0.551379828 b=0.000092677 c=1 d="x"
+trials=9
+error: range
+error: range
+error: syntax
+error: state
+run=5 trial=1 budget=1 w=3 x=0.425162246
+run=6 trial=2 budget=1 w=1 x=0.458056385
+run=7 trial=3 budget=1 w=2 x=0.948448859
+run=8 trial=4 budget=1 w=3 x=0.990041941
+run=9 trial=5 budget=1 w=1 x=0.717562258
+run=10 trial=6 budget=1 w=3 x=0.801949642
+run=11 trial=7 budget=1 w=2 x=0.047833266
+run=12 trial=8 budget=1 w=2 x=0.558562764
+run=13 trial=9 budget=1 w=1 x=0.97542274
+error: done
+error: state
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+error: state
+ok
+runs=1
+trial,rung,run,state,w,x
+1,0,5,finished,3,0.425162246
+2,0,6,finished,1,0.458056385
+3,0,7,finished,2,0.948448859
+4,0,8,finished,3,0.990041941
+5,0,9,finished,1,0.717562258
+6,0,10,finished,3,0.801949642
+7,0,11,deleted,2,0.047833266
+8,0,12,finished,2,0.558562764
+9,0,13,finished,1,0.97542274
+rung=1 kept=3 best=8
+trial,rung,run,state,w,x
+1,0,5,finished,3,0.425162246
+2,0,6,finished,1,0.458056385
+3,0,7,finished,2,0.948448859
+4,0,8,finished,3,0.990041941
+5,0,9,finished,1,0.717562258
+6,0,10,finished,3,0.801949642
+7,0,11,deleted,2,0.047833266
+8,0,12,finished,2,0.558562764
+9,0,13,finished,1,0.97542274
+10,1,,waiting,2,0.558562764
+11,1,,waiting,1,0.458056385
+12,1,,waiting,3,0.990041941
+run=14 trial=10 budget=3 w=2 x=0.558562764
+ok
+error: state
+run=15 trial=11 budget=3 w=1 x=0.458056385
+run=16 trial=12 budget=3 w=3 x=0.990041941
+ok
+ok
+rung=2 kept=1 best=10
+run=17 trial=13 budget=9 w=2 x=0.558562764
+ok
+error: done
+trial,rung,run,state,w,x
+1,0,5,finished,3,0.425162246
+2,0,6,finished,1,0.458056385
+3,0,7,finished,2,0.948448859
+4,0,8,finished,3,0.990041941
+5,0,9,finished,1,0.717562258
+6,0,10,finished,3,0.801949642
+7,0,11,deleted,2,0.047833266
+8,0,12,finished,2,0.558562764
+9,0,13,finished,1,0.97542274
+10,1,14,finished,2,0.558562764
+11,1,15,finished,1,0.458056385
+12,1,16,finished,3,0.990041941
+13,2,17,finished,2,0.558562764
+run 17
+project p
+name "v-13"
+state finished
+created 127
+ended 128
+param budget 9
+param w 2
+param x 0.558562764
+tag sweep "v"
+trials=5
+run=18 trial=1 budget=1 q=0.000247257
+run=19 trial=2 budget=1 q=0.935356941
+run=20 trial=3 budget=1 q=0.614878658
+run=21 trial=4 budget=1 q=0.807724048
+run=22 trial=5 budget=1 q=0.647512722
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+rung=1 kept=2 best=4
+records=61 dropped=0
+trial,rung,run,state,q
+1,0,18,finished,0.000247257
+2,0,19,finished,0.935356941
+3,0,20,finished,0.614878658
+4,0,21,finished,0.807724048
+5,0,22,finished,0.647512722
+6,1,,waiting,0.807724048
+7,1,,waiting,0.935356941
+epoch=1 points=11 bytes=602
+records=0 dropped=0
+trial,rung,run,state,q
+1,0,18,finished,0.000247257
+2,0,19,finished,0.935356941
+3,0,20,finished,0.614878658
+4,0,21,finished,0.807724048
+5,0,22,finished,0.647512722
+6,1,,waiting,0.807724048
+7,1,,waiting,0.935356941
+trial,rung,run,state,lr,opt,warm
+1,0,1,running,0.1,adam,true
+2,0,2,running,0.1,adam,false
+3,0,,waiting,0.1,sgd,true
+4,0,,waiting,0.1,sgd,false
+5,0,,waiting,0.1,lion,true
+6,0,,waiting,0.1,lion,false
+7,0,,waiting,0.01,adam,true
+8,0,,waiting,0.01,adam,false
+9,0,,waiting,0.01,sgd,true
+10,0,,waiting,0.01,sgd,false
+11,0,,waiting,0.01,lion,true
+12,0,,waiting,0.01,lion,false
+run=23 trial=6 budget=2 q=0.807724048
+run=24 trial=7 budget=2 q=0.935356941
+error: done
+error: type
+param,kind,runs,values,score,correlation
+q,rank,4,4,0.632456,0.632456
+w,rank,5,3,0.405554,0.405554
+x,rank,5,5,0.359092,-0.359092
+projects=1 runs=23 sweeps=4 points=11 segments=1 stored=602 logged=126
+1 "g-1" running
+2 "g-2" running
+3 "u-1" running
+4 "u-2" running
+5 "v-1" finished
+6 "v-2" finished
+7 "v-3" finished
+8 "v-4" finished
+9 "v-5" finished
+10 "v-6" finished
+12 "v-8" finished
+13 "v-9" finished
+14 "v-10" finished
+15 "v-11" finished
+16 "v-12" finished
+17 "v-13" finished
+18 "w-1" finished
+19 "w-2" finished
+20 "w-3" finished
+21 "w-4" finished
+22 "w-5" finished
+23 "w-6" running
+24 "w-7" running
+trials=8
+trial,rung,run,state,a,b,c
+1,0,,waiting,0.000000001,1325367.57,1000000000
+2,0,,waiting,0.000000247,4929587.07,1000000000
+3,0,,waiting,0.000000143,45.3527838,999999999
+4,0,,waiting,116357135,2801814.75,999999999
+5,0,,waiting,693.547098,19444.6009,1000000000
+6,0,,waiting,0.000000049,1.31111548,1000000000
+7,0,,waiting,375396.046,3944737.73,999999999
+8,0,,waiting,0.022455316,58.0542057,999999999
+run=25 trial=1 a=0.000000001 b=1325367.57 c=1000000000
+status 0

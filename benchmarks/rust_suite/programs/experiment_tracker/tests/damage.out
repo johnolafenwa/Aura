@@ -1,0 +1,32 @@
+ok
+run=1
+run=2
+run=3
+ok
+ok
+ok
+ok
+ok
+epoch=1 points=5 bytes=203
+ok
+records=0 dropped=0
+error: corrupt
+id,s
+id,s
+3,
+2,2
+id,s
+2,2
+error: corrupt
+error: corrupt
+column1
+error: corrupt
+error: no such field
+s,c
+,0
+id,metric.m.std
+2,2
+3,
+error: corrupt
+error: corrupt
+status 0

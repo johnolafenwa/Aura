@@ -1,0 +1,12 @@
+entity a: int; entity b: str; # both
+source good { field f: dec; late 90m; key b: str; time when; entity b = b2; entity a = a; field from: str required;
+  field where: bool; field last: int; }
+view wide version 1 {
+  derive no = -(-5) - - 3 default -7;
+  where not where is null or f > 1.5 and "q\"\\\n\t" != from;
+  every 3600s; ttl 86400s; partition 7200m; delay 61s; by a; from good;
+  feature f = max(f) over 36h default -0.5; feature over = count(last) over 1h default 0;
+}
+view wide version 2 { from good; by b; every 1m; ttl 1s; feature p = percentile(last, 100) over 1m; derive q = if(p > 1, @2024-01-01, @2024-01-01T05:06:07); }
+service both { use wide@1; derive z = 2 * 3 + 4 / 5 - 6; }
+service wide { use wide (q); }

@@ -1,0 +1,264 @@
+# The runs of a CSV file, SPEC.md section 10.
+from faults import Fault
+from importing import FoundRun
+from importing import NamedPoints
+from points import Points
+from recording import LONGEST_TEXT
+from runs import FINISHED
+from runs import RUNNING
+from runs import state_named
+from syntax import NamedParameter
+from syntax import NamedText
+from tokens import is_name
+from units import NAN
+from units import signed_units
+from values import Parameter
+
+QUOTE: uint8 = 34
+COMMA: uint8 = 44
+NEWLINE: uint8 = 10
+RETURN: uint8 = 13
+
+
+class Field:
+    text: str
+    is_quoted: bool
+
+    def is_missing(self) -> bool:
+        return self.text == "" and not self.is_quoted
+
+
+# Records.
+
+
+class Scanner:
+    data: list[uint8]
+    at: int64
+
+    def line_end(self) -> int64:
+        """The size of the line ending that starts here, or 0."""
+        ensures 0 <= result and result <= 2
+        if self.at >= len(self.data):
+            return 0
+        if self.data[self.at] == NEWLINE:
+            return 1
+        if self.at + 1 < len(self.data) and self.data[self.at] == RETURN:
+            return 2 if self.data[self.at + 1] == NEWLINE else 0
+        return 0
+
+    def is_at(self, byte: uint8) -> bool:
+        return self.at < len(self.data) and self.data[self.at] == byte
+
+    def record(mut self) -> Result[list[Field], Fault]:
+        """The fields up to the end of the record."""
+        mut fields = [try self.field()]
+        while self.is_at(COMMA):
+            self.at += 1
+            fields.append(try self.field())
+        size = self.line_end()
+        if size == 0 and self.at < len(self.data):
+            return Result.Err(Fault.Syntax)
+        self.at += size
+        return Result.Ok(fields)
+
+    def field(mut self) -> Result[Field, Fault]:
+        if self.is_at(QUOTE):
+            return Result.Ok(Field(text=try self.quoted(), is_quoted=true))
+        start = self.at
+        while self.at < len(self.data) and not self.is_at(
+            COMMA
+        ) and self.line_end() == 0:
+            self.at += 1
+        text = try text_of(self.data[start:self.at])
+        return Result.Ok(Field(text=text, is_quoted=false))
+
+    def quoted(mut self) -> Result[str, Fault]:
+        """The text of a field in quotes."""
+        mut bytes: list[uint8] = []
+        self.at += 1
+        while self.at < len(self.data):
+            byte = self.data[self.at]
+            self.at += 1
+            if byte == QUOTE:
+                if not self.is_at(QUOTE):
+                    return text_of(bytes)
+                self.at += 1
+            bytes.append(byte)
+        return Result.Err(Fault.Syntax)
+
+
+def text_of(bytes: list[uint8]) -> Result[str, Fault]:
+    match own str.from_bytes(bytes):
+        case Result.Ok(text):
+            return Result.Ok(text)
+        case Result.Err(_):
+            return Result.Err(Fault.Syntax)
+
+
+def read_records(data: own list[uint8]) -> Result[list[list[Field]], Fault]:
+    """All records, of which there is at least one. They have equal sizes."""
+    mut scanner = Scanner(data=data, at=0)
+    mut records: list[list[Field]] = []
+    while scanner.at < len(scanner.data):
+        empty = scanner.line_end()
+        if empty > 0:
+            scanner.at += empty
+            continue
+        record = try scanner.record()
+        if not records.is_empty() and len(record) != len(records[0]):
+            return Result.Err(Fault.Syntax)
+        records.append(record)
+    if records.is_empty():
+        return Result.Err(Fault.Syntax)
+    return Result.Ok(records)
+
+
+# Columns.
+
+
+enum Column:
+    Name
+    State
+    Param(name: str)
+    Tag(name: str)
+    Metric(name: str)
+    Other
+
+
+def columns_of(names: list[Field]) -> Result[list[Column], Fault]:
+    """What the columns with these names are for."""
+    mut seen = set[str]()
+    for name in names:
+        if name.text in seen:
+            return Result.Err(Fault.Duplicate)
+        seen.add(name.text.clone())
+    if "name" not in seen:
+        return Result.Err(Fault.Type)
+    mut columns: list[Column] = []
+    for name in names:
+        columns.append(try column_of(name.text))
+    return Result.Ok(columns)
+
+
+def column_of(name: str) -> Result[Column, Fault]:
+    if name == "name":
+        return Result.Ok(Column.Name)
+    if name == "state":
+        return Result.Ok(Column.State)
+    parameter = name.strip_prefix("param.")
+    if parameter is not None:
+        return Result.Ok(Column.Param(try checked(parameter)))
+    tag = name.strip_prefix("tag.")
+    if tag is not None:
+        return Result.Ok(Column.Tag(try checked(tag)))
+    metric = name.strip_prefix("metric.")
+    if metric is not None:
+        return Result.Ok(Column.Metric(try checked(metric)))
+    return Result.Ok(Column.Other)
+
+
+def checked(name: str) -> Result[str, Fault]:
+    if is_name(name):
+        return Result.Ok(name.clone())
+    return Result.Err(Fault.Type)
+
+
+# Runs.
+
+
+public def csv_runs(
+    data: own list[uint8],
+    clock: int64,
+) -> Result[list[FoundRun], Fault]:
+    """The runs of a file, created and ended at the clock."""
+    if str.from_bytes(data).is_err():
+        return Result.Err(Fault.Syntax)
+    records = try read_records(data)
+    columns = try columns_of(records[0])
+    mut runs: list[FoundRun] = []
+    for i in range(1, len(records)):
+        runs.append(try run_of(records[i], columns, clock))
+    return Result.Ok(runs)
+
+
+def run_of(
+    fields: list[Field],
+    columns: list[Column],
+    clock: int64,
+) -> Result[FoundRun, Fault]:
+    mut run = FoundRun(
+        name=try name_in(fields, columns),
+        state=try state_in(fields, columns),
+        parent=None,
+        created=clock,
+        ended=clock,
+        parameters=[],
+        tags=[],
+        metrics=[],
+    )
+    for i, field in enumerate(fields):
+        if field.is_missing():
+            continue
+        match columns[i]:
+            case Column.Param(name):
+                value = try parameter_of(field)
+                run.parameters.append(NamedParameter(name=name.clone(), value=value))
+            case Column.Tag(name):
+                run.tags.append(NamedText(name=name.clone(), text=field.text.clone()))
+            case Column.Metric(name):
+                points = Points(steps=[0], units=[try value_in(field)])
+                run.metrics.append(NamedPoints(name=name.clone(), points=points))
+            case _:
+                pass
+    return Result.Ok(run)
+
+
+def name_in(fields: list[Field], columns: list[Column]) -> Result[str, Fault]:
+    for i, field in enumerate(fields):
+        match columns[i]:
+            case Column.Name:
+                if field.is_missing():
+                    return Result.Err(Fault.Type)
+                if field.text.byte_len() > LONGEST_TEXT:
+                    return Result.Err(Fault.Range)
+                return Result.Ok(field.text.clone())
+            case _:
+                pass
+    return Result.Err(Fault.Type)
+
+
+def state_in(fields: list[Field], columns: list[Column]) -> Result[int64, Fault]:
+    """The state, which cannot be `running`."""
+    for i, field in enumerate(fields):
+        match columns[i]:
+            case Column.State:
+                if field.is_missing():
+                    return Result.Ok(FINISHED)
+                state = state_named(field.text)
+                if state is None or state == RUNNING:
+                    return Result.Err(Fault.Type)
+                return Result.Ok(state)
+            case _:
+                pass
+    return Result.Ok(FINISHED)
+
+
+def parameter_of(field: Field) -> Result[Parameter, Fault]:
+    if field.is_quoted:
+        return Result.Ok(Parameter.Text(field.text.clone()))
+    if field.text == "true" or field.text == "false":
+        return Result.Ok(Parameter.Flag(field.text == "true"))
+    units = signed_units(field.text.to_bytes())
+    if units is None:
+        return Result.Ok(Parameter.Text(field.text.clone()))
+    return Result.Ok(Parameter.Number(try units))
+
+
+def value_in(field: Field) -> Result[int64, Fault]:
+    """The units of a metric, or `NAN`."""
+    if field.text == "nan":
+        return Result.Ok(NAN)
+    units = signed_units(field.text.to_bytes())
+    if units is None:
+        return Result.Err(Fault.Type)
+    return units

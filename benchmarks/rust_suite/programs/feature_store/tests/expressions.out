@@ -1,0 +1,242 @@
+> apply "values.features"
+entity who new
+source values new
+view every@1 new
+view where0@1 new
+view where1@1 new
+view where2@1 new
+view where3@1 new
+view where4@1 new
+view where5@1 new
+> describe view every
+view every version 1 { from values; by who; every 1h; ttl 1d; delay 0s; partition 1d; feature i = last(i) over 1h; feature j = last(j) over 1h; feature d = last(d) over 1h; feature b = last(b) over 1h; feature x = last(x) over 1h; feature y = last(y) over 1h; feature m = mean(i) over 1h; feature sum = sum(i) over 1h default 5; derive e00 = (i + 1); derive e01 = (i - j); derive e02 = (i * j); derive e03 = (i * 2000000); derive e04 = (d + 1); derive e05 = (d * d); derive e06 = (d * 0.5000); derive e07 = (i / j); derive e08 = (i / 0); derive e09 = (i / 3); derive e10 = (-i); derive e11 = (-d); derive e12 = ((d * 100000000.0000) * 100000.0000); derive e13 = (i == j); derive e14 = (d == i); derive e15 = (d != 1.5000); derive e16 = (x == "b"); derive e17 = (x < "b"); derive e18 = (x >= y); derive e19 = (b == true); derive e20 = (i < 2); derive e21 = (i <= 2.0000); derive e22 = (b and (i > 1)); derive e23 = (b or (i > 1)); derive e24 = (not b); derive e25 = (i is null); derive e26 = (not (i is null)); derive e27 = ((b is null) or b); derive e28 = ln(i); derive e29 = ln(d); derive e30 = exp(i); derive e31 = exp((i * 10)); derive e32 = exp((-i)); derive e33 = sqrt(d); derive e34 = sqrt((-i)); derive e35 = abs((-d)); derive e36 = abs(i); derive e37 = round(d); derive e38 = round((-d)); derive e39 = round((i / 2)); derive e40 = least(i, j); derive e41 = greatest(i, d, 2); derive e42 = clip(i, 1, 2); derive e43 = clip(d, 0, 1); derive e44 = clip(i, 5, 2); derive e45 = coalesce(i, j); derive e46 = coalesce(i, d, 7); derive e47 = coalesce(x, y, "none"); derive e48 = if(b, i); derive e49 = if(b, i, d); derive e50 = if((i > 1), x, "small"); derive e51 = bucket(i, (-1), 0, 2); derive e52 = bucket(d, 0.5000, 1, 1.5000); derive e53 = length(x); derive e54 = lower(x); derive e55 = contains(x, "B"); derive e56 = contains(x, ""); derive e57 = contains(y, x); derive e58 = if(b, @2024-02-29T13:05:09); derive e59 = hour(if(b, @2024-02-29T13:05:09, @1970-01-01T00:00:00)); derive e60 = weekday(if(b, @2024-02-29T13:05:09, @1970-01-01T00:00:00)); derive e61 = (if(b, @2024-02-29T00:00:00) < @2024-03-01T00:00:00); derive e62 = m; derive e63 = (m + i); derive e64 = (m * m); derive e65 = (m / 7); derive e66 = (m - 0.0001); derive e67 = ((i / 0) is null); derive e68 = ((1 / 3) * 3); derive e69 = ((0.1000 + 0.2000) == 0.3000); derive e70 = ((2 + (3 * 4)) - 5); derive e71 = ((2 + 3) * 4); derive e72 = ((10 / 4) / 5); derive e73 = ((7 - 2) - 1); derive e74 = (true or ((i / 0) > 1)); derive e75 = (false and ((i / 0) > 1)); derive fallback = i default 9; derive text = x default "nothing"; derive number = d default -2; derive real = (d / 3) default 1; derive truth = b default true; }
+> ingest values "values.csv"
+rows=7 stored=7 rejected=0 duplicate=0 late=0 watermark=2024-01-01T01:00:00
+> compute every to closed
+rows=6 entities=6 files=1 from=- to=2024-01-01T01:00:00
+> show every 1
+who,time,i,j,d,b,x,y,m,sum,e00,e01,e02,e03,e04,e05,e06,e07,e08,e09,e10,e11,e12,e13,e14,e15,e16,e17,e18,e19,e20,e21,e22,e23,e24,e25,e26,e27,e28,e29,e30,e31,e32,e33,e34,e35,e36,e37,e38,e39,e40,e41,e42,e43,e44,e45,e46,e47,e48,e49,e50,e51,e52,e53,e54,e55,e56,e57,e58,e59,e60,e61,e62,e63,e64,e65,e66,e67,e68,e69,e70,e71,e72,e73,e74,e75,fallback,text,number,real,truth
+1,2024-01-01T01:00:00,3,2,1.5000,true,aBc,B,3.000000,3,4,1,6,6000000,2.500000,2.250000,0.750000,1.500000,,1.000000,-3,-1.5000,,false,false,false,false,true,true,true,false,false,true,true,false,false,true,true,1.098612,0.405465,20.085537,,0.049787,1.224745,,1.5000,3,2,-1,2,2,3.000000,2,1.000000,2,3,3.000000,aBc,3,3.000000,aBc,3,3,3,abc,true,true,false,2024-02-29T13:05:09,13,3,true,3.000000,6.000000,9.000000,0.428571,2.999900,true,0.999999,true,9,20,0.500000,4,true,false,3,aBc,1.5000,0.500000,true
+> show every 2
+who,time,i,j,d,b,x,y,m,sum,e00,e01,e02,e03,e04,e05,e06,e07,e08,e09,e10,e11,e12,e13,e14,e15,e16,e17,e18,e19,e20,e21,e22,e23,e24,e25,e26,e27,e28,e29,e30,e31,e32,e33,e34,e35,e36,e37,e38,e39,e40,e41,e42,e43,e44,e45,e46,e47,e48,e49,e50,e51,e52,e53,e54,e55,e56,e57,e58,e59,e60,e61,e62,e63,e64,e65,e66,e67,e68,e69,e70,e71,e72,e73,e74,e75,fallback,text,number,real,truth
+2,2024-01-01T01:00:00,,2,,,,,,5,,,,,,,,,,,,,,,,,,,,,,,,,,true,false,true,,,,,,,,,,,,,,,,,,2,7.000000,none,,,small,,,,,,,,,0,3,,,,,,,true,0.999999,true,9,20,0.500000,4,true,false,9,nothing,-2.0000,1.000000,true
+> show every 3
+who,time,i,j,d,b,x,y,m,sum,e00,e01,e02,e03,e04,e05,e06,e07,e08,e09,e10,e11,e12,e13,e14,e15,e16,e17,e18,e19,e20,e21,e22,e23,e24,e25,e26,e27,e28,e29,e30,e31,e32,e33,e34,e35,e36,e37,e38,e39,e40,e41,e42,e43,e44,e45,e46,e47,e48,e49,e50,e51,e52,e53,e54,e55,e56,e57,e58,e59,e60,e61,e62,e63,e64,e65,e66,e67,e68,e69,e70,e71,e72,e73,e74,e75,fallback,text,number,real,truth
+3,2024-01-01T01:00:00,0,0,0.0000,false,"","",0.000000,0,1,0,0,0,1.000000,0.000000,0.000000,,,0.000000,0,0.0000,0.000000,true,true,true,false,true,true,false,true,true,false,false,true,false,true,false,,,1.000000,1.000000,1.000000,0.000000,0.000000,0.0000,0,0,0,0,0,2.000000,1,0.000000,2,0,0.000000,"",,0.000000,small,2,0,0,"",false,true,true,,0,3,,0.000000,0.000000,0.000000,0.000000,-0.000100,true,0.999999,true,9,20,0.500000,4,true,false,0,"",0.0000,0.000000,false
+> show every 4
+who,time,i,j,d,b,x,y,m,sum,e00,e01,e02,e03,e04,e05,e06,e07,e08,e09,e10,e11,e12,e13,e14,e15,e16,e17,e18,e19,e20,e21,e22,e23,e24,e25,e26,e27,e28,e29,e30,e31,e32,e33,e34,e35,e36,e37,e38,e39,e40,e41,e42,e43,e44,e45,e46,e47,e48,e49,e50,e51,e52,e53,e54,e55,e56,e57,e58,e59,e60,e61,e62,e63,e64,e65,e66,e67,e68,e69,e70,e71,e72,e73,e74,e75,fallback,text,number,real,truth
+4,2024-01-01T01:00:00,-4,3,-0.0005,true,ÄÖb,"x,y",-4.000000,-4,-3,-7,-12,-8000000,0.999500,0.000000,-0.000250,-1.333333,,-1.333333,4,0.0005,-5000000000.000000,false,false,true,false,false,true,true,true,true,false,true,false,false,true,true,,,0.018316,0.000000,54.598150,,2.000000,0.0005,4,0,0,-2,-4,2.000000,1,0.000000,2,-4,-4.000000,ÄÖb,-4,-4.000000,small,0,0,5,ÄÖb,false,true,false,2024-02-29T13:05:09,13,3,true,-4.000000,-8.000000,16.000000,-0.571429,-4.000100,true,0.999999,true,9,20,0.500000,4,true,false,-4,ÄÖb,-0.0005,-0.000167,true
+> show every 5
+who,time,i,j,d,b,x,y,m,sum,e00,e01,e02,e03,e04,e05,e06,e07,e08,e09,e10,e11,e12,e13,e14,e15,e16,e17,e18,e19,e20,e21,e22,e23,e24,e25,e26,e27,e28,e29,e30,e31,e32,e33,e34,e35,e36,e37,e38,e39,e40,e41,e42,e43,e44,e45,e46,e47,e48,e49,e50,e51,e52,e53,e54,e55,e56,e57,e58,e59,e60,e61,e62,e63,e64,e65,e66,e67,e68,e69,e70,e71,e72,e73,e74,e75,fallback,text,number,real,truth
+5,2024-01-01T01:00:00,1000000000000,-1000000000000,100000000.0000,false,b,b,,1000000000000,1000000000001,2000000000000,,,100000001.000000,,50000000.000000,-1.000000,,333333333333.333312,-1000000000000,-100000000.0000,,false,false,true,true,false,true,false,false,false,false,true,true,false,true,false,27.631021,18.420681,,,0.000000,10000.000000,,100000000.0000,1000000000000,100000000,-100000000,500000000000,-1000000000000,1000000000000.000000,2,1.000000,2,1000000000000,1000000000000.000000,b,,100000000.000000,b,3,3,1,b,false,true,true,,0,3,,,,,,,true,0.999999,true,9,20,0.500000,4,true,false,1000000000000,b,100000000.0000,33333333.333333,false
+> show every 6
+who,time,i,j,d,b,x,y,m,sum,e00,e01,e02,e03,e04,e05,e06,e07,e08,e09,e10,e11,e12,e13,e14,e15,e16,e17,e18,e19,e20,e21,e22,e23,e24,e25,e26,e27,e28,e29,e30,e31,e32,e33,e34,e35,e36,e37,e38,e39,e40,e41,e42,e43,e44,e45,e46,e47,e48,e49,e50,e51,e52,e53,e54,e55,e56,e57,e58,e59,e60,e61,e62,e63,e64,e65,e66,e67,e68,e69,e70,e71,e72,e73,e74,e75,fallback,text,number,real,truth
+6,2024-01-01T01:00:00,2,,2.5000,,"a""b
+c",Z,2.000000,2,3,,,4000000,3.500000,6.250000,1.250000,,,0.666667,-2,-2.5000,,,false,true,false,true,true,,false,true,,true,,false,true,true,0.693147,0.916291,7.389056,485165195.409790,0.135335,1.581139,,2.5000,2,3,-2,1,,2.500000,2,1.000000,2,2,2.000000,"a""b
+c",,2.500000,"a""b
+c",3,3,5,"a""b
+c",false,true,false,,0,3,,2.000000,4.000000,4.000000,0.285714,1.999900,true,0.999999,true,9,20,0.500000,4,true,false,2,"a""b
+c",2.5000,0.833333,true
+> materialize every
+rows=6 updated=6 expired=0
+> online every 1
+who,time,i,j,d,b,x,y,m,sum,e00,e01,e02,e03,e04,e05,e06,e07,e08,e09,e10,e11,e12,e13,e14,e15,e16,e17,e18,e19,e20,e21,e22,e23,e24,e25,e26,e27,e28,e29,e30,e31,e32,e33,e34,e35,e36,e37,e38,e39,e40,e41,e42,e43,e44,e45,e46,e47,e48,e49,e50,e51,e52,e53,e54,e55,e56,e57,e58,e59,e60,e61,e62,e63,e64,e65,e66,e67,e68,e69,e70,e71,e72,e73,e74,e75,fallback,text,number,real,truth
+1,2024-01-01T01:00:00,3,2,1.5000,true,aBc,B,3.000000,3,4,1,6,6000000,2.500000,2.250000,0.750000,1.500000,,1.000000,-3,-1.5000,,false,false,false,false,true,true,true,false,false,true,true,false,false,true,true,1.098612,0.405465,20.085537,,0.049787,1.224745,,1.5000,3,2,-1,2,2,3.000000,2,1.000000,2,3,3.000000,aBc,3,3.000000,aBc,3,3,3,abc,true,true,false,2024-02-29T13:05:09,13,3,true,3.000000,6.000000,9.000000,0.428571,2.999900,true,0.999999,true,9,20,0.500000,4,true,false,3,aBc,1.5000,0.500000,true
+> online every 6
+who,time,i,j,d,b,x,y,m,sum,e00,e01,e02,e03,e04,e05,e06,e07,e08,e09,e10,e11,e12,e13,e14,e15,e16,e17,e18,e19,e20,e21,e22,e23,e24,e25,e26,e27,e28,e29,e30,e31,e32,e33,e34,e35,e36,e37,e38,e39,e40,e41,e42,e43,e44,e45,e46,e47,e48,e49,e50,e51,e52,e53,e54,e55,e56,e57,e58,e59,e60,e61,e62,e63,e64,e65,e66,e67,e68,e69,e70,e71,e72,e73,e74,e75,fallback,text,number,real,truth
+6,2024-01-01T01:00:00,2,,2.5000,,"a""b
+c",Z,2.000000,2,3,,,4000000,3.500000,6.250000,1.250000,,,0.666667,-2,-2.5000,,,false,true,false,true,true,,false,true,,true,,false,true,true,0.693147,0.916291,7.389056,485165195.409790,0.135335,1.581139,,2.5000,2,3,-2,1,,2.500000,2,1.000000,2,2,2.000000,"a""b
+c",,2.500000,"a""b
+c",3,3,5,"a""b
+c",false,true,false,,0,3,,2.000000,4.000000,4.000000,0.285714,1.999900,true,0.999999,true,9,20,0.500000,4,true,false,2,"a""b
+c",2.5000,0.833333,true
+> compute where0 to closed
+rows=2 entities=2 files=1 from=- to=2024-01-01T01:00:00
+> materialize where0
+rows=2 updated=2 expired=0
+> online where0 1
+who,time,n
+1,2024-01-01T01:00:00,1
+> online where0 2
+absent
+> online where0 3
+absent
+> online where0 4
+who,time,n
+4,2024-01-01T01:00:00,1
+> online where0 5
+absent
+> online where0 6
+absent
+> compute where1 to closed
+rows=2 entities=2 files=1 from=- to=2024-01-01T01:00:00
+> materialize where1
+rows=2 updated=2 expired=0
+> online where1 1
+absent
+> online where1 2
+absent
+> online where1 3
+who,time,n
+3,2024-01-01T01:00:00,1
+> online where1 4
+absent
+> online where1 5
+who,time,n
+5,2024-01-01T01:00:00,1
+> online where1 6
+absent
+> compute where2 to closed
+rows=4 entities=4 files=1 from=- to=2024-01-01T01:00:00
+> materialize where2
+rows=4 updated=4 expired=0
+> online where2 1
+who,time,n
+1,2024-01-01T01:00:00,1
+> online where2 2
+absent
+> online where2 3
+absent
+> online where2 4
+who,time,n
+4,2024-01-01T01:00:00,1
+> online where2 5
+who,time,n
+5,2024-01-01T01:00:00,1
+> online where2 6
+who,time,n
+6,2024-01-01T01:00:00,1
+> compute where3 to closed
+rows=0 entities=0 files=0 from=- to=2024-01-01T01:00:00
+> materialize where3
+rows=0 updated=0 expired=0
+> online where3 1
+absent
+> online where3 2
+absent
+> online where3 3
+absent
+> online where3 4
+absent
+> online where3 5
+absent
+> online where3 6
+absent
+> compute where4 to closed
+rows=1 entities=1 files=1 from=- to=2024-01-01T01:00:00
+> materialize where4
+rows=1 updated=1 expired=0
+> online where4 1
+absent
+> online where4 2
+absent
+> online where4 3
+absent
+> online where4 4
+who,time,n
+4,2024-01-01T01:00:00,1
+> online where4 5
+absent
+> online where4 6
+absent
+> compute where5 to closed
+rows=3 entities=3 files=1 from=- to=2024-01-01T01:00:00
+> materialize where5
+rows=3 updated=3 expired=0
+> online where5 1
+absent
+> online where5 2
+absent
+> online where5 3
+absent
+> online where5 4
+who,time,n
+4,2024-01-01T01:00:00,1
+> online where5 5
+who,time,n
+5,2024-01-01T01:00:00,1
+> online where5 6
+who,time,n
+6,2024-01-01T01:00:00,1
+> lineage every.i
+feature every@1.i int
+from field values.i
+to feature every@1.e00
+to feature every@1.e01
+to feature every@1.e02
+to feature every@1.e03
+to feature every@1.e07
+to feature every@1.e08
+to feature every@1.e09
+to feature every@1.e10
+to feature every@1.e13
+to feature every@1.e14
+to feature every@1.e20
+to feature every@1.e21
+to feature every@1.e22
+to feature every@1.e23
+to feature every@1.e25
+to feature every@1.e26
+to feature every@1.e28
+to feature every@1.e30
+to feature every@1.e31
+to feature every@1.e32
+to feature every@1.e34
+to feature every@1.e36
+to feature every@1.e39
+to feature every@1.e40
+to feature every@1.e41
+to feature every@1.e42
+to feature every@1.e44
+to feature every@1.e45
+to feature every@1.e46
+to feature every@1.e48
+to feature every@1.e49
+to feature every@1.e50
+to feature every@1.e51
+to feature every@1.e63
+to feature every@1.e67
+to feature every@1.e74
+to feature every@1.e75
+to feature every@1.fallback
+> lineage every.e13
+feature every@1.e13 bool
+from feature every@1.i
+from feature every@1.j
+from field values.i
+from field values.j
+> lineage values.x
+field values.x str
+to feature every@1.x
+to feature every@1.e16
+to feature every@1.e17
+to feature every@1.e18
+to feature every@1.e47
+to feature every@1.e50
+to feature every@1.e53
+to feature every@1.e54
+to feature every@1.e55
+to feature every@1.e56
+to feature every@1.e57
+to feature every@1.text
+to feature where4@1.n
+> lineage every.fallback
+feature every@1.fallback int
+from feature every@1.i
+from field values.i
+> files
+events/values-000002.col 266 9aa1d678
+journal 4385 0a8bc25a
+offline/every@1/19723-000003.col 2417 c0d7aa1e
+offline/where0@1/19723-000005.col 86 0d186e2a
+offline/where1@1/19723-000007.col 86 b2c13124
+offline/where2@1/19723-000009.col 88 f8f9fb17
+offline/where4@1/19723-000013.col 83 37a7b034
+offline/where5@1/19723-000015.col 87 83fbb4e2
+online/every@1-000004.col 2417 c0d7aa1e
+online/where0@1-000006.col 86 0d186e2a
+online/where1@1-000008.col 86 b2c13124
+online/where2@1-000010.col 88 f8f9fb17
+online/where3@1-000012.col 40 e2cac280
+online/where4@1-000014.col 83 37a7b034
+online/where5@1-000016.col 87 83fbb4e2

@@ -4370,6 +4370,120 @@
           "licence": "MIT"
         }
       }
+    },
+    "agent_runtime": {
+      "tier": "application",
+      "category": "agents",
+      "field": "ml",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "20",
+          "{workdir}"
+        ],
+        "small": [
+          "100",
+          "{workdir}"
+        ],
+        "medium": [
+          "500",
+          "{workdir}"
+        ],
+        "large": [
+          "2000",
+          "{workdir}"
+        ]
+      },
+      "expected": "agent_runtime jobs=20 records=842 tools=305 models=83 tokens=113793 logs=3d813854 checksum=1a2bd71984269d42",
+      "rust": {
+        "ordinary": {
+          "bin": "agent_runtime_ordinary",
+          "source": "Written here from SPEC.md, the same methods as the Aura version; crc32fast 1.5.6",
+          "licence": "MIT; MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "agent_runtime_expert",
+          "source": "Written here from SPEC.md; crc32fast 1.5.6, hashbrown 0.17.2, itoa 1.0.19, memchr 2.8.4, mimalloc 3.7.3",
+          "licence": "MIT; MIT OR Apache-2.0; MIT OR Apache-2.0; MIT OR Apache-2.0; Unlicense OR MIT; MIT"
+        }
+      }
+    },
+    "feature_store": {
+      "tier": "application",
+      "category": "data_loading",
+      "field": "ml",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "2000",
+          "{workdir}"
+        ],
+        "small": [
+          "20000",
+          "{workdir}"
+        ],
+        "medium": [
+          "200000",
+          "{workdir}"
+        ],
+        "large": [
+          "1000000",
+          "{workdir}"
+        ]
+      },
+      "expected": "feature_store events=2000 stored=1977 offline=4629 training=201 files=465289033 checksum=156968223339477823",
+      "rust": {
+        "ordinary": {
+          "bin": "feature_store_ordinary",
+          "source": "Written here from SPEC.md, the same methods as the Aura version; standard library only",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "feature_store_expert",
+          "source": "Written here from SPEC.md; crates: crc32fast (MIT OR Apache-2.0), hashbrown (MIT OR Apache-2.0), memchr (Unlicense OR MIT), mimalloc (MIT), multiversion (MIT OR Apache-2.0), simdutf8 (MIT OR Apache-2.0)",
+          "licence": "MIT"
+        }
+      }
+    },
+    "experiment_tracker": {
+      "tier": "application",
+      "category": "training",
+      "field": "ml",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "12",
+          "{workdir}"
+        ],
+        "small": [
+          "60",
+          "{workdir}"
+        ],
+        "medium": [
+          "600",
+          "{workdir}"
+        ],
+        "large": [
+          "3000",
+          "{workdir}"
+        ]
+      },
+      "expected": "experiment_tracker runs=102 points=57526 stored=88391 files=1794977331 checksum=2146062247284949832",
+      "rust": {
+        "ordinary": {
+          "bin": "experiment_tracker_ordinary",
+          "source": "Written here from SPEC.md, the same methods as the Aura version; crc32fast 1.5.6, sha2 0.10.9",
+          "licence": "MIT; MIT OR Apache-2.0; MIT OR Apache-2.0"
+        },
+        "expert": {
+          "bin": "experiment_tracker_expert",
+          "source": "Written here from SPEC.md; crc32fast 1.5.6, itoa 1.0.19, memmap2 0.9.12, mimalloc 3.7.3, multiversion 0.9.2, sha2 0.10.9",
+          "licence": "MIT; MIT OR Apache-2.0; MIT OR Apache-2.0; MIT OR Apache-2.0; MIT; MIT OR Apache-2.0; MIT OR Apache-2.0"
+        }
+      }
     }
   }
 }

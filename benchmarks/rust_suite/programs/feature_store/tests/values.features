@@ -1,0 +1,100 @@
+entity who: int;
+source values { entity who = who; time at; field i: int; field j: int; field d: dec; field b: bool; field x: str; field y: str; }
+view every version 1 {
+    from values; by who; every 1h; ttl 1d;
+    feature i = last(i) over 1h;
+    feature j = last(j) over 1h;
+    feature d = last(d) over 1h;
+    feature b = last(b) over 1h;
+    feature x = last(x) over 1h;
+    feature y = last(y) over 1h;
+    feature m = mean(i) over 1h;
+    feature sum = sum(i) over 1h default 5;
+    derive e00 = i + 1;
+    derive e01 = i - j;
+    derive e02 = i * j;
+    derive e03 = i * 2000000;
+    derive e04 = d + 1;
+    derive e05 = d * d;
+    derive e06 = d * 0.5;
+    derive e07 = i / j;
+    derive e08 = i / 0;
+    derive e09 = i / 3;
+    derive e10 = -i;
+    derive e11 = -d;
+    derive e12 = d * 100000000.0 * 100000.0;
+    derive e13 = i == j;
+    derive e14 = d == i;
+    derive e15 = d != 1.5;
+    derive e16 = x == "b";
+    derive e17 = x < "b";
+    derive e18 = x >= y;
+    derive e19 = b == true;
+    derive e20 = i < 2;
+    derive e21 = i <= 2.0;
+    derive e22 = b and i > 1;
+    derive e23 = b or i > 1;
+    derive e24 = not b;
+    derive e25 = i is null;
+    derive e26 = i is not null;
+    derive e27 = b is null or b;
+    derive e28 = ln(i);
+    derive e29 = ln(d);
+    derive e30 = exp(i);
+    derive e31 = exp(i * 10);
+    derive e32 = exp(-i);
+    derive e33 = sqrt(d);
+    derive e34 = sqrt(-i);
+    derive e35 = abs(-d);
+    derive e36 = abs(i);
+    derive e37 = round(d);
+    derive e38 = round(-d);
+    derive e39 = round(i / 2);
+    derive e40 = least(i, j);
+    derive e41 = greatest(i, d, 2);
+    derive e42 = clip(i, 1, 2);
+    derive e43 = clip(d, 0, 1);
+    derive e44 = clip(i, 5, 2);
+    derive e45 = coalesce(i, j);
+    derive e46 = coalesce(i, d, 7);
+    derive e47 = coalesce(x, y, "none");
+    derive e48 = if(b, i);
+    derive e49 = if(b, i, d);
+    derive e50 = if(i > 1, x, "small");
+    derive e51 = bucket(i, -1, 0, 2);
+    derive e52 = bucket(d, 0.5, 1, 1.5);
+    derive e53 = length(x);
+    derive e54 = lower(x);
+    derive e55 = contains(x, "B");
+    derive e56 = contains(x, "");
+    derive e57 = contains(y, x);
+    derive e58 = if(b, @2024-02-29T13:05:09);
+    derive e59 = hour(if(b, @2024-02-29T13:05:09, @1970-01-01));
+    derive e60 = weekday(if(b, @2024-02-29T13:05:09, @1970-01-01));
+    derive e61 = if(b, @2024-02-29) < @2024-03-01;
+    derive e62 = m;
+    derive e63 = m + i;
+    derive e64 = m * m;
+    derive e65 = m / 7;
+    derive e66 = m - 0.0001;
+    derive e67 = i / 0 is null;
+    derive e68 = 1 / 3 * 3;
+    derive e69 = 0.1 + 0.2 == 0.3;
+    derive e70 = 2 + 3 * 4 - 5;
+    derive e71 = (2 + 3) * 4;
+    derive e72 = 10 / 4 / 5;
+    derive e73 = 7 - 2 - 1;
+    derive e74 = true or i / 0 > 1;
+    derive e75 = false and i / 0 > 1;
+    derive fallback = i default 9;
+    derive text = x default "nothing";
+    derive number = d default -2;
+    derive real = d / 3 default 1;
+    derive truth = b default true;
+}
+view where0 version 1 { from values; by who; every 1h; ttl 1d; where b; feature n = count() over 1h; }
+view where1 version 1 { from values; by who; every 1h; ttl 1d; where not b; feature n = count() over 1h; }
+view where2 version 1 { from values; by who; every 1h; ttl 1d; where i > 0 or b; feature n = count() over 1h; }
+view where3 version 1 { from values; by who; every 1h; ttl 1d; where at >= @2024-01-01T00:30:00; feature n = count() over 1h; }
+view where4 version 1 { from values; by who; every 1h; ttl 1d; where contains(x, "b") and d / 2 < 1; feature n = count() over 1h; }
+view where5 version 1 { from values; by who; every 1h; ttl 1d; where who * 2 > 6; feature n = count() over 1h; }

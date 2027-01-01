@@ -1,0 +1,72 @@
+# The errors that a command can report, SPEC.md section 12, and the way from the
+# errors of the operating system to them.
+import io
+
+
+public enum Trouble:
+    Syntax
+    Usage
+    Unknown
+    Duplicate
+    Immutable
+    Version
+    Type
+    Window
+    Empty
+    Open
+    Header
+    Row
+    Full
+    Corrupt
+    Io
+
+
+public class Fault:
+    """What went wrong, and where when that is known."""
+    public trouble: Trouble
+    public detail: str
+
+
+public def code(trouble: Trouble) -> str:
+    ensures len(result) > 0
+    return match trouble:
+        case Trouble.Syntax: "syntax"
+        case Trouble.Usage: "usage"
+        case Trouble.Unknown: "unknown"
+        case Trouble.Duplicate: "duplicate"
+        case Trouble.Immutable: "immutable"
+        case Trouble.Version: "version"
+        case Trouble.Type: "type"
+        case Trouble.Window: "window"
+        case Trouble.Empty: "empty"
+        case Trouble.Open: "open"
+        case Trouble.Header: "header"
+        case Trouble.Row: "row"
+        case Trouble.Full: "full"
+        case Trouble.Corrupt: "corrupt"
+        case Trouble.Io: "io"
+
+
+public def fault(trouble: Trouble) -> Fault:
+    """An error whose code says it all."""
+    return Fault(trouble=trouble, detail="")
+
+
+public def detailed(trouble: Trouble, detail: own str) -> Fault:
+    return Fault(trouble=trouble, detail=detail)
+
+
+public def fault_text(found: Fault) -> str:
+    """The text after `error: `."""
+    if found.detail == "":
+        return code(found.trouble)
+    return f"{code(found.trouble)}: {found.detail}"
+
+
+public def stored[T](result: own Result[T, io.Error]) -> Result[T, Fault]:
+    """The result of a file operation with this program's error."""
+    match own result:
+        case Result.Ok(value):
+            return Result.Ok(value)
+        case Result.Err(_):
+            return Result.Err(fault(Trouble.Io))

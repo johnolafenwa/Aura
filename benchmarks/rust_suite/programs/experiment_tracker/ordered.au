@@ -1,0 +1,36 @@
+# Searching in sorted lists.
+
+
+public def count_below[T: Ord[T]](ordered: list[T], value: T) -> int64:
+    """How many items are smaller than a value. This is where it stands, or
+    where it would."""
+    ensures 0 <= result and result <= len(ordered)
+    mut low = 0
+    mut high = len(ordered)
+    while low < high:
+        invariant 0 <= low and low <= high and high <= len(ordered)
+        decreases high - low
+        middle = low + (high - low) // 2
+        view item = ordered[middle]
+        if item < value:
+            low = middle + 1
+        else:
+            high = middle
+    return low
+
+
+public def count_up_to[T: Ord[T]](ordered: list[T], value: T) -> int64:
+    """How many items are not larger than a value."""
+    ensures 0 <= result and result <= len(ordered)
+    mut low = 0
+    mut high = len(ordered)
+    while low < high:
+        invariant 0 <= low and low <= high and high <= len(ordered)
+        decreases high - low
+        middle = low + (high - low) // 2
+        view item = ordered[middle]
+        if value < item:
+            high = middle
+        else:
+            low = middle + 1
+    return low

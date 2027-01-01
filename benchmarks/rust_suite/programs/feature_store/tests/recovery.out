@@ -1,0 +1,170 @@
+> apply "base.features"
+entity user new
+entity item new
+source orders new
+source clicks new
+view spend@1 new
+view pages@1 new
+view popular@1 new
+service shop new
+> ingest orders "orders-1.csv"
+rows=7 stored=6 rejected=0 duplicate=1 late=0 watermark=2024-01-02T18:30:00
+> ingest clicks "clicks-1.csv"
+rows=6 stored=6 rejected=0 duplicate=0 late=0 watermark=2024-01-01T09:00:00
+> compute spend to closed
+rows=6 entities=2 files=2 from=- to=2024-01-02T12:00:00
+> compute popular to closed
+rows=7 entities=3 files=2 from=- to=2024-01-02T12:00:00
+> materialize spend
+rows=2 updated=6 expired=0
+> serve shop "requests.csv" to "a.csv" batch 3
+requests=9 batches=3 lookups=19 hits=3 stale=0 missing=24
+> files
+events/clicks-000003.col 144 e9e370b6
+events/orders-000002.col 290 ff2083d5
+journal 1764 2bd34a24
+offline/popular@1/19723-000005.col 126 b9dcb270
+offline/popular@1/19724-000005.col 135 d9072e73
+offline/spend@1/19723-000004.col 336 e1a51dfd
+offline/spend@1/19724-000004.col 301 3384599a
+online/spend@1-000006.col 274 3c439f31
+served/shop-000007.col 277 3999d570
+> cut "store/journal" 1
+bytes=1763
+> files
+events/clicks-000003.col 144 e9e370b6
+events/orders-000002.col 290 ff2083d5
+journal 1763 687ac69e
+offline/popular@1/19723-000005.col 126 b9dcb270
+offline/popular@1/19724-000005.col 135 d9072e73
+offline/spend@1/19723-000004.col 336 e1a51dfd
+offline/spend@1/19724-000004.col 301 3384599a
+online/spend@1-000006.col 274 3c439f31
+served/shop-000007.col 277 3999d570
+> reopen
+records=6 dropped=32 removed=1
+> list
+entity user int
+entity item str
+source orders batches=1 events=6 late=0 watermark=2024-01-02T18:30:00 closed=2024-01-02T17:30:00
+source clicks batches=1 events=6 late=0 watermark=2024-01-01T09:00:00 closed=2024-01-01T09:00:00
+view spend@1 boundary=2024-01-02T12:00:00 epoch=0 files=2 rows=6 online=2
+view pages@1 boundary=- epoch=0 files=0 rows=0 online=-
+view popular@1 boundary=2024-01-02T12:00:00 epoch=0 files=2 rows=7 online=-
+service shop outputs=8 served=0
+> files
+events/clicks-000003.col 144 e9e370b6
+events/orders-000002.col 290 ff2083d5
+journal 1731 fafcd61a
+offline/popular@1/19723-000005.col 126 b9dcb270
+offline/popular@1/19724-000005.col 135 d9072e73
+offline/spend@1/19723-000004.col 336 e1a51dfd
+offline/spend@1/19724-000004.col 301 3384599a
+online/spend@1-000006.col 274 3c439f31
+> serve shop "requests.csv" to "a.csv" batch 3
+requests=9 batches=3 lookups=19 hits=3 stale=0 missing=24
+> materialize popular
+rows=3 updated=7 expired=0
+> cut "store/journal" 100
+bytes=1710
+> reopen
+records=5 dropped=22 removed=3
+> check
+files=6 bytes=1332 damaged=0
+> list
+entity user int
+entity item str
+source orders batches=1 events=6 late=0 watermark=2024-01-02T18:30:00 closed=2024-01-02T17:30:00
+source clicks batches=1 events=6 late=0 watermark=2024-01-01T09:00:00 closed=2024-01-01T09:00:00
+view spend@1 boundary=2024-01-02T12:00:00 epoch=0 files=2 rows=6 online=-
+view pages@1 boundary=- epoch=0 files=0 rows=0 online=-
+view popular@1 boundary=2024-01-02T12:00:00 epoch=0 files=2 rows=7 online=-
+service shop outputs=8 served=0
+> checkpoint
+bytes=1637
+> cut "store/journal" 0
+bytes=1637
+> reopen
+records=1 dropped=0 removed=0
+> ingest orders "orders-2.csv"
+rows=7 stored=6 rejected=0 duplicate=1 late=2 watermark=2024-01-03T07:00:01
+> reopen
+records=2 dropped=0 removed=0
+> ingest orders "orders-1.csv"
+error: duplicate
+> ingest orders "orders-3.csv"
+rows=2 stored=2 rejected=0 duplicate=0 late=0 watermark=2024-01-05T00:00:00
+> compute spend to closed
+rows=9 entities=2 files=3 from=2024-01-02T12:00:00 to=2024-01-04T18:00:00
+> flip "store/events/orders-000002.col" 30
+flipped
+> check
+files=11 bytes=2804 damaged=1
+damaged events/orders-000002.col
+> compute popular to closed
+error: corrupt
+> flip "store/events/orders-000002.col" 30
+flipped
+> check
+files=11 bytes=2804 damaged=0
+> compute popular to closed
+rows=8 entities=3 files=2 from=2024-01-02T12:00:00 to=2024-01-04T12:00:00
+> cut "store/events/clicks-000003.col" 7
+bytes=137
+> check
+files=13 bytes=3084 damaged=1
+damaged events/clicks-000003.col
+> compute pages to closed
+error: corrupt
+> flip "store/journal" 20
+flipped
+> reopen
+records=0 dropped=1902 removed=13
+> list
+> check
+files=0 bytes=0 damaged=0
+> flip "store/journal" 0
+flipped
+> reopen
+error: corrupt
+> list
+error: corrupt
+> compute spend to closed
+error: corrupt
+> apply "base.features"
+error: corrupt
+> nonsense
+error: usage
+> print "store/journal"
+error: io
+> flip "store/journal" 0
+flipped
+> reopen
+records=0 dropped=0 removed=0
+> list
+> cut "store/journal" 1000000
+bytes=0
+> reopen
+records=0 dropped=0 removed=0
+> list
+> files
+journal 8 40426644
+> apply "base.features"
+entity user new
+entity item new
+source orders new
+source clicks new
+view spend@1 new
+view pages@1 new
+view popular@1 new
+service shop new
+> cut "store/journal" 100000
+bytes=0
+> flip "store/journal" 0
+error: usage
+> cut "absent" 1
+error: io
+> flip "absent" 1
+error: io
+> print "absent"
+error: io

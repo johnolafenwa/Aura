@@ -1,0 +1,5 @@
+# A store that is closed, cut and damaged between and within processes.
+status; checkpoint; compact; gc; reopen;
+project p; start p "one" at 1000; set 1 param a = 1, s = "text", f = false; set 1 tag t = "x"; log 1 step 0 m = 1; log 1 step 1 m = 2; log 1 step 2 m = nan; log 1 step 3 m = 4;
+status; reopen; show 1; checkpoint; status; reopen; show 1; log 1 step 3 m = 1; log 1 step 4 m = 5; log 1 step 5 m = 6; log 1 step 4 n = 1; artefact 1 "x" text "keep"; artefact 1 "x" text "newer"; start p "two"; log 2 step 9 m = 3;
+checkpoint; log 1 step 6 m = 7.5; log 2 step 10 m = 1; finish 2; delete 2; status; show 1; reopen; runs p select id, metric.m.count, metric.m.sum, metric.m.std, metric.m.median, metric.m.at(5), metric.m.first, metric.n; compact; status; reopen; series 1 m; gc; status;

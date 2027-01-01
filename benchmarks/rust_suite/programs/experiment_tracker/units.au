@@ -1,0 +1,241 @@
+# Numbers as counts of billionths, their text, and reals, SPEC.md section 2.
+from faults import Fault
+
+public UNIT: int64 = 1000000000
+public LIMIT: int64 = 1000000000000000000
+# The units of a point whose value is `nan`. No number has them.
+public NAN: int64 = -9223372036854775807
+# Reals from here on have no digits after the point.
+WHOLE_REALS: float64 = 4503599627370496.0
+
+
+# Text.
+
+
+public def number_text(units: int64) -> str:
+    """`-0.05` for -50,000,000 units."""
+    size = abs(units)
+    sign = "-" if units < 0 else ""
+    whole = size // UNIT
+    if size % UNIT == 0:
+        return f"{sign}{whole}"
+    return without_zeros(f"{sign}{whole}.{size % UNIT:09d}")
+
+
+def without_zeros(text: str) -> str:
+    """A text with a point, without the zeros at its end and without a point
+    that nothing follows."""
+    mut size = len(text)
+    while size > 1 and text[size - 1] == "0":
+        invariant size <= len(text)
+        decreases size
+        size -= 1
+    if size > 1 and text[size - 1] == ".":
+        size -= 1
+    return text[:size]
+
+
+public def real_text(value: float64) -> str:
+    """At most six digits after the point."""
+    text = without_zeros(f"{value:.6f}")
+    if text == "-0":
+        return "0"
+    return text
+
+
+public def coordinate_text(value: float64) -> str:
+    """At most two digits after the point."""
+    text = without_zeros(f"{value:.2f}")
+    if text == "-0":
+        return "0"
+    return text
+
+
+# Reals.
+
+
+public def real_of(units: int64) -> float64:
+    return units.to_float() / 1e9
+
+
+public def real_of_total(units: int128) -> float64:
+    """The real of a sum of units."""
+    return units.to_float() / 1e9
+
+
+public def rounded(value: float64) -> float64:
+    """The nearest whole number, the even one of two."""
+    if abs(value) >= WHOLE_REALS:
+        return value
+    return round(value).to_float()
+
+
+public def billionths(value: float64) -> float64:
+    """`r9` of the specification."""
+    return rounded(value * 1e9) / 1e9
+
+
+public def millionths(value: float64) -> float64:
+    """A value as a whole number of millionths, to compare it with others."""
+    return rounded(value * 1e6)
+
+
+# Reading.
+
+
+public copy class Number:
+    """A number as it is written. `whole` is its value if it is digits alone,
+    else -1, and `units` its units, or `NAN` when it is a whole number with
+    too many."""
+    public whole: int64
+    public units: int64
+
+
+public def is_digit(byte: uint8) -> bool:
+    ensures result == (byte >= 48 and byte <= 57)
+    return byte >= 48 and byte <= 57
+
+
+def digits_end(data: list[uint8], start: int64) -> int64:
+    """The position after the digits that start at a position."""
+    requires 0 <= start and start <= len(data)
+    ensures start <= result and result <= len(data)
+    mut at = start
+    while at < len(data) and is_digit(data[at]):
+        invariant start <= at and at <= len(data)
+        decreases len(data) - at
+        at += 1
+    return at
+
+
+public def number_end(data: list[uint8], start: int64) -> int64:
+    """The position after the longest number that starts at a position. It is
+    `start` when there is none."""
+    requires 0 <= start and start <= len(data)
+    ensures start <= result and result <= len(data)
+    mut end = digits_end(data, start)
+    if end == start:
+        return start
+    if end + 1 < len(data) and data[end] == 46 and is_digit(data[end + 1]):
+        end = digits_end(data, end + 1)
+    if end < len(data) and (data[end] == 101 or data[end] == 69):
+        mut power = end + 1
+        if power < len(data) and (data[power] == 43 or data[power] == 45):
+            power += 1
+        last = digits_end(data, power)
+        if last > power:
+            end = last
+    return end
+
+
+public def number_in(
+    data: list[uint8],
+    start: int64,
+    end: int64,
+) -> Result[Number, Fault]:
+    """The value of the number between two positions, which `number_end` gave."""
+    requires 0 <= start and start < end and end <= len(data)
+    whole_end = digits_end(data, start)
+    if whole_end >= end:
+        whole = try whole_in(data, start, end)
+        if whole > UNIT:
+            return Result.Ok(Number(whole=whole, units=NAN))
+        return Result.Ok(Number(whole=whole, units=whole * UNIT))
+    # The digits before and after the point make a whole number, and `power`
+    # is the power of ten that it is multiplied with.
+    mut power = 9
+    mut mantissa = 0
+    mut digits = 0
+    mut zeros = 0
+    mut at = start
+    mut is_after_point = false
+    while at < end and data[at] != 101 and data[at] != 69:
+        invariant start <= at and at <= end
+        decreases end - at
+        byte = data[at]
+        at += 1
+        if byte == 46:
+            is_after_point = true
+            continue
+        if is_after_point:
+            power -= 1
+        if byte == 48:
+            zeros += 1
+            continue
+        # Zeros count only between other digits.
+        if digits > 0:
+            digits += zeros
+        if digits < 18:
+            for _ in range(zeros if digits > 0 else 0):
+                mantissa = mantissa * 10
+            mantissa = mantissa * 10 + ((byte - 48) as int64)
+        digits += 1
+        zeros = 0
+        if digits > 18:
+            digits = 19
+    if at + 1 < end:
+        power += try exponent_in(data, at + 1, end)
+    if digits == 0:
+        return Result.Ok(Number(whole=-1, units=0))
+    power += zeros
+    if digits > 18 or power < 0 or power > 18:
+        return Result.Err(Fault.Range)
+    mut value = mantissa as int128
+    for _ in range(power):
+        value = value * 10
+    if value > (LIMIT as int128):
+        return Result.Err(Fault.Range)
+    return Result.Ok(Number(whole=-1, units=value as int64))
+
+
+def whole_in(data: list[uint8], start: int64, end: int64) -> Result[int64, Fault]:
+    """The value of digits, at most `LIMIT`."""
+    requires 0 <= start and start <= end and end <= len(data)
+    ensures match result:
+        case Result.Ok(value): 0 <= value and value <= LIMIT
+        case Result.Err(_): true
+    mut value = 0
+    for at in range(start, end):
+        invariant 0 <= value and value <= LIMIT
+        byte = data[at]
+        if not is_digit(byte):
+            return Result.Err(Fault.Syntax)
+        digit = (byte - 48) as int64
+        if value > (LIMIT - digit) // 10:
+            return Result.Err(Fault.Range)
+        value = value * 10 + digit
+    return Result.Ok(value)
+
+
+def exponent_in(data: list[uint8], start: int64, end: int64) -> Result[int64, Fault]:
+    """A power of at most four digits, with a sign or without."""
+    requires 0 <= start and start < end and end <= len(data)
+    has_sign = data[start] == 43 or data[start] == 45
+    first = start + 1 if has_sign else start
+    if end - first > 4 or first > end:
+        return Result.Err(Fault.Range)
+    power = try whole_in(data, first, end)
+    return Result.Ok(-power if data[start] == 45 else power)
+
+
+public def signed_units(data: list[uint8]) -> Result[int64, Fault] | None:
+    """The units of a text that is all one number with an optional `-`, or
+    None for any other text."""
+    start = 1 if len(data) > 0 and data[0] == 45 else 0
+    if start == len(data) or number_end(data, start) != len(data):
+        return None
+    return units_between(data, start, len(data), start == 1)
+
+
+public def units_between(
+    data: list[uint8],
+    start: int64,
+    end: int64,
+    is_negative: bool,
+) -> Result[int64, Fault]:
+    """The units of a number that has them."""
+    requires 0 <= start and start < end and end <= len(data)
+    number = try number_in(data, start, end)
+    if number.units == NAN:
+        return Result.Err(Fault.Range)
+    return Result.Ok(-number.units if is_negative else number.units)

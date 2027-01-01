@@ -1,0 +1,139 @@
+# The rows of a view as ranges of events, SPEC.md section 10. The events are
+# sorted by entity and time, so the events in a window are next to each other.
+from times import rounded_down
+
+
+public class Frames:
+    """For each new row its entity and its boundary, and for each window the
+    first event in it. The windows of a row all end before the same event."""
+    public entities: list[int64]
+    public times: list[int64]
+    public ends: list[int64]
+    # One list for each window.
+    public starts: list[list[int64]]
+
+
+public copy class Reach:
+    """The boundaries for which rows are made: those above `after`, up to
+    `last`, and `again` for every entity that has events before it. Without
+    `after` or `again` they are -1."""
+    public after: int64
+    public again: int64
+    public last: int64
+
+
+public def windows_reach(windows: list[int64]) -> int64:
+    """The longest window."""
+    ensures result >= 0
+    mut found = 0
+    for window in windows:
+        invariant found >= 0
+        found = max(found, window)
+    return found
+
+
+def next_boundary(time: int64, every: int64) -> int64:
+    """The first boundary after an event."""
+    requires every >= 1 and every <= 3153600000
+    requires 0 <= time and time <= 1000000000000
+    ensures result > time and result <= time + every
+    return rounded_down(time, every) + every
+
+
+class Walker:
+    """Goes over the events of one entity from boundary to boundary."""
+    # The first event that no window has yet.
+    next: int64
+    # For each window the first event in it.
+    firsts: list[int64]
+
+
+def upcoming(
+    walker: Walker,
+    times: list[int64],
+    end: int64,
+    every: int64,
+    windows: list[int64],
+) -> int64:
+    """The next boundary at which an event enters a window or leaves one, or -1
+    when all are out."""
+    requires every >= 1 and every <= 3153600000
+    mut found = -1
+    if walker.next < end:
+        found = boundary_of(times[walker.next], every)
+    for i in range(len(windows)):
+        first = walker.firsts[i]
+        if first < walker.next:
+            leaves = boundary_of(times[first], every) + windows[i]
+            if found < 0 or leaves < found:
+                found = leaves
+    return found
+
+
+def boundary_of(time: int64, every: int64) -> int64:
+    """`next_boundary` for a time from a file."""
+    requires every >= 1 and every <= 3153600000
+    return next_boundary(min(max(time, 0), 1000000000000), every)
+
+
+def advance(
+    walker: mut Walker,
+    times: list[int64],
+    end: int64,
+    boundary: int64,
+    windows: list[int64],
+):
+    """Moves to a boundary: takes in the events before it, and lets go of those
+    that are too old for a window."""
+    while walker.next < end and times[walker.next] < boundary:
+        walker.next += 1
+    for i in range(len(windows)):
+        oldest = boundary - windows[i]
+        mut first = walker.firsts[i]
+        while first < walker.next and times[first] < oldest:
+            first += 1
+        walker.firsts[i] = first
+
+
+def add_row(frames: mut Frames, entity: int64, boundary: int64, walker: Walker):
+    frames.entities.append(entity)
+    frames.times.append(boundary)
+    frames.ends.append(walker.next)
+    for i in range(len(walker.firsts)):
+        frames.starts[i].append(walker.firsts[i])
+
+
+public def make_frames(
+    times: list[int64],
+    bounds: list[int64],
+    every: int64,
+    windows: list[int64],
+    reach: Reach,
+) -> Frames:
+    """The rows of all entities. The events of entity `k` are those from
+    `bounds[k]` up to `bounds[k + 1]`, and none is too old to count in the
+    first row that may come."""
+    requires every >= 1 and every <= 3153600000
+    mut frames = Frames(
+        entities=[],
+        times=[],
+        ends=[],
+        starts=[list[int64]() for _ in windows],
+    )
+    for entity in range(len(bounds) - 1):
+        start = bounds[entity]
+        end = bounds[entity + 1]
+        mut walker = Walker(next=start, firsts=[start] * len(windows))
+        if reach.again >= 0:
+            advance(walker, times, end, reach.again, windows)
+            if walker.next > start:
+                add_row(frames, entity, reach.again, walker)
+        elif reach.after >= 0:
+            advance(walker, times, end, reach.after, windows)
+        while true:
+            boundary = upcoming(walker, times, end, every, windows)
+            if boundary < 0 or boundary > reach.last:
+                break
+            advance(walker, times, end, boundary, windows)
+            add_row(frames, entity, boundary, walker)
+    return frames

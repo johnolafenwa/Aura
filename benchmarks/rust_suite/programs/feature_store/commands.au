@@ -1,0 +1,173 @@
+# The commands of a script, SPEC.md section 12, from their tokens.
+from columns import Column
+from columns import Type
+from columns import full_column
+from columns import text_column
+from faults import Fault
+from faults import Trouble
+from faults import fault
+from reader import Reader
+from reader import reader_of
+from tokens import Kind
+
+
+public class Name:
+    """The name of a view. Version 0 is the newest one."""
+    public name: str
+    public version: int64
+
+
+public enum Command:
+    Apply(file: str)
+    Ingest(source: str, file: str)
+    # -1 stands for `closed`.
+    Compute(view: Name, time: int64)
+    Backfill(view: Name, time: int64)
+    Compact(view: Name)
+    Materialize(view: Name)
+    Training(service: str, requests: str, target: str)
+    Serve(service: str, requests: str, target: str, batch: int64)
+    Drift(service: str, file: str)
+    # The key is a column with one row.
+    Show(view: Name, key: Column)
+    Online(view: Name, key: Column)
+    Lineage(owner: Name, name: str)
+    Describe(kind: str, name: Name)
+    List
+    Checkpoint
+    Reopen
+    Check
+    Files
+    Print(file: str)
+    Cut(file: str, count: int64)
+    Flip(file: str, place: int64)
+
+
+public def needs_store(command: Command) -> bool:
+    """Whether a command can't do anything without an open store."""
+    return match command:
+        case Command.Reopen | Command.Files: false
+        case Command.Print(_): false
+        case Command.Cut(_, _) | Command.Flip(_, _): false
+        case _: true
+
+
+public def parse_command(line: str) -> Result[Command, Fault]:
+    """The command on a line. A bad token is `syntax`, and anything else that is
+    not right `usage`."""
+    match own reader_of(line):
+        case Result.Err(_):
+            return Result.Err(fault(Trouble.Syntax))
+        case Result.Ok(reader):
+            mut input = reader
+            match own read_command(input):
+                case Result.Ok(command):
+                    if input.peek() == Kind.End:
+                        return Result.Ok(command)
+                    return Result.Err(fault(Trouble.Usage))
+                case Result.Err(_):
+                    return Result.Err(fault(Trouble.Usage))
+
+
+def read_command(input: mut Reader) -> Result[Command, Fault]:
+    word = try input.name()
+    match word:
+        case "apply":
+            return Result.Ok(Command.Apply(try input.quoted()))
+        case "ingest":
+            source = try input.name()
+            return Result.Ok(Command.Ingest(source, try input.quoted()))
+        case "compute":
+            view_name = try read_view(input)
+            try input.expect_word("to")
+            if input.accept_word("closed"):
+                return Result.Ok(Command.Compute(view_name, -1))
+            return Result.Ok(Command.Compute(view_name, try input.time()))
+        case "backfill":
+            view_name = try read_view(input)
+            try input.expect_word("from")
+            return Result.Ok(Command.Backfill(view_name, try input.time()))
+        case "compact":
+            return Result.Ok(Command.Compact(try read_view(input)))
+        case "materialize":
+            return Result.Ok(Command.Materialize(try read_view(input)))
+        case "training":
+            service = try input.name()
+            requests = try input.quoted()
+            try input.expect_word("to")
+            return Result.Ok(Command.Training(service, requests, try input.quoted()))
+        case "serve":
+            return read_serve(input)
+        case "drift":
+            service = try input.name()
+            return Result.Ok(Command.Drift(service, try input.quoted()))
+        case "show":
+            view_name = try read_view(input)
+            return Result.Ok(Command.Show(view_name, try read_key(input)))
+        case "online":
+            view_name = try read_view(input)
+            return Result.Ok(Command.Online(view_name, try read_key(input)))
+        case "lineage":
+            owner = try read_view(input)
+            try input.expect(Kind.Point)
+            return Result.Ok(Command.Lineage(owner, try input.name()))
+        case "describe":
+            return read_describe(input)
+        case "print":
+            return Result.Ok(Command.Print(try input.quoted()))
+        case "cut":
+            file = try input.quoted()
+            return Result.Ok(Command.Cut(file, try input.whole()))
+        case "flip":
+            file = try input.quoted()
+            return Result.Ok(Command.Flip(file, try input.whole()))
+        case _:
+            return plain_command(word)
+
+
+def plain_command(word: str) -> Result[Command, Fault]:
+    """The commands that are one word."""
+    return match word:
+        case "list": Result.Ok(Command.List)
+        case "checkpoint": Result.Ok(Command.Checkpoint)
+        case "reopen": Result.Ok(Command.Reopen)
+        case "check": Result.Ok(Command.Check)
+        case "files": Result.Ok(Command.Files)
+        case _: Result.Err(fault(Trouble.Usage))
+
+
+def read_view(input: mut Reader) -> Result[Name, Fault]:
+    name = try input.name()
+    version = input.version()
+    return Result.Ok(Name(name=name, version=version))
+
+
+def read_serve(input: mut Reader) -> Result[Command, Fault]:
+    service = try input.name()
+    requests = try input.quoted()
+    try input.expect_word("to")
+    target = try input.quoted()
+    try input.expect_word("batch")
+    batch = try input.whole()
+    if batch < 1 or batch > 10000:
+        return Result.Err(fault(Trouble.Usage))
+    return Result.Ok(Command.Serve(service, requests, target, batch))
+
+
+def read_describe(input: mut Reader) -> Result[Command, Fault]:
+    kind = try input.name()
+    if not ["entity", "source", "view", "service"].contains(kind):
+        return Result.Err(fault(Trouble.Usage))
+    if kind == "view":
+        return Result.Ok(Command.Describe(kind, try read_view(input)))
+    name = try input.name()
+    return Result.Ok(Command.Describe(kind, Name(name=name, version=0)))
+
+
+def read_key(input: mut Reader) -> Result[Column, Fault]:
+    """A number, with or without a minus, or a text."""
+    if input.peek() == Kind.Text:
+        return Result.Ok(text_column([try input.quoted()], [true]))
+    negative = input.accept(Kind.Minus)
+    number = try input.whole()
+    return Result.Ok(full_column(Type.Int, [-number if negative else number]))

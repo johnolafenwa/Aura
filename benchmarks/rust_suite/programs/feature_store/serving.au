@@ -1,0 +1,141 @@
+# Answers from the online rows, and the log of what was served, SPEC.md section
+# 11.
+import fs
+from colfile import write_table
+from columns import Table
+from columns import Type
+from columns import empty_table
+from columns import full_column
+from csv_output import to_csv
+from faults import Fault
+from faults import Trouble
+from faults import fault
+from faults import stored
+from journal import commit
+from keys import new_index
+from online import OnlineRows
+from online import load_online
+from records import DataFile
+from records import Record
+from requests import Finds
+from requests import Found
+from requests import Requests
+from requests import answers
+from requests import beside
+from requests import key_column
+from requests import no_finds
+from requests import read_requests
+from state import State
+from syntax import View
+
+
+class Lookups:
+    """The answers of one view, batch after batch."""
+    places: list[int64]
+    count: int64
+
+
+def look_up(
+    view: View,
+    online: OnlineRows,
+    requests: Requests,
+    batch: int64,
+    finds: mut Finds,
+) -> Result[Lookups, Fault]:
+    """The online row for each request, by the reading rule. Each batch looks
+    up each different key once."""
+    requires batch >= 1
+    keys = try key_column(requests, view.entity)
+    mut lookups = Lookups(places=[], count=0)
+    mut start = 0
+    while start < len(requests.times):
+        invariant start >= 0
+        end = min(start + batch, len(requests.times))
+        rows = [row for row in range(start, end)]
+        wanted = keys.take(rows)
+        # The number of the key of each request among those of the batch.
+        mut index = new_index()
+        numbers = index.add_column(wanted)
+        mut firsts: list[int64] = []
+        for i in range(len(numbers)):
+            if numbers[i] == len(firsts):
+                firsts.append(i)
+        found = online.find(wanted.take(firsts))
+        lookups.count += len(found)
+        for i in range(len(numbers)):
+            time = requests.times[start + i]
+            place = found[numbers[i]]
+            lookups.places.append(usable(view, online, place, time, finds))
+        start = end
+    return Result.Ok(lookups)
+
+
+def usable(
+    view: View,
+    online: OnlineRows,
+    place: int64,
+    time: int64,
+    finds: mut Finds,
+) -> int64:
+    """The row when it can be seen at a time and is not too old, else -1."""
+    if place < 0 or online.times[place] + view.delay > time:
+        finds.missing += 1
+        return -1
+    if time - online.times[place] > view.ttl:
+        finds.stale += 1
+        return -1
+    finds.hits += 1
+    return place
+
+
+public def serve(
+    state: mut State,
+    root: str,
+    at: int64,
+    path: str,
+    target: str,
+    batch: int64,
+) -> Result[str, Fault]:
+    """Answers the requests in `path` and writes them with the answers to
+    `target`. The answers are kept to be compared with training sets."""
+    requires 0 <= at and at < len(state.registry.services)
+    requires 1 <= batch and batch <= 10000
+    view service = state.registry.services[at]
+    name = service.name.clone()
+    requests = try read_requests(state, service, path)
+    mut finds = no_finds()
+    mut lookups = 0
+    mut found: list[Found] = []
+    for used in service.uses:
+        place = state.registry.view_place(used.view, used.version)
+        if place < 0:
+            return Result.Err(fault(Trouble.Unknown))
+        view view = state.registry.views[place].view
+        online = try load_online(state, root, place)
+        answered = try look_up(view, online, requests, batch, finds)
+        lookups += answered.count
+        found.append(Found(rows=online.rows, places=answered.places))
+    count = max(requests.table.rows, 0)
+    outputs = try answers(state, service, count, found)
+    log = served_table(requests, outputs)
+    table = beside(requests.table, outputs)
+    try stored(fs.write_string(target, to_csv(table)))
+    if count > 0:
+        file_name = f"{name}-{state.next_number()}.col"
+        size = try write_table(f"{root}/served/{file_name}", log)
+        file = DataFile(name=file_name, rows=count, size=size)
+        try commit(state, root, Record.Serve(name, file))
+    batches = (count + batch - 1) // batch
+    return Result.Ok(
+        f"requests={count} batches={batches} lookups={lookups} {finds.text()}"
+    )
+
+
+def served_table(requests: Requests, outputs: Table) -> Table:
+    """The times of the requests and the answers."""
+    mut log = empty_table([], [])
+    log.rows = outputs.rows
+    log.add_column("time", full_column(Type.Time, requests.times.copy()))
+    for i in range(len(outputs.names)):
+        log.add_column(outputs.names[i].clone(), outputs.columns[i].copied())
+    return log

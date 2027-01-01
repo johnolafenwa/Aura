@@ -1,0 +1,312 @@
+# The types of expressions and of what is made from events, SPEC.md sections 5
+# and 6.
+from columns import Type
+from columns import is_number
+from faults import Fault
+from faults import Trouble
+from faults import fault
+from quantities import dec_as_real
+from quantities import int_as_real
+from syntax import Aggregate
+from syntax import Call
+from syntax import Expr
+from syntax import Literal
+from syntax import Operator
+from syntax import Pair
+from syntax import Relation
+
+
+public class Scope:
+    """The names that an expression sees, and their types."""
+    public names: list[str]
+    public types: list[Type]
+
+    public def place_of(self, name: str) -> int64:
+        """The position of a name, or -1."""
+        ensures -1 <= result and result < len(self.names)
+        for i in range(len(self.names)):
+            if self.names[i] == name:
+                return i
+        return -1
+
+    public def type_of(self, name: str) -> Result[Type, Fault]:
+        for i in range(len(self.names)):
+            if self.names[i] == name:
+                return Result.Ok(self.types[i])
+        return Result.Err(fault(Trouble.Unknown))
+
+    public def add(mut self, name: own str, type: Type):
+        self.names.append(name)
+        self.types.append(type)
+
+
+public def new_scope() -> Scope:
+    return Scope(names=[], types=[])
+
+
+def wrong_type() -> Fault:
+    return fault(Trouble.Type)
+
+
+def check_that(condition: bool) -> Result[None, Fault]:
+    if condition:
+        return Result.Ok(None)
+    return Result.Err(wrong_type())
+
+
+public def common_type(types: list[Type]) -> Result[Type, Fault]:
+    """The type that all of these become when they meet."""
+    if types.is_empty():
+        return Result.Err(wrong_type())
+    first = types[0]
+    mut same = true
+    mut numbers = true
+    for type in types:
+        same = same and type == first
+        numbers = numbers and is_number(type)
+    if same:
+        return Result.Ok(first)
+    if numbers:
+        return Result.Ok(Type.Real)
+    return Result.Err(wrong_type())
+
+
+public def arithmetic_type(left: Type, right: Type, divides: bool) -> Type:
+    if left == Type.Int and right == Type.Int and not divides:
+        return Type.Int
+    return Type.Real
+
+
+public def literal_type(literal: Literal) -> Type:
+    return match literal:
+        case Literal.None: Type.Int
+        case Literal.Whole(type, _): type
+        case Literal.Text(_): Type.Str
+
+
+# Expressions.
+
+
+public def check(expr: Expr, scope: Scope) -> Result[Type, Fault]:
+    """The type of an expression, or what is wrong with it."""
+    match expr:
+        case Expr.Constant(literal):
+            return Result.Ok(literal_type(literal))
+        case Expr.Name(name):
+            return scope.type_of(name)
+        case Expr.Negate(operand):
+            type = try check(operand, scope)
+            try check_that(is_number(type))
+            return Result.Ok(type)
+        case Expr.Not(operand):
+            try check_that(try check(operand, scope) == Type.Bool)
+            return Result.Ok(Type.Bool)
+        case Expr.IsNull(operand):
+            _ = try check(operand, scope)
+            return Result.Ok(Type.Bool)
+        case Expr.And(sides) | Expr.Or(sides):
+            types = try check_sides(sides, scope)
+            try check_that(types[0] == Type.Bool and types[1] == Type.Bool)
+            return Result.Ok(Type.Bool)
+        case Expr.Arithmetic(operator, sides):
+            types = try check_sides(sides, scope)
+            try check_that(is_number(types[0]) and is_number(types[1]))
+            divides = operator == Operator.Divide
+            return Result.Ok(arithmetic_type(types[0], types[1], divides))
+        case Expr.Compare(relation, sides):
+            type = try common_type(try check_sides(sides, scope))
+            if type == Type.Bool:
+                equality = relation == Relation.Equal or relation == Relation.Unequal
+                try check_that(equality)
+            return Result.Ok(Type.Bool)
+        case Expr.Call(call):
+            return check_call(call, scope)
+
+
+def check_sides(sides: Pair, scope: Scope) -> Result[list[Type], Fault]:
+    """The types of the two sides, from left to right."""
+    ensures match result:
+        case Result.Ok(types): len(types) == 2
+        case Result.Err(_): true
+    left = try check(sides.left, scope)
+    right = try check(sides.right, scope)
+    return Result.Ok([left, right])
+
+
+FUNCTIONS: list[str] = [
+    "ln",
+    "exp",
+    "sqrt",
+    "abs",
+    "round",
+    "least",
+    "greatest",
+    "clip",
+    "coalesce",
+    "if",
+    "bucket",
+    "hour",
+    "weekday",
+    "length",
+    "lower",
+    "contains",
+]
+
+
+def check_call(call: Call, scope: Scope) -> Result[Type, Fault]:
+    if not FUNCTIONS.contains(call.name):
+        return Result.Err(fault(Trouble.Unknown))
+    mut types: list[Type] = []
+    for argument in call.arguments:
+        types.append(try check(argument, scope))
+    count = len(types)
+    if count == 0:
+        return Result.Err(wrong_type())
+    first = types[0]
+    match call.name:
+        case "ln" | "exp" | "sqrt" | "abs" | "round":
+            try check_that(count == 1 and is_number(first))
+            if call.name == "abs":
+                return Result.Ok(first)
+            if call.name == "round":
+                return Result.Ok(Type.Int)
+            return Result.Ok(Type.Real)
+        case "least" | "greatest" | "clip":
+            try check_that(count >= 2 and (call.name != "clip" or count == 3))
+            type = try common_type(types)
+            try check_that(is_number(type))
+            return Result.Ok(type)
+        case "coalesce":
+            try check_that(count >= 2)
+            return common_type(types)
+        case "if":
+            try check_that((count == 2 or count == 3) and first == Type.Bool)
+            return common_type(types[1:])
+        case "bucket":
+            try check_that(count >= 2)
+            type = try common_type(types)
+            try check_that(is_number(type))
+            bounds = try bounds_of(call, type)
+            for i in range(1, len(bounds)):
+                try check_that(bounds[i - 1] < bounds[i])
+            return Result.Ok(Type.Int)
+        case "hour" | "weekday":
+            try check_that(count == 1 and first == Type.Time)
+            return Result.Ok(Type.Int)
+        case "contains":
+            try check_that(count == 2 and first == Type.Str and types[1] == Type.Str)
+            return Result.Ok(Type.Bool)
+        case _:
+            # `length` and `lower`.
+            try check_that(count == 1 and first == Type.Str)
+            return Result.Ok(Type.Int if call.name == "length" else Type.Str)
+
+
+public def bounds_of(call: Call, type: Type) -> Result[list[int64], Fault]:
+    """The bounds of a `bucket`, as numbers of the type in which it compares."""
+    mut found: list[int64] = []
+    for i in range(1, len(call.arguments)):
+        found.append(try bound_of(call.arguments[i], type, 1))
+    return Result.Ok(found)
+
+
+def bound_of(argument: Expr, type: Type, sign: int64) -> Result[int64, Fault]:
+    """A number, or a minus and a number."""
+    requires sign == 1 or sign == -1
+    match argument:
+        case Expr.Negate(operand):
+            if sign == -1:
+                return Result.Err(wrong_type())
+            return bound_of(operand, type, -1)
+        case Expr.Constant(literal):
+            match converted_literal(literal, type):
+                case Literal.Whole(_, number):
+                    return Result.Ok(number * sign)
+                case _:
+                    return Result.Err(wrong_type())
+        case _:
+            return Result.Err(wrong_type())
+
+
+# Literals.
+
+
+public def converted_literal(literal: Literal, type: Type) -> Literal:
+    """A literal as a value of a type, or `None` when it does not fit. Numbers
+    fit the types that are more exact."""
+    match literal:
+        case Literal.None:
+            return Literal.None
+        case Literal.Text(text):
+            if type == Type.Str:
+                return Literal.Text(text.clone())
+            return Literal.None
+        case Literal.Whole(own_type, number):
+            if own_type == type:
+                return Literal.Whole(type, number)
+            if own_type == Type.Int and type == Type.Dec:
+                # A number that is read is at most 10^12 in size.
+                return Literal.Whole(type, number * 10000)
+            if type != Type.Real:
+                return Literal.None
+            real = as_real(own_type, number)
+            if real is None:
+                return Literal.None
+            return Literal.Whole(type, real)
+
+
+public def as_real(type: Type, value: int64) -> int64 | None:
+    """A number of any type as a `real`."""
+    match type:
+        case Type.Int:
+            return int_as_real(value)
+        case Type.Dec:
+            return dec_as_real(value)
+        case Type.Real:
+            return value
+        case _:
+            return None
+
+
+public def check_default(literal: Literal, type: Type) -> Result[None, Fault]:
+    match literal:
+        case Literal.None:
+            return Result.Ok(None)
+        case _:
+            pass
+    match converted_literal(literal, type):
+        case Literal.None:
+            return Result.Err(wrong_type())
+        case _:
+            return Result.Ok(None)
+
+
+# Functions over events.
+
+
+public def is_event_function(name: str) -> bool:
+    return match name:
+        case "count" | "distinct" | "sum" | "mean" | "min" | "max": true
+        case "percentile" | "last": true
+        case _: false
+
+
+public def aggregate_type(aggregate: Aggregate, field: Type) -> Result[Type, Fault]:
+    """The type of a feature, when `field` is the type of its field. Without
+    one that is not looked at."""
+    has_field = aggregate.field != ""
+    if aggregate.function == "percentile":
+        try check_that(aggregate.number >= 1 and aggregate.number <= 100)
+    else:
+        try check_that(aggregate.number == 0)
+        try check_that(has_field or aggregate.function == "count")
+    match aggregate.function:
+        case "count" | "distinct":
+            return Result.Ok(Type.Int)
+        case "last":
+            return Result.Ok(field)
+        case _:
+            try check_that(field == Type.Int or field == Type.Dec)
+            if aggregate.function == "mean":
+                return Result.Ok(Type.Real)
+            return Result.Ok(field)

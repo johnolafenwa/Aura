@@ -1,0 +1,171 @@
+ok
+ok
+error: duplicate
+ok
+run=1
+run=2
+error: conflict
+error: order
+error: no such project
+error: no such run
+error: syntax
+error: syntax
+ok
+ok
+error: conflict
+error: duplicate
+error: range
+error: range
+error: range
+error: range
+error: range
+ok
+ok
+ok
+ok
+ok
+ok
+error: syntax
+ok
+ok
+error: syntax
+error: syntax
+error: no such run
+error: syntax
+ok
+ok
+error: order
+ok
+error: order
+error: duplicate
+ok
+error: range
+error: range
+error: range
+error: range
+error: range
+ok
+error: range
+error: syntax
+ok
+version=1 size=12 hash=a0c76a31f14d
+version=1 size=12 hash=a0c76a31f14d
+version=2 size=13 hash=53959fa102f3
+error: range
+error: io
+version=1 size=12 hash=a0c76a31f14d
+error: no such run
+name,version,size,hash
+copy,1,12,a0c76a31f14d6cbed530bfac73778a5bb84861b795e8bd5d4c8eee29784fb766
+weights,1,12,a0c76a31f14d6cbed530bfac73778a5bb84861b795e8bd5d4c8eee29784fb766
+weights,2,13,53959fa102f31e51d8d1ee12fe89c2fd7cd556dbaf2c6102046d195a504850a0
+error: no such run
+error: no such run
+size=12
+size=13
+error: no such artefact
+error: range
+error: no such artefact
+version=1 size=13 hash=53959fa102f3
+run 1
+project p
+name "first"
+state running
+created 100
+param a 1000000000
+param b 1000000000
+param bias -0.5
+param big 123456789.123456789
+param c 0.000000001
+param d 1
+param e 0
+param extra 15
+param f 150
+param layers 12
+param lr 0.0003
+param opt "adam"
+param warm true
+tag note "a, \"b\""
+tag team "blue"
+metric acc points=2 nans=0 last=5
+metric loss points=4 nans=1 last=1000000000000000000
+artefact "copy" versions=1
+artefact "weights" versions=2
+run 2
+project p
+name "se\"co\\nd\t,"
+state running
+parent 1
+created 105
+metric only/nan points=1 nans=1 last=3
+artefact "again" versions=1
+error: no such run
+1 "first" running
+  2 "se\"co\\nd\t," running
+error: no such project
+ok
+ok
+error: no such run
+error: no such run
+error: state
+error: state
+error: state
+error: range
+error: state
+error: state
+error: state
+run=3
+error: no such run
+error: no such run
+error: no such run
+error: no such run
+error: no such run
+1 "first" finished
+  2 "se\"co\\nd\t," finished
+3 "four" running
+error: no such run
+error: no such run
+1 "first" finished
+  2 "se\"co\\nd\t," finished
+3 "four" running
+projects=3 runs=3 sweeps=0 points=7 segments=0 stored=0 logged=760
+run=4
+error: no such run
+error: no such run
+error: no such run
+error: syntax
+error: syntax
+error: syntax
+error: syntax
+error: syntax
+error: syntax
+error: syntax
+error: syntax
+ok
+error: syntax
+error: syntax
+ok
+error: syntax
+ok
+error: syntax
+ok
+error: range
+run=5
+run=6
+1 "first" finished
+  2 "se\"co\\nd\t," finished
+3 "four" running
+4 "six" running
+5 "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn" running
+6 "é ünïcode 漢字 😀" running
+n,l
+5,first
+10,"se""co\nd	,"
+4,four
+3,six
+199,nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
+14,é ünïcode 漢字 😀
+runs=0
+runs=0
+error: syntax
+status 0

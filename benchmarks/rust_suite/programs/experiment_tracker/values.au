@@ -1,0 +1,172 @@
+# Parameters, the values of expressions, their order and their text, SPEC.md
+# sections 2 and 6.
+from units import number_text
+from units import real_of
+from units import real_text
+
+
+public enum Parameter:
+    """What a parameter of a run holds."""
+    Number(units: int64)
+    Text(text: str)
+    Flag(flag: bool)
+
+
+public enum Value:
+    """What an expression gives."""
+    Missing
+    Real(number: float64)
+    Text(text: str)
+    Flag(flag: bool)
+
+
+public def copied_parameter(parameter: Parameter) -> Parameter:
+    return match parameter:
+        case Parameter.Number(units): Parameter.Number(units)
+        case Parameter.Text(text): Parameter.Text(text.clone())
+        case Parameter.Flag(flag): Parameter.Flag(flag)
+
+
+public def copied_value(value: Value) -> Value:
+    return match value:
+        case Value.Missing: Value.Missing
+        case Value.Real(number): Value.Real(number)
+        case Value.Text(text): Value.Text(text.clone())
+        case Value.Flag(flag): Value.Flag(flag)
+
+
+public def value_of(parameter: Parameter) -> Value:
+    return match parameter:
+        case Parameter.Number(units): Value.Real(real_of(units))
+        case Parameter.Text(text): Value.Text(text.clone())
+        case Parameter.Flag(flag): Value.Flag(flag)
+
+
+# Comparing.
+
+
+def flag_rank(flag: bool) -> int64:
+    ensures 0 <= result and result <= 1
+    return 1 if flag else 0
+
+
+public def order_of[T: Ord[T]](left: T, right: T) -> int64:
+    """-1, 0 or 1 when the left one is smaller, equal or larger."""
+    ensures -1 <= result and result <= 1
+    if left < right:
+        return -1
+    if right < left:
+        return 1
+    return 0
+
+
+def value_kind(value: Value) -> int64:
+    """The place of a kind of values in an order. Missing ones come last."""
+    ensures 0 <= result and result <= 3
+    return match value:
+        case Value.Real(_): 0
+        case Value.Text(_): 1
+        case Value.Flag(_): 2
+        case Value.Missing: 3
+
+
+public def same_kind(left: Value, right: Value) -> bool:
+    return value_kind(left) == value_kind(right)
+
+
+public def value_order(left: Value, right: Value) -> int64:
+    """How two values stand to each other. 0 means that they are equal."""
+    ensures -1 <= result and result <= 1
+    match left:
+        case Value.Real(first):
+            match right:
+                case Value.Real(second):
+                    return order_of(first, second)
+                case _:
+                    pass
+        case Value.Text(first):
+            match right:
+                case Value.Text(second):
+                    return order_of(first, second)
+                case _:
+                    pass
+        case Value.Flag(first):
+            match right:
+                case Value.Flag(second):
+                    return order_of(flag_rank(first), flag_rank(second))
+                case _:
+                    pass
+        case Value.Missing:
+            pass
+    return order_of(value_kind(left), value_kind(right))
+
+
+def parameter_kind(parameter: Parameter) -> int64:
+    ensures 0 <= result and result <= 2
+    return match parameter:
+        case Parameter.Number(_): 0
+        case Parameter.Text(_): 1
+        case Parameter.Flag(_): 2
+
+
+public def parameter_order(left: Parameter, right: Parameter) -> int64:
+    """How two parameters stand to each other: numbers by size, then texts,
+    then `false` and `true`."""
+    ensures -1 <= result and result <= 1
+    match left:
+        case Parameter.Number(first):
+            match right:
+                case Parameter.Number(second):
+                    return order_of(first, second)
+                case _:
+                    pass
+        case Parameter.Text(first):
+            match right:
+                case Parameter.Text(second):
+                    return order_of(first, second)
+                case _:
+                    pass
+        case Parameter.Flag(first):
+            match right:
+                case Parameter.Flag(second):
+                    return order_of(flag_rank(first), flag_rank(second))
+                case _:
+                    pass
+    return order_of(parameter_kind(left), parameter_kind(right))
+
+
+# Text.
+
+
+public def quoted(text: str) -> str:
+    """A text as a script writes it."""
+    escaped = text.replace("\\", "\\\\").replace("\"", "\\\"")
+    return f"\"{escaped.replace("\n", "\\n").replace("\t", "\\t")}\""
+
+
+public def flag_text(flag: bool) -> str:
+    return "true" if flag else "false"
+
+
+public def parameter_text(parameter: Parameter) -> str:
+    """The text in a table."""
+    return match parameter:
+        case Parameter.Number(units): number_text(units)
+        case Parameter.Text(text): text.clone()
+        case Parameter.Flag(flag): flag_text(flag)
+
+
+public def parameter_literal(parameter: Parameter) -> str:
+    """The text as a script writes it."""
+    return match parameter:
+        case Parameter.Text(text): quoted(text)
+        case _: parameter_text(parameter)
+
+
+public def cell_of(value: Value) -> str | None:
+    """The text of a value in a table, or None for a missing one."""
+    return match value:
+        case Value.Missing: None
+        case Value.Real(number): real_text(number)
+        case Value.Text(text): text.clone()
+        case Value.Flag(flag): flag_text(flag)

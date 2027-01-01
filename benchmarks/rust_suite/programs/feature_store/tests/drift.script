@@ -1,0 +1,27 @@
+apply "drift.features"
+ingest s "drift-events.csv"
+compute v to closed
+materialize v
+training all "drift-train.csv" to "train"
+drift all "train"
+serve all "drift-near.csv" to "a.csv" batch 7
+drift all "train"
+serve all "drift-far.csv" to "b.csv" batch 7
+drift all "train"
+drift less "train"
+serve less "drift-gone.csv" to "c.csv" batch 1
+drift less "train"
+training less "drift-far.csv" to "less"
+drift less "less"
+training less "drift-gone.csv" to "gone"
+drift less "gone"
+serve less "drift-far.csv" to "d.csv" batch 100
+drift less "less"
+drift less "gone"
+apply "drift-less.features"
+drift less "less"
+serve less "drift-far.csv" to "e.csv" batch 3
+drift less "less"
+training less "drift-far.csv" to "less"
+drift less "less"
+list

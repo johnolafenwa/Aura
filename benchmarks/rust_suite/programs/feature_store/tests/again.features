@@ -1,0 +1,5 @@
+service both { use wide; }
+view wide version 4 { from good; by b; every 1m; ttl 1s; feature p = percentile(last, 100) over 1m; }
+entity a: int;
+service more { use wide (p); }
+view wide version 2 { from good; by b; every 1m; ttl 1s; feature p = percentile(last, 100) over 1m; derive q = if(p > 1, @2024-01-01, @2024-01-01T05:06:07); }

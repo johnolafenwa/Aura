@@ -1,0 +1,182 @@
+# Statements that change runs, SPEC.md section 5.
+from changes import Beginning
+from changes import Change
+from faults import Fault
+from points import Points
+from runs import RUNNING
+from store import Store
+from syntax import NamedParameter
+from syntax import NamedText
+from syntax import NamedUnits
+from syntax import NewRun
+from values import Parameter
+from values import parameter_order
+
+public LONGEST_TEXT: int64 = 200
+
+
+public def time_of(store: Store, time: int64 | None) -> Result[int64, Fault]:
+    """The time after `at`, or one after the clock."""
+    if time is None:
+        return Result.Ok(store.tracker.clock + 1)
+    if time < store.tracker.clock:
+        return Result.Err(Fault.Order)
+    return Result.Ok(time)
+
+
+public def start_run(store: mut Store, run: NewRun) -> Result[str, Fault]:
+    project = try store.tracker.project(run.project)
+    parent = run.parent
+    if parent is not None:
+        _ = try store.tracker.known(parent)
+    if run.name.byte_len() > LONGEST_TEXT:
+        return Result.Err(Fault.Range)
+    if parent is not None:
+        if store.tracker.runs[parent].project != project:
+            return Result.Err(Fault.Conflict)
+        try check_running(store, parent)
+    beginning = Beginning(
+        run=store.tracker.next_run,
+        project=project,
+        parent=0 if parent is None else parent,
+        time=try time_of(store, run.time),
+        name=run.name.clone(),
+    )
+    output = f"run={beginning.run}\n"
+    try store.commit([Change.Start(beginning)])
+    return Result.Ok(output)
+
+
+def check_running(store: Store, run: int64) -> Result[None, Fault]:
+    if store.tracker.runs[run].state != RUNNING:
+        return Result.Err(Fault.State)
+    return Result.Ok(None)
+
+
+def check_different(names: list[str]) -> Result[None, Fault]:
+    """Whether no name comes twice in a sorted list."""
+    for i in range(1, len(names)):
+        if names[i - 1] == names[i]:
+            return Result.Err(Fault.Duplicate)
+    return Result.Ok(None)
+
+
+# Parameters and tags.
+
+
+public def set_parameters(
+    store: mut Store,
+    run: int64,
+    values: own list[NamedParameter],
+) -> Result[str, Fault]:
+    """Sets parameters that are new. Those that are there must be equal."""
+    _ = try store.tracker.known(run)
+    try check_running(store, run)
+    mut items = values
+    items.sort(key=lambda (item: NamedParameter) -> str: item.name.clone())
+    names = [item.name.clone() for item in items]
+    try check_different(names)
+    mut added: list[NamedParameter] = []
+    for item in own items:
+        if try is_new_parameter(store, run, item.name, item.value):
+            added.append(item)
+    if not added.is_empty():
+        try store.commit([Change.Parameters(run, added)])
+    return Result.Ok("ok\n")
+
+
+def is_new_parameter(
+    store: Store,
+    run: int64,
+    name: str,
+    value: Parameter,
+) -> Result[bool, Fault]:
+    view parameters = store.tracker.runs[run].parameters
+    match parameters.lookup(name):
+        case Lookup.Found(there):
+            if parameter_order(there, value) != 0:
+                return Result.Err(Fault.Conflict)
+            return Result.Ok(false)
+        case Lookup.Missing:
+            return Result.Ok(true)
+
+
+public def set_tags(
+    store: mut Store,
+    run: int64,
+    values: own list[NamedText],
+) -> Result[str, Fault]:
+    _ = try store.tracker.known(run)
+    try check_running(store, run)
+    mut items = values
+    items.sort(key=lambda (item: NamedText) -> str: item.name.clone())
+    names = [item.name.clone() for item in items]
+    try check_different(names)
+    try store.commit([Change.Tags(run, items)])
+    return Result.Ok("ok\n")
+
+
+# Points.
+
+
+public def log_points(
+    store: mut Store,
+    run: int64,
+    step: int64,
+    values: own list[NamedUnits],
+) -> Result[str, Fault]:
+    """Adds a point to each of some metrics."""
+    _ = try store.tracker.known(run)
+    try check_running(store, run)
+    mut items = values
+    items.sort(key=lambda (item: NamedUnits) -> str: item.name.clone())
+    names = [item.name.clone() for item in items]
+    try check_different(names)
+    mut changes: list[Change] = []
+    for item in own items:
+        if is_past(store, run, item.name, step):
+            return Result.Err(Fault.Order)
+        points = Points(steps=[step], units=[item.units])
+        changes.append(Change.Points(run, item.name, points))
+    try store.commit(changes)
+    return Result.Ok("ok\n")
+
+
+def is_past(store: Store, run: int64, metric: str, step: int64) -> bool:
+    """Whether a metric has a point at a step or after it."""
+    view series = store.tracker.runs[run].series
+    match series.lookup(metric):
+        case Lookup.Found(there):
+            return there.summary.last_step >= step
+        case Lookup.Missing:
+            return false
+
+
+# The end of a run.
+
+
+public def finish_run(
+    store: mut Store,
+    run: int64,
+    state: int64,
+    time: int64 | None,
+) -> Result[str, Fault]:
+    _ = try store.tracker.known(run)
+    try check_running(store, run)
+    for child in store.tracker.runs[run].children:
+        if store.tracker.runs[child].state == RUNNING:
+            return Result.Err(Fault.State)
+    ended = try time_of(store, time)
+    try store.commit([Change.End(run, state, ended)])
+    return Result.Ok("ok\n")
+
+
+public def delete_run(store: mut Store, run: int64) -> Result[str, Fault]:
+    """Deletes a run and all below it."""
+    _ = try store.tracker.known(run)
+    runs = store.tracker.below(run)
+    for number in runs:
+        if store.tracker.runs[number].state == RUNNING:
+            return Result.Err(Fault.State)
+    try store.commit([Change.Delete(run)])
+    return Result.Ok(f"runs={len(runs)}\n")

@@ -1,0 +1,167 @@
+# Makes the input files of the benchmark, SPEC.md section 15.
+import fs
+from faults import Fault
+from faults import stored
+from times import time_text
+
+START: int64 = 1704067200
+SPAN: int64 = 5184000
+public BATCHES: int64 = 8
+
+CHANNELS: list[str] = ["web", "app", "web", "store", "app", "web", "partner", "test"]
+DEVICES: list[str] = ["phone", "laptop", "tablet"]
+# As they stand in the CSV file.
+COUPONS: list[str] = ["SAVE5", "\"SPRING, 20%\"", "FRIEND", "\"BUY \"\"2\"\"\""]
+
+
+class Random:
+    """The random numbers of the benchmark."""
+    state: int64
+
+    def next(mut self) -> int64:
+        ensures 0 <= result and result < 2147483647
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+public class Sizes:
+    """How much of everything there is."""
+    public events: int64
+    public orders: int64
+    public visits: int64
+    public users: int64
+    public items: int64
+
+    invariant self.users >= 1 and self.items >= 1
+
+
+public def sizes_of(events: int64) -> Sizes:
+    requires events >= 1 and events <= 100000000
+    return Sizes(
+        events=events,
+        orders=(events + 1) // 2,
+        visits=events // 2,
+        users=events // 100 + 10,
+        items=events // 1000 + 20,
+    )
+
+
+def item_name(number: int64) -> str:
+    return f"item-{number:04}"
+
+
+def skewed(first: int64, second: int64, count: int64) -> int64:
+    """A number below `count`, small ones more often."""
+    requires count >= 1
+    return (first % count) * (second % count) // count
+
+
+def event_time(number: int64, count: int64, r: int64, s: int64, is_late: bool) -> str:
+    """The events come in order, but for half an hour. Some are days late."""
+    requires count >= 1
+    mut time = START + number * SPAN // (count + 1) - r // 7 % 1800
+    if is_late:
+        time -= s // 50 % 259200
+    return time_text(time)
+
+
+class Files:
+    """The lines of the files of one kind, one for each batch."""
+    name: str
+    lines: list[list[str]]
+
+    def write(self, directory: str) -> Result[None, Fault]:
+        for i in range(len(self.lines)):
+            path = f"{directory}/{self.name}-{i}.csv"
+            text = "\n".join(self.lines[i])
+            try stored(fs.write_string(path, f"{text}\n"))
+        return Result.Ok(None)
+
+
+def new_files(name: str, header: str) -> Files:
+    lines = [[header.clone()] for _ in range(BATCHES)]
+    return Files(name=name.clone(), lines=lines)
+
+
+def make_orders(random: mut Random, sizes: Sizes) -> Files:
+    mut files = new_files(
+        "orders",
+        "order_id,user_id,item,amount,quantity,channel,coupon,at",
+    )
+    count = max(sizes.orders, 1)
+    for number in range(1, sizes.orders + 1):
+        r = random.next()
+        s = random.next()
+        id = number - 1 if number % 97 == 0 else number
+        user = skewed(r, s // 3, sizes.users) + 1
+        item = item_name(skewed(s // 11, r // 5, sizes.items))
+        mut amount = f"{s // 13 % 300 + 1}.{r // 17 % 100:02}"
+        if number % 499 == 0:
+            amount = "n/a"
+        quantity = r // 19 % 5 + 1
+        channel = CHANNELS[s // 23 % 8].clone()
+        coupon = COUPONS[s // 29 % 4].clone() if s % 4 == 0 else ""
+        time = event_time(number, count, r, s, s % 50 == 0)
+        files.lines[(number - 1) * BATCHES // count].append(
+            f"{id},{user},{item},{amount},{quantity},{channel},{coupon},{time}"
+        )
+    return files
+
+
+def make_visits(random: mut Random, sizes: Sizes) -> Files:
+    mut files = new_files("visits", "visit,user_id,item,seconds,device,clicked,at")
+    count = max(sizes.visits, 1)
+    for number in range(1, sizes.visits + 1):
+        r = random.next()
+        s = random.next()
+        id = number - 1 if number % 89 == 0 else number
+        user = skewed(r, s // 3, sizes.users) + 1
+        item = item_name(skewed(s // 11, r // 5, sizes.items))
+        seconds = "" if s % 9 == 0 else (r // 19 % 600).to_string()
+        device = DEVICES[s // 23 % 3].clone()
+        clicked = r % 3 == 0
+        time = event_time(number, count, r, s, s % 40 == 0)
+        files.lines[(number - 1) * BATCHES // count].append(
+            f"v{id:08},{user},{item},{seconds},{device},{clicked},{time}"
+        )
+    return files
+
+
+def make_requests(random: mut Random, sizes: Sizes) -> Files:
+    mut files = new_files("requests", "user,item,time")
+    for batch in range(BATCHES):
+        for k in range(sizes.events // 40 + 1):
+            r = random.next()
+            s = random.next()
+            # Some of the users never did anything.
+            user = r % (sizes.users + sizes.users // 20 + 1) + 1
+            item = item_name(s % sizes.items)
+            time = time_text(START + (batch + 1) * SPAN // BATCHES + k)
+            files.lines[batch].append(f"{user},{item},{time}")
+    return files
+
+
+def make_labels(random: mut Random, sizes: Sizes) -> str:
+    mut lines = ["request,user,item,time,label"]
+    for k in range(1, sizes.events // 10 + 2):
+        r = random.next()
+        s = random.next()
+        user = skewed(r, s // 3, sizes.users) + 1
+        item = item_name(r // 5 % sizes.items)
+        lines.append(f"{k},{user},{item},{time_text(START + s % SPAN)},{r // 7 % 2}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+public def make_input(sizes: Sizes, directory: str) -> Result[None, Fault]:
+    """Writes all event, request and label files."""
+    mut random = Random(state=97)
+    orders = make_orders(random, sizes)
+    try orders.write(directory)
+    visits = make_visits(random, sizes)
+    try visits.write(directory)
+    requests = make_requests(random, sizes)
+    try requests.write(directory)
+    labels = make_labels(random, sizes)
+    try stored(fs.write_string(f"{directory}/labels.csv", labels))
+    return Result.Ok(None)

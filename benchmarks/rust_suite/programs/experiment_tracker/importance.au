@@ -1,0 +1,172 @@
+# `importance`: how much each parameter says about a metric, SPEC.md section 7.
+import math
+from faults import Fault
+from measures import Measure
+from names import parameter_names
+from ordered import count_below
+from ordered import count_up_to
+from statistics import measured
+from store import Store
+from tables import Table
+from tables import new_table
+from units import millionths
+from units import real_text
+from values import Parameter
+from values import Value
+from values import copied_parameter
+from values import parameter_literal
+from values import parameter_order
+
+
+class Sample:
+    """A run that has the metric."""
+    run: int64
+    target: float64
+
+
+class Group:
+    """The samples with one value of a parameter, by position."""
+    value: Parameter
+    members: list[int64]
+
+
+class Score:
+    parameter: str
+    runs: int64
+    values: int64
+    score: float64
+    # Only when all values are numbers.
+    correlation: float64 | None
+
+
+public def importance(
+    store: Store,
+    runs: list[int64],
+    measure: Measure,
+) -> Result[Table, Fault]:
+    """The table of all parameters that have at least two values."""
+    mut samples: list[Sample] = []
+    mut known: list[int64] = []
+    for run in runs:
+        match try measured(store, store.tracker.runs[run], measure):
+            case Value.Real(value):
+                samples.append(Sample(run=run, target=millionths(value)))
+                known.append(run)
+            case _:
+                pass
+    mut scores: list[Score] = []
+    for name in parameter_names(store.tracker, known):
+        score = score_of(store, name, samples)
+        if score is not None:
+            scores.append(score)
+    # The names are in order, and the sort keeps it for equal scores.
+    scores.sort(key=lambda (score: Score) -> float64: -millionths(score.score))
+    return Result.Ok(table_of(scores))
+
+
+def table_of(scores: list[Score]) -> Table:
+    mut table = new_table(["param", "kind", "runs", "values", "score", "correlation"])
+    for score in scores:
+        correlation = score.correlation
+        table.rows.append(
+            [
+                score.parameter.clone(),
+                "groups" if correlation is None else "rank",
+                f"{score.runs}",
+                f"{score.values}",
+                real_text(score.score),
+                None if correlation is None else real_text(correlation),
+            ]
+        )
+    return table
+
+
+def score_of(store: Store, name: str, samples: list[Sample]) -> Score | None:
+    """The score of a parameter over the runs that have it."""
+    mut numbers: list[int64] = []
+    mut targets: list[float64] = []
+    mut places: dict[str, int64] = {}
+    mut groups: list[Group] = []
+    for sample in samples:
+        view parameters = store.tracker.runs[sample.run].parameters
+        match parameters.lookup(name):
+            case Lookup.Found(value):
+                key = parameter_literal(value)
+                if key not in places:
+                    places[key.clone()] = len(groups)
+                    groups.append(Group(value=copied_parameter(value), members=[]))
+                groups[places[key]].members.append(len(targets))
+                match value:
+                    case Parameter.Number(units):
+                        numbers.append(units)
+                    case _:
+                        pass
+                targets.append(sample.target)
+            case Lookup.Missing:
+                pass
+    if len(groups) < 2:
+        return None
+    ys = centred_ranks(targets)
+    mut found = Score(
+        parameter=name.clone(),
+        runs=len(targets),
+        values=len(groups),
+        score=0.0,
+        correlation=None,
+    )
+    if len(numbers) == len(targets):
+        correlation = correlation_of(centred_ranks(numbers), ys)
+        found.score = abs(correlation)
+        found.correlation = correlation
+    else:
+        groups.sort(
+            compare=lambda (left: Group, right: Group) -> int64: parameter_order(
+                left.value,
+                right.value,
+            )
+        )
+        found.score = group_score(groups, ys)
+    return found
+
+
+# Ranks.
+
+
+def centred_ranks[T: Ord[T]](values: list[T]) -> list[int64]:
+    """Twice the rank of each value minus the number of values and 1. Equal
+    values share the mean of their ranks."""
+    order = sorted(values)
+    mut ranks: list[int64] = []
+    for value in values:
+        ranks.append(
+            count_below(order, value) + count_up_to(order, value) - len(values)
+        )
+    return ranks
+
+
+def product_sum(left: list[int64], right: list[int64]) -> int64:
+    mut total = 0
+    for i in range(len(left)):
+        total += left[i] * right[i]
+    return total
+
+
+def correlation_of(xs: list[int64], ys: list[int64]) -> float64:
+    """The rank correlation of two lists of ranks around 0."""
+    spread = product_sum(ys, ys)
+    if spread == 0:
+        return 0.0
+    size = product_sum(xs, xs).to_float() * spread.to_float()
+    return product_sum(xs, ys).to_float() / math.sqrt(size)
+
+
+def group_score(groups: list[Group], ys: list[int64]) -> float64:
+    """How much of the spread of the ranks lies between groups."""
+    spread = product_sum(ys, ys)
+    if spread == 0:
+        return 0.0
+    mut between = 0.0
+    for group in groups:
+        total = sum([ys[i] for i in group.members])
+        between += (total * total).to_float() / len(group.members).to_float()
+    return math.sqrt(between / spread.to_float())

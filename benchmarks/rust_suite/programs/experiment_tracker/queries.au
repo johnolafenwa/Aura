@@ -1,0 +1,266 @@
+# `runs` and its groups, SPEC.md section 6.
+import checks
+from evaluate import selected
+from evaluate import value_for
+from evaluate import value_for_run
+from faults import Fault
+from store import Store
+from syntax import Expr
+from syntax import Field
+from syntax import Function
+from syntax import Item
+from syntax import Query
+from syntax import Sorting
+from tables import Table
+from tables import new_table
+from values import Value
+from values import cell_of
+from values import value_order
+
+
+class Row:
+    """The runs that a row is made of, and the values that it is ordered by."""
+    group: list[int64]
+    keys: list[Value]
+
+
+public def answer(store: Store, query: Query) -> Result[Table, Fault]:
+    """The table that a query asks for."""
+    project = try store.tracker.project(query.project)
+    try checks.check_optional(query.condition)
+    for item in query.keys:
+        try checks.check(item.expr, false)
+    for item in query.items:
+        try checks.check(item.expr, true)
+    is_single = query.keys.is_empty() and has_aggregates(query)
+    defaults = default_items(is_single)
+    names = column_names(query, defaults)
+    for sorting in query.order:
+        if column_of(sorting.expr, names) is None:
+            try checks.check(sorting.expr, true)
+    try no_duplicates(names)
+    runs = try selected(store, project, query.condition)
+    mut groups: list[list[int64]] = []
+    if not query.keys.is_empty():
+        groups = try groups_by_items(store, runs, query.keys)
+    elif is_single:
+        groups.append(runs)
+    else:
+        for run in runs:
+            groups.append([run])
+    mut rows: list[Row] = []
+    for group in groups:
+        keys = try keys_of(store, query, defaults, names, group)
+        rows.append(Row(group=group.copy(), keys=keys))
+    order_rows(rows, query.order)
+    return table_of(store, query, defaults, names, rows)
+
+
+def has_aggregates(query: Query) -> bool:
+    for item in query.items:
+        if checks.has_aggregate(item.expr):
+            return true
+    for sorting in query.order:
+        if checks.has_aggregate(sorting.expr):
+            return true
+    return false
+
+
+def field_item(field: Field, name: str) -> Item:
+    return Item(expr=Expr.Field(field, name.clone()), alias=None)
+
+
+def count_item() -> Item:
+    return Item(expr=Expr.Call(Function.Count, []), alias="count")
+
+
+def default_items(is_single: bool) -> list[Item]:
+    """The columns of a query without `select` and without `group`."""
+    if is_single:
+        return [count_item()]
+    return [
+        field_item(Field.Id, "id"),
+        field_item(Field.Name, "name"),
+        field_item(Field.State, "state"),
+    ]
+
+
+def column_names(query: Query, defaults: list[Item]) -> list[str]:
+    mut names: list[str] = []
+    if not query.items.is_empty():
+        for i, item in enumerate(query.items):
+            names.append(checks.column_name(item, i))
+    elif not query.keys.is_empty():
+        for i, item in enumerate(query.keys):
+            names.append(checks.column_name(item, i))
+        names.append("count")
+    else:
+        for i, item in enumerate(defaults):
+            names.append(checks.column_name(item, i))
+    return names
+
+
+def column_of(expr: Expr, names: list[str]) -> int64 | None:
+    """The column that a plain name in `order` stands for."""
+    match expr:
+        case Expr.Field(_, name):
+            for i in range(len(names)):
+                if names[i] == name:
+                    return i
+            return None
+        case _:
+            return None
+
+
+def no_duplicates(names: list[str]) -> Result[None, Fault]:
+    mut seen = set[str]()
+    for name in names:
+        if name in seen:
+            return Result.Err(Fault.Duplicate)
+        seen.add(name.clone())
+    return Result.Ok(None)
+
+
+# Rows.
+
+
+def keys_of(
+    store: Store,
+    query: Query,
+    defaults: list[Item],
+    names: list[str],
+    group: list[int64],
+) -> Result[list[Value], Fault]:
+    """The values that a row is ordered by."""
+    mut keys: list[Value] = []
+    for sorting in query.order:
+        column = column_of(sorting.expr, names)
+        if column is not None:
+            keys.append(try column_value(store, query, defaults, column, group))
+        else:
+            keys.append(try value_for(store, sorting.expr, group))
+    return Result.Ok(keys)
+
+
+def column_value(
+    store: Store,
+    query: Query,
+    defaults: list[Item],
+    column: int64,
+    group: list[int64],
+) -> Result[Value, Fault]:
+    """The value of a row in one of the columns."""
+    if not query.items.is_empty():
+        return value_for(store, query.items[column].expr, group)
+    if query.keys.is_empty():
+        return value_for(store, defaults[column].expr, group)
+    if column < len(query.keys):
+        return value_for(store, query.keys[column].expr, group)
+    return Result.Ok(Value.Real(len(group).to_float()))
+
+
+def order_rows(rows: mut list[Row], order: list[Sorting]):
+    """Sorts by the last expression first, so that the first one decides."""
+    mut i = len(order)
+    while i > 0:
+        invariant 0 <= i and i <= len(order)
+        decreases i
+        i -= 1
+        position = i
+        descending = order[i].descending
+        rows.sort(
+            compare=lambda (left: Row, right: Row) -> int64: key_order(
+                left.keys[position],
+                right.keys[position],
+                descending,
+            )
+        )
+
+
+def key_order(left: Value, right: Value, descending: bool) -> int64:
+    """The order of two values, with missing ones last either way."""
+    order = value_order(left, right)
+    if not descending or is_missing(left) or is_missing(right):
+        return order
+    return -order
+
+
+def is_missing(value: Value) -> bool:
+    return match value:
+        case Value.Missing: true
+        case _: false
+
+
+def table_of(
+    store: Store,
+    query: Query,
+    defaults: list[Item],
+    names: list[str],
+    rows: list[Row],
+) -> Result[Table, Fault]:
+    """The rows that `limit` and `offset` leave. The columns of the others are
+    not calculated."""
+    mut table = new_table(names)
+    limit = query.limit
+    mut end = len(rows)
+    if limit is not None:
+        end = min(end, query.offset + limit)
+    for i in range(min(query.offset, end), end):
+        mut cells: list[str | None] = []
+        for column in range(len(names)):
+            value = try column_value(store, query, defaults, column, rows[i].group)
+            cells.append(cell_of(value))
+        table.rows.append(cells)
+    return Result.Ok(table)
+
+
+# Groups.
+
+
+class Groups:
+    """Runs by the text of their keys, in order of first appearance."""
+    places: dict[str, int64]
+    runs: list[list[int64]]
+
+    def add(mut self, key: str, run: int64):
+        if key in self.places:
+            self.runs[self.places[key]].append(run)
+        else:
+            self.places[key.clone()] = len(self.runs)
+            self.runs.append([run])
+
+
+def groups_by_items(
+    store: Store,
+    runs: list[int64],
+    items: list[Item],
+) -> Result[list[list[int64]], Fault]:
+    """The runs with equal keys."""
+    mut groups = Groups(places={}, runs=[])
+    for run in runs:
+        mut key = ""
+        for item in items:
+            key += key_text(try value_for_run(store, item.expr, run))
+        groups.add(key, run)
+    return Result.Ok(groups.runs)
+
+
+public def groups_by(
+    store: Store,
+    runs: list[int64],
+    expr: Expr,
+) -> Result[list[list[int64]], Fault]:
+    """The runs for which an expression has equal values."""
+    mut groups = Groups(places={}, runs=[])
+    for run in runs:
+        groups.add(key_text(try value_for_run(store, expr, run)), run)
+    return Result.Ok(groups.runs)
+
+
+def key_text(value: Value) -> str:
+    """A text that only equal values share, also when more follows it."""
+    return match value:
+        case Value.Missing: "m;"
+        case Value.Real(number): f"r{number + 0.0};"
+        case Value.Text(text): f"t{text.byte_len()}:{text};"
+        case Value.Flag(flag): f"f{flag};"

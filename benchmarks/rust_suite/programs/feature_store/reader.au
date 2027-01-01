@@ -1,0 +1,123 @@
+# The tokens of a file or a command, read from left to right by the parsers.
+from faults import Fault
+from faults import Trouble
+from faults import detailed
+from tokens import Kind
+from tokens import Token
+from tokens import split
+
+
+public class Reader:
+    found: list[Token]
+    at: int64
+
+    public def peek(self) -> Kind:
+        return self.found[self.at].kind
+
+    public def number(self) -> int64:
+        return self.found[self.at].number
+
+    public def text(self) -> str:
+        return self.found[self.at].text.clone()
+
+    public def line(self) -> int64:
+        return self.found[self.at].line
+
+    public def error(self) -> Fault:
+        """The next token is not what must stand there."""
+        return error_at(self.found[self.at].line)
+
+    public def step(mut self):
+        """Moves past a token. The last one, `End`, stays."""
+        if self.at + 1 < len(self.found):
+            self.at += 1
+
+    public def accept(mut self, kind: Kind) -> bool:
+        """Takes the next token if it is of this kind."""
+        if self.found[self.at].kind != kind:
+            return false
+        if self.at + 1 < len(self.found):
+            self.at += 1
+        return true
+
+    public def expect(mut self, kind: Kind) -> Result[None, Fault]:
+        if self.found[self.at].kind != kind:
+            return Result.Err(error_at(self.found[self.at].line))
+        if self.at + 1 < len(self.found):
+            self.at += 1
+        return Result.Ok(None)
+
+    public def is_word(self, word: str) -> bool:
+        """Whether the next token is this name. The words of the language are
+        names like any other."""
+        return self.found[self.at].kind == Kind.Name and self.found[
+            self.at
+        ].text == word
+
+    public def accept_word(mut self, word: str) -> bool:
+        if self.found[self.at].kind != Kind.Name or self.found[self.at].text != word:
+            return false
+        if self.at + 1 < len(self.found):
+            self.at += 1
+        return true
+
+    public def expect_word(mut self, word: str) -> Result[None, Fault]:
+        line = self.found[self.at].line
+        if self.found[self.at].kind != Kind.Name or self.found[self.at].text != word:
+            return Result.Err(error_at(line))
+        if self.at + 1 < len(self.found):
+            self.at += 1
+        return Result.Ok(None)
+
+    def take_text(mut self, kind: Kind) -> Result[str, Fault]:
+        if self.found[self.at].kind != kind:
+            return Result.Err(error_at(self.found[self.at].line))
+        found = self.found[self.at].text.clone()
+        if self.at + 1 < len(self.found):
+            self.at += 1
+        return Result.Ok(found)
+
+    def take_number(mut self, kind: Kind) -> Result[int64, Fault]:
+        if self.found[self.at].kind != kind:
+            return Result.Err(error_at(self.found[self.at].line))
+        found = self.found[self.at].number
+        if self.at + 1 < len(self.found):
+            self.at += 1
+        return Result.Ok(found)
+
+    public def name(mut self) -> Result[str, Fault]:
+        return self.take_text(Kind.Name)
+
+    public def quoted(mut self) -> Result[str, Fault]:
+        """A text in quotes."""
+        return self.take_text(Kind.Text)
+
+    public def whole(mut self) -> Result[int64, Fault]:
+        """An integer without a sign."""
+        return self.take_number(Kind.Whole)
+
+    public def duration(mut self) -> Result[int64, Fault]:
+        return self.take_number(Kind.Duration)
+
+    public def time(mut self) -> Result[int64, Fault]:
+        return self.take_number(Kind.Time)
+
+    public def version(mut self) -> int64:
+        """The version that may stand behind the name of a view, or 0."""
+        if self.found[self.at].kind != Kind.Version:
+            return 0
+        found = self.found[self.at].number
+        if self.at + 1 < len(self.found):
+            self.at += 1
+        return found
+
+
+public def error_at(line: int64) -> Fault:
+    return detailed(Trouble.Syntax, f"line {line}")
+
+
+public def reader_of(text: str) -> Result[Reader, Fault]:
+    tokens = try split(text)
+    if tokens.is_empty():
+        return Result.Err(error_at(1))
+    return Result.Ok(Reader(found=tokens, at=0))

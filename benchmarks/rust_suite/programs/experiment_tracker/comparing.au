@@ -1,0 +1,136 @@
+# `compare`: runs next to each other, SPEC.md section 7.
+from faults import Fault
+from measures import measure_of
+from names import metric_names
+from names import parameter_names
+from names import tag_names
+from runs import state_name
+from statistics import measured
+from store import Store
+from tables import Table
+from tables import new_table
+from values import cell_of
+from values import parameter_literal
+from values import parameter_text
+
+
+class Comparison:
+    """A row that is shown when its runs differ. `keys` are texts that are equal
+    only for equal values, and empty for missing ones."""
+    cells: list[str | None]
+    keys: list[str]
+
+    def add(mut self, cell: str, key: str):
+        self.cells.append(cell.clone())
+        self.keys.append(key.clone())
+
+    def skip(mut self):
+        self.cells.append(None)
+        self.keys.append("")
+
+    def add_to(self, table: mut Table):
+        """Puts the row in a table, unless all values are equal."""
+        if number_of_kinds(self.keys) > 1:
+            table.rows.append(self.cells.copy())
+
+
+def new_comparison(field: str) -> Comparison:
+    return Comparison(cells=[field.clone()], keys=[])
+
+
+def number_of_kinds(texts: list[str]) -> int64:
+    """How many different texts there are."""
+    mut seen = set[str]()
+    for text in texts:
+        seen.add(text.clone())
+    return len(seen)
+
+
+public def compare(
+    store: Store,
+    runs: list[int64],
+    metrics: list[str] | None,
+) -> Result[Table, Fault]:
+    """The table of what differs between runs, and of their metrics."""
+    for run in runs:
+        _ = try store.tracker.known(run)
+    known = metric_names(store.tracker, runs)
+    shown = known.copy() if metrics is None else metrics.copy()
+    for metric in shown:
+        if metric not in known:
+            return Result.Err(Fault.NoMetric)
+    mut names = ["field"]
+    for run in runs:
+        names.append(f"run {run}")
+    if number_of_kinds(names) < len(names) or number_of_kinds(shown) < len(shown):
+        return Result.Err(Fault.Duplicate)
+    mut table = new_table(names)
+    add_facts(table, store, runs)
+    add_parameters(table, store, runs)
+    add_tags(table, store, runs)
+    for metric in shown:
+        try add_metric(table, store, runs, metric)
+    return Result.Ok(table)
+
+
+def add_facts(table: mut Table, store: Store, runs: list[int64]):
+    """What every run has."""
+    mut names = new_comparison("name")
+    mut states = new_comparison("state")
+    mut durations = new_comparison("duration")
+    for number in runs:
+        view run = store.tracker.runs[number]
+        names.add(run.name, f"t{run.name}")
+        states.add(state_name(run.state), state_name(run.state))
+        ended = run.ended
+        if ended is None:
+            durations.skip()
+        else:
+            duration = f"{ended - run.created}"
+            durations.add(duration, duration)
+    names.add_to(table)
+    states.add_to(table)
+    durations.add_to(table)
+
+
+def add_parameters(table: mut Table, store: Store, runs: list[int64]):
+    for name in parameter_names(store.tracker, runs):
+        mut row = new_comparison(f"param.{name}")
+        for run in runs:
+            view values = store.tracker.runs[run].parameters
+            match values.lookup(name):
+                case Lookup.Found(value):
+                    row.add(parameter_text(value), parameter_literal(value))
+                case Lookup.Missing:
+                    row.skip()
+        row.add_to(table)
+
+
+def add_tags(table: mut Table, store: Store, runs: list[int64]):
+    for name in tag_names(store.tracker, runs):
+        mut row = new_comparison(f"tag.{name}")
+        for run in runs:
+            view values = store.tracker.runs[run].tags
+            match values.lookup(name):
+                case Lookup.Found(text):
+                    row.add(text, f"t{text}")
+                case Lookup.Missing:
+                    row.skip()
+        row.add_to(table)
+
+
+def add_metric(
+    table: mut Table,
+    store: Store,
+    runs: list[int64],
+    metric: str,
+) -> Result[None, Fault]:
+    """Rows with the last, the smallest and the largest value."""
+    for word in ["last", "min", "max"]:
+        measure = try measure_of(metric, word)
+        field = f"metric.{metric}" if word == "last" else measure.text()
+        mut cells: list[str | None] = [field]
+        for run in runs:
+            cells.append(cell_of(try measured(store, store.tracker.runs[run], measure)))
+        table.rows.append(cells)
+    return Result.Ok(None)

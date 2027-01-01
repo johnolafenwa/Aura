@@ -1,0 +1,307 @@
+# Splits definitions and commands into tokens, SPEC.md section 4.
+import times
+from faults import Fault
+from faults import Trouble
+from faults import detailed
+from quantities import digits_end
+from quantities import is_digit
+from quantities import parse_dec
+from quantities import parse_whole
+
+
+public enum Kind:
+    """What a token is."""
+    End
+    Name
+    Whole
+    Dec
+    Duration
+    Time
+    Version
+    Text
+    # Symbols.
+    Open
+    Close
+    OpenBrace
+    CloseBrace
+    Comma
+    Semicolon
+    Colon
+    Point
+    Assign
+    Equal
+    Unequal
+    Less
+    LessEqual
+    Greater
+    GreaterEqual
+    Plus
+    Minus
+    Star
+    Slash
+    # The words that cannot be names.
+    And
+    Or
+    Not
+    Is
+    Null
+    True
+    False
+
+
+public class Token:
+    """`text` is a name or the contents of a text, and `number` the value of a
+    number, a duration, a time or a version."""
+    public kind: Kind
+    public text: str
+    public number: int64
+    public line: int64
+
+
+NEWLINE: uint8 = 10
+QUOTE: uint8 = 34
+HASH: uint8 = 35
+POINT: uint8 = 46
+AT: uint8 = 64
+BACKSLASH: uint8 = 92
+
+
+def word_kind(word: str) -> Kind:
+    return match word:
+        case "and": Kind.And
+        case "or": Kind.Or
+        case "not": Kind.Not
+        case "is": Kind.Is
+        case "null": Kind.Null
+        case "true": Kind.True
+        case "false": Kind.False
+        case _: Kind.Name
+
+
+def starts_name(byte: uint8) -> bool:
+    return (byte >= 97 and byte <= 122) or (byte >= 65 and byte <= 90) or byte == 95
+
+
+def continues_name(byte: uint8) -> bool:
+    return starts_name(byte) or is_digit(byte)
+
+
+def symbol(byte: uint8, next: uint8) -> (Kind, int64):
+    """The symbol that starts with these bytes and its size. `End` when there
+    is none."""
+    if next == 61:
+        match byte:
+            case 61:
+                return (Kind.Equal, 2)
+            case 33:
+                return (Kind.Unequal, 2)
+            case 60:
+                return (Kind.LessEqual, 2)
+            case 62:
+                return (Kind.GreaterEqual, 2)
+            case _:
+                pass
+    kind = match byte:
+        case 40: Kind.Open
+        case 41: Kind.Close
+        case 123: Kind.OpenBrace
+        case 125: Kind.CloseBrace
+        case 44: Kind.Comma
+        case 59: Kind.Semicolon
+        case 58: Kind.Colon
+        case 46: Kind.Point
+        case 61: Kind.Assign
+        case 60: Kind.Less
+        case 62: Kind.Greater
+        case 43: Kind.Plus
+        case 45: Kind.Minus
+        case 42: Kind.Star
+        case 47: Kind.Slash
+        case _: Kind.End
+    return (kind, 1)
+
+
+class Scanner:
+    """A position in the bytes of a file or a command."""
+    data: list[uint8]
+    at: int64
+    line: int64
+
+    def is_done(self) -> bool:
+        return self.at >= len(self.data)
+
+    def peek(self) -> uint8:
+        """The byte at the position, or 0 at the end."""
+        if self.at < 0 or self.at >= len(self.data):
+            return 0
+        return self.data[self.at]
+
+    def skip_space(mut self):
+        """Moves past white space and comments."""
+        while self.at < len(self.data):
+            byte = self.data[self.at]
+            if byte == HASH:
+                while self.at < len(self.data) and self.data[self.at] != NEWLINE:
+                    self.at += 1
+            elif byte == NEWLINE:
+                self.line += 1
+                self.at += 1
+            elif byte == 32 or byte == 9 or byte == 13:
+                self.at += 1
+            else:
+                return
+
+    def bad(self) -> Fault:
+        return detailed(Trouble.Syntax, f"line {self.line}")
+
+    def token(self, kind: Kind, number: int64) -> Token:
+        return Token(kind=kind, text="", number=number, line=self.line)
+
+    def read_name(mut self) -> Result[Token, Fault]:
+        start = self.at
+        while self.at < len(self.data) and continues_name(self.data[self.at]):
+            self.at += 1
+        bytes = self.data[start:self.at]
+        match own str.from_bytes(bytes):
+            case Result.Ok(word):
+                kind = word_kind(word)
+                return Result.Ok(Token(kind=kind, text=word, number=0, line=self.line))
+            case Result.Err(_):
+                return Result.Err(self.bad())
+
+    def read_text(mut self) -> Result[Token, Fault]:
+        """The text that starts at a quote. It ends on the same line."""
+        mut bytes: list[uint8] = []
+        self.at += 1
+        while true:
+            byte = self.peek()
+            if self.is_done() or byte == NEWLINE:
+                return Result.Err(self.bad())
+            self.at += 1
+            if byte == QUOTE:
+                break
+            if byte != BACKSLASH:
+                bytes.append(byte)
+                continue
+            match self.peek():
+                case 34:
+                    bytes.append(QUOTE)
+                case 92:
+                    bytes.append(BACKSLASH)
+                case 110:
+                    bytes.append(NEWLINE)
+                case 116:
+                    bytes.append(9)
+                case _:
+                    return Result.Err(self.bad())
+            self.at += 1
+        match own str.from_bytes(bytes):
+            case Result.Ok(text):
+                return Result.Ok(
+                    Token(kind=Kind.Text, text=text, number=0, line=self.line)
+                )
+            case Result.Err(_):
+                return Result.Err(self.bad())
+
+    def read_number(mut self) -> Result[Token, Fault]:
+        """An integer, a decimal or a duration."""
+        start = self.at
+        size = len(self.data)
+        if start < 0 or start >= size:
+            return Result.Err(self.bad())
+        whole_end = digits_end(self.data, start, size)
+        mut end = whole_end
+        mut kind = Kind.Whole
+        mut number = parse_whole(self.data, start, whole_end)
+        if whole_end + 1 < size and self.data[whole_end] == POINT:
+            if is_digit(self.data[whole_end + 1]):
+                end = digits_end(self.data, whole_end + 1, size)
+                kind = Kind.Dec
+                number = parse_dec(self.data, start, end)
+        elif whole_end < size and times.unit_seconds(self.data[whole_end]) > 0:
+            unit = times.unit_seconds(self.data[whole_end])
+            end = whole_end + 1
+            kind = Kind.Duration
+            if number is not None:
+                if number > times.LONGEST // unit:
+                    number = None
+                else:
+                    number = number * unit
+        if end < size and continues_name(self.data[end]):
+            return Result.Err(self.bad())
+        if number is None:
+            return Result.Err(self.bad())
+        self.at = end
+        return Result.Ok(self.token(kind, number))
+
+    def read_at_sign(mut self) -> Result[Token, Fault]:
+        """`@2024-02-29`, with or without a time of day, or `@2`."""
+        start = self.at + 1
+        size = len(self.data)
+        if start < 1 or start >= size:
+            return Result.Err(self.bad())
+        digits = digits_end(self.data, start, size)
+        if digits >= size or self.data[digits] != 45:
+            version = parse_whole(self.data, start, digits)
+            if version is None or version < 1 or version > 1000000:
+                return Result.Err(self.bad())
+            self.at = digits
+            return Result.Ok(self.token(Kind.Version, version))
+        if start + 19 <= size:
+            moment = times.parse_time(self.data, start, start + 19)
+            if moment is not None:
+                self.at = start + 19
+                return Result.Ok(self.token(Kind.Time, moment))
+        day = times.parse_date(self.data, start)
+        if day is None or is_time_of_day(self.data, start + 10):
+            return Result.Err(self.bad())
+        self.at = start + 10
+        return Result.Ok(self.token(Kind.Time, day))
+
+    def read_token(mut self) -> Result[Token, Fault]:
+        """The token at the position, which is not white space."""
+        byte = self.peek()
+        if starts_name(byte):
+            return self.read_name()
+        if is_digit(byte):
+            return self.read_number()
+        if byte == QUOTE:
+            return self.read_text()
+        if byte == AT:
+            return self.read_at_sign()
+        mut next: uint8 = 0
+        if self.at + 1 < len(self.data):
+            next = self.data[self.at + 1]
+        kind, size = symbol(byte, next)
+        if kind == Kind.End:
+            return Result.Err(self.bad())
+        self.at += size
+        return Result.Ok(self.token(kind, 0))
+
+
+def is_time_of_day(data: list[uint8], at: int64) -> bool:
+    """Whether a date is followed by `T` and the digits and colons of a time of
+    day. One that is out of range is not a date with a name behind it."""
+    requires at >= 0
+    if at + 9 > len(data) or data[at] != 84:
+        return false
+    for i in range(1, 9):
+        byte = data[at + i]
+        if i % 3 == 0:
+            if byte != 58:
+                return false
+        elif not is_digit(byte):
+            return false
+    return true
+
+
+public def split(text: str) -> Result[list[Token], Fault]:
+    """All tokens of a text. `End` is the last one."""
+    mut scanner = Scanner(data=text.to_bytes(), at=0, line=1)
+    mut found: list[Token] = []
+    scanner.skip_space()
+    while not scanner.is_done():
+        found.append(try scanner.read_token())
+        scanner.skip_space()
+    found.append(scanner.token(Kind.End, 0))
+    return Result.Ok(found)

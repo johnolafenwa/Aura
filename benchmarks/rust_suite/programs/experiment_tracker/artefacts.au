@@ -1,0 +1,84 @@
+# Statements about artefacts, SPEC.md section 5.
+import fs
+from changes import Change
+from faults import Fault
+from faults import stored
+from recording import LONGEST_TEXT
+from runs import Version
+from store import Store
+from store import hash_of
+from syntax import NewArtefact
+from syntax import Wanted
+from tables import Table
+from tables import new_table
+
+SHORT_HASH: int64 = 12
+
+
+public def add_artefact(
+    store: mut Store,
+    directory: str,
+    artefact: NewArtefact,
+) -> Result[str, Fault]:
+    """Stores the contents, and adds a version unless the last one is equal."""
+    run = try store.tracker.known(artefact.run)
+    size = artefact.name.byte_len()
+    if size == 0 or size > LONGEST_TEXT:
+        return Result.Err(Fault.Range)
+    contents = try contents_of(directory, artefact)
+    hash = hash_of(contents)
+    mut version = version_count(store, run, artefact.name)
+    if version == 0 or version_hash(store, run, artefact.name, version) != hash:
+        try store.keep(contents, hash)
+        added = Version(hash=hash.clone(), size=len(contents))
+        try store.commit([Change.Artefact(run, artefact.name.clone(), added)])
+        version += 1
+    short = hash[:SHORT_HASH]
+    return Result.Ok(f"version={version} size={len(contents)} hash={short}\n")
+
+
+def contents_of(directory: str, artefact: NewArtefact) -> Result[list[uint8], Fault]:
+    if artefact.is_file:
+        return stored(fs.read_bytes(f"{directory}/{artefact.text}"))
+    return Result.Ok(artefact.text.to_bytes())
+
+
+def version_count(store: Store, run: int64, name: str) -> int64:
+    """How many versions there are under a name."""
+    view artefacts = store.tracker.runs[run].artefacts
+    match artefacts.lookup(name):
+        case Lookup.Found(there):
+            return len(there)
+        case Lookup.Missing:
+            return 0
+
+
+def version_hash(store: Store, run: int64, name: str, version: int64) -> str:
+    """The hash of a version that is there."""
+    return store.tracker.runs[run].artefacts[name][version - 1].hash.clone()
+
+
+public def fetch(store: Store, directory: str, wanted: Wanted) -> Result[str, Fault]:
+    """Writes the contents of an artefact to a file."""
+    run = try store.tracker.known(wanted.run)
+    count = version_count(store, run, wanted.name)
+    asked = wanted.version
+    version = count if asked is None else asked
+    if version == 0 or version > count:
+        return Result.Err(Fault.NoArtefact)
+    contents = try store.contents(version_hash(store, run, wanted.name, version))
+    try stored(fs.write_bytes(f"{directory}/{wanted.file}", contents))
+    return Result.Ok(f"size={len(contents)}\n")
+
+
+public def versions(store: Store, run: int64) -> Result[Table, Fault]:
+    """All versions of a run's artefacts."""
+    _ = try store.tracker.known(run)
+    view artefacts = store.tracker.runs[run].artefacts
+    mut table = new_table(["name", "version", "size", "hash"])
+    for name in sorted(artefacts.keys()):
+        for i, version in enumerate(artefacts[name]):
+            table.rows.append(
+                [name.clone(), f"{i + 1}", f"{version.size}", version.hash.clone()]
+            )
+    return Result.Ok(table)

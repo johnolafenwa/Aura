@@ -1,0 +1,41 @@
+# The marks on the axes of a chart, SPEC.md section 9.
+import math
+from units import real_text
+
+
+public class Tick:
+    public at: float64
+    public label: str
+
+
+public def ticks(low: float64, high: float64) -> list[Tick]:
+    """Round numbers between two others, about five of them."""
+    distance = step_for((high - low) / 5.0)
+    mut found: list[Tick] = []
+    first = math.ceil(low / distance)
+    for i in range(first, math.floor(high / distance) + 1):
+        at = i.to_float() * distance
+        found.append(Tick(at=at, label=real_text(at)))
+    return found
+
+
+def step_for(size: float64) -> float64:
+    """The smallest of 1, 2 and 5 times a power of ten that is not below a
+    positive size."""
+    mut power = 1.0
+    while power * 10.0 <= size:
+        power = power * 10.0
+    while power > size:
+        power = power / 10.0
+    for factor in [1.0, 2.0, 5.0]:
+        if power * factor >= size:
+            return power * factor
+    return power * 10.0
+
+
+public def power_ticks(low: float64, high: float64) -> list[Tick]:
+    """The powers of ten between two logarithms."""
+    mut found: list[Tick] = []
+    for power in range(math.ceil(low), math.floor(high) + 1):
+        found.append(Tick(at=power.to_float(), label=f"1e{power}"))
+    return found

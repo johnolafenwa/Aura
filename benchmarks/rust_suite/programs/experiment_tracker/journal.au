@@ -1,0 +1,88 @@
+# The log of changes since the last checkpoint, SPEC.md section 12.
+import binary
+import fs
+from binary import Cursor
+from faults import Fault
+from faults import stored
+
+OPENING: str = "XTLOG001"
+HEADER: int64 = 12
+RECORD_HEADER: int64 = 8
+
+
+public class Log:
+    """A log that is open for new records."""
+    file: fs.File
+    public size: int64
+
+    public def append(mut self, body: list[uint8]) -> Result[None, Fault]:
+        """Adds a record and hands it to the operating system."""
+        mut record: list[uint8] = []
+        binary.append_u32(record, len(body))
+        binary.append_u32(record, binary.crc32(body, 0) as int64)
+        record.extend(body.copy())
+        try stored(self.file.write_bytes(record))
+        try stored(self.file.flush())
+        self.size += len(record)
+        return Result.Ok(None)
+
+    public def close(mut self):
+        self.file.close()
+
+
+public def new_log(path: str, epoch: int64) -> Result[Log, Fault]:
+    """Puts an empty log in the place of what is there."""
+    mut header = OPENING.to_bytes()
+    binary.append_u32(header, epoch)
+    try stored(fs.write_bytes(path, header))
+    return Result.Ok(Log(file=try stored(fs.append(path)), size=len(header)))
+
+
+public class Recovered:
+    """What a log holds: the bodies of the good records, how many bytes they
+    take with the header, and how many come after them. `is_old` when a
+    checkpoint has all that it could add, or when it has no whole header."""
+    public is_old: bool
+    public bodies: list[list[uint8]]
+    public size: int64
+    public dropped: int64
+
+
+public def read_log(path: str, epoch: int64) -> Result[Recovered, Fault]:
+    """The records up to the first damaged one."""
+    mut found = Recovered(is_old=true, bodies=[], size=0, dropped=0)
+    if not fs.exists(path):
+        return Result.Ok(found)
+    data = try stored(fs.read_bytes(path))
+    total = len(data)
+    if total < HEADER:
+        return Result.Ok(found)
+    mut cursor = Cursor(data=data, at=0)
+    if try cursor.take(8) != OPENING.to_bytes():
+        return Result.Err(Fault.Corrupt)
+    written = try cursor.u32()
+    if written > epoch:
+        return Result.Err(Fault.Corrupt)
+    if written < epoch:
+        return Result.Ok(found)
+    found.is_old = false
+    found.size = HEADER
+    while cursor.left() >= RECORD_HEADER:
+        length = try cursor.u32()
+        checksum = try cursor.u32()
+        if length == 0 or length > cursor.left():
+            break
+        body = try cursor.take(length)
+        if (binary.crc32(body, 0) as int64) != checksum:
+            break
+        found.bodies.append(body)
+        found.size += RECORD_HEADER + length
+    found.dropped = total - found.size
+    return Result.Ok(found)
+
+
+public def reopened_log(path: str, found: Recovered) -> Result[Log, Fault]:
+    """The log that was read, without what follows its good records."""
+    if found.dropped > 0:
+        try stored(fs.truncate(path, found.size))
+    return Result.Ok(Log(file=try stored(fs.append(path)), size=found.size))

@@ -1,0 +1,431 @@
+# Points of a metric and the chunks that hold them in files, SPEC.md section 12.
+import binary
+import packing
+from binary import Cursor
+from faults import Fault
+from units import LIMIT
+from units import NAN
+
+public CHUNK: int64 = 4096
+LARGEST_SCALE: int64 = 9
+
+
+public class Points:
+    """Steps in ascending order, and for each the units of its value or
+    `NAN`."""
+    public steps: list[int64]
+    public units: list[int64]
+
+    public def len(self) -> int64:
+        ensures result >= 0
+        return len(self.steps)
+
+    public def add(mut self, step: int64, units: int64):
+        self.steps.append(step)
+        self.units.append(units)
+
+    public def part(self, start: int64, end: int64) -> Points:
+        """The points between two positions."""
+        requires 0 <= start and start <= end
+        return Points(steps=self.steps[start:end], units=self.units[start:end])
+
+    public def join(mut self, other: own Points):
+        self.steps.extend(other.steps)
+        self.units.extend(other.units)
+
+
+public def no_points() -> Points:
+    return Points(steps=[], units=[])
+
+
+public def with_values(points: Points) -> Points:
+    """The points that are not `nan`."""
+    mut found = no_points()
+    for i in range(points.len()):
+        if points.units[i] != NAN:
+            found.add(points.steps[i], points.units[i])
+    return found
+
+
+# What is known of points without reading them.
+
+
+public copy class Summary:
+    """Facts about points. Those from `first_value` on are about the points
+    that are not `nan`, and hold only when there is one."""
+    public count: int64
+    public nans: int64
+    public first_step: int64
+    public last_step: int64
+    public first_value: int64
+    public last_value: int64
+    public first: int64
+    public last: int64
+    public low: int64
+    public high: int64
+    public total: int128
+
+    public def values(self) -> int64:
+        """How many points are not `nan`."""
+        return self.count - self.nans
+
+    public def add(mut self, step: int64, units: int64):
+        """Takes in a point after all others."""
+        if self.count == 0:
+            self.first_step = step
+        self.last_step = step
+        self.count += 1
+        if units == NAN:
+            self.nans += 1
+            return
+        if self.values() == 1:
+            self.first_value = step
+            self.first = units
+            self.low = units
+            self.high = units
+        self.last_value = step
+        self.last = units
+        self.low = min(self.low, units)
+        self.high = max(self.high, units)
+        self.total += units as int128
+
+    public def join(mut self, other: Summary):
+        """Takes in the facts of points after all others."""
+        if other.count == 0:
+            return
+        if self.count == 0:
+            self.first_step = other.first_step
+        self.last_step = other.last_step
+        if other.values() > 0:
+            if self.values() == 0:
+                self.first_value = other.first_value
+                self.first = other.first
+                self.low = other.low
+                self.high = other.high
+            self.last_value = other.last_value
+            self.last = other.last
+            self.low = min(self.low, other.low)
+            self.high = max(self.high, other.high)
+            self.total += other.total
+        self.count += other.count
+        self.nans += other.nans
+
+
+public def empty_summary() -> Summary:
+    ensures result.count == 0 and result.nans == 0
+    return Summary(
+        count=0,
+        nans=0,
+        first_step=0,
+        last_step=0,
+        first_value=0,
+        last_value=0,
+        first=0,
+        last=0,
+        low=0,
+        high=0,
+        total=0,
+    )
+
+
+public def summary_of(points: Points) -> Summary:
+    mut found = empty_summary()
+    for i in range(points.len()):
+        found.add(points.steps[i], points.units[i])
+    return found
+
+
+# Writing chunks.
+
+
+public def append_chunk(data: mut list[uint8], points: Points):
+    """The body of a chunk with these points."""
+    count = points.len()
+    binary.append_count(data, count)
+    binary.append_count(data, points.steps[0])
+    append_steps(data, points.steps)
+    mut values: list[int64] = []
+    mut nans: list[int64] = []
+    for i in range(count):
+        if points.units[i] == NAN:
+            nans.append(i)
+        else:
+            values.append(points.units[i])
+    binary.append_count(data, len(nans))
+    mut before = -1
+    for position in nans:
+        binary.append_count(data, position - before - 1)
+        before = position
+    if len(values) > 0:
+        append_values(data, values)
+
+
+def append_steps(data: mut list[uint8], steps: list[int64]):
+    """The distances between steps."""
+    mut gaps: list[uint64] = []
+    for i in range(1, len(steps)):
+        gaps.append((steps[i] - steps[i - 1]) as uint64)
+    first: uint64 = gaps[0] if len(gaps) > 0 else 0
+    if all([gap == first for gap in gaps]):
+        data.append(0)
+        binary.append_varint(data, first)
+    else:
+        data.append(1)
+        packing.append_packed(data, gaps)
+
+
+def scale_of(values: list[int64]) -> int64:
+    """The largest power of ten, up to 9, that divides all the values."""
+    ensures 0 <= result and result <= 9
+    mut scale = LARGEST_SCALE
+    mut divisor = 1000000000
+    for i in range(len(values)):
+        invariant 0 <= scale and scale <= 9 and divisor >= 1
+        while scale > 0 and values[i] % divisor != 0:
+            invariant 0 <= scale and scale <= 9 and divisor >= 1
+            decreases scale
+            scale -= 1
+            divisor = max(divisor // 10, 1)
+    return scale
+
+
+def power_of_ten(exponent: int64) -> int64:
+    requires 0 <= exponent and exponent <= 9
+    ensures 1 <= result and result <= 1000000000
+    return 10 ** exponent
+
+
+def append_values(data: mut list[uint8], values: list[int64]):
+    """The values divided by their scale, in the encoding with the fewest
+    bytes."""
+    requires len(values) > 0
+    scale = scale_of(values)
+    divisor = power_of_ten(scale)
+    numbers = [value // divisor for value in values]
+    first = numbers[0]
+    low = min(numbers)
+    changes = differences(numbers)
+    turns = second_differences(numbers)
+    offsets = [(number - low) as uint64 for number in numbers]
+    start_size = binary.varint_size(binary.zigzag(first))
+    sizes = [
+        start_size + packing.packed_size(changes),
+        start_size + packing.packed_size(turns),
+        runs_size(numbers),
+        binary.varint_size(binary.zigzag(low)) + packing.packed_size(offsets),
+    ]
+    mut encoding = 0
+    for i in range(1, 4):
+        if sizes[i] < sizes[encoding]:
+            encoding = i
+    data.append(scale as uint8)
+    data.append(encoding as uint8)
+    match encoding:
+        case 0:
+            binary.append_zigzag(data, first)
+            packing.append_packed(data, changes)
+        case 1:
+            binary.append_zigzag(data, first)
+            packing.append_packed(data, turns)
+        case 2:
+            append_runs(data, numbers)
+        case _:
+            binary.append_zigzag(data, low)
+            packing.append_packed(data, offsets)
+
+
+def differences(numbers: list[int64]) -> list[uint64]:
+    """Each number minus the one before it, zigzag."""
+    mut found: list[uint64] = []
+    for i in range(1, len(numbers)):
+        found.append(binary.zigzag(numbers[i] - numbers[i - 1]))
+    return found
+
+
+def second_differences(numbers: list[int64]) -> list[uint64]:
+    """Each difference minus the one before it, zigzag. The one before the
+    first is 0."""
+    mut found: list[uint64] = []
+    mut before = 0
+    for i in range(1, len(numbers)):
+        change = numbers[i] - numbers[i - 1]
+        found.append(binary.zigzag(change - before))
+        before = change
+    return found
+
+
+def run_end(numbers: list[int64], start: int64) -> int64:
+    """The position after the numbers that are equal to the one at `start`."""
+    requires 0 <= start and start < len(numbers)
+    ensures start < result and result <= len(numbers)
+    mut end = start + 1
+    while end < len(numbers) and numbers[end] == numbers[start]:
+        invariant start < end and end <= len(numbers)
+        decreases len(numbers) - end
+        end += 1
+    return end
+
+
+def runs_size(numbers: list[int64]) -> int64:
+    """How many bytes `append_runs` adds."""
+    ensures result >= 0
+    mut size = 0
+    mut start = 0
+    while start < len(numbers):
+        invariant 0 <= start and size >= 0
+        decreases len(numbers) - start
+        end = run_end(numbers, start)
+        size += binary.varint_size((end - start) as uint64)
+        size += binary.varint_size(binary.zigzag(numbers[start]))
+        start = end
+    return size
+
+
+def append_runs(data: mut list[uint8], numbers: list[int64]):
+    mut start = 0
+    while start < len(numbers):
+        invariant 0 <= start
+        decreases len(numbers) - start
+        end = run_end(numbers, start)
+        binary.append_count(data, end - start)
+        binary.append_zigzag(data, numbers[start])
+        start = end
+
+
+# Reading chunks.
+
+
+public def read_chunk(cursor: mut Cursor) -> Result[Points, Fault]:
+    count = try cursor.count()
+    if count < 1 or count > CHUNK:
+        return Result.Err(Fault.Corrupt)
+    steps = try read_steps(cursor, count)
+    holes = try read_nans(cursor, count)
+    size = count - len(holes)
+    if size <= 0:
+        return Result.Ok(Points(steps=steps, units=[NAN] * count))
+    values = try read_values(cursor, size)
+    if holes.is_empty():
+        return Result.Ok(Points(steps=steps, units=values))
+    mut units: list[int64] = []
+    mut next = 0
+    for i in range(count):
+        if next < len(holes) and holes[next] == i:
+            units.append(NAN)
+            next += 1
+        else:
+            units.append(values[i - next])
+    return Result.Ok(Points(steps=steps, units=units))
+
+
+def read_steps(cursor: mut Cursor, count: int64) -> Result[list[int64], Fault]:
+    requires count >= 1
+    mut step = try cursor.count()
+    kind = try cursor.byte()
+    mut gaps: list[uint64] = []
+    if kind == 0:
+        gap = try cursor.varint()
+        gaps = [gap] * (count - 1)
+    elif kind == 1:
+        gaps = try packing.read_packed(cursor, count - 1)
+    else:
+        return Result.Err(Fault.Corrupt)
+    mut steps = [step]
+    for gap in gaps:
+        if gap == 0 or gap > (LIMIT as uint64) or step > LIMIT:
+            return Result.Err(Fault.Corrupt)
+        step += gap as int64
+        steps.append(step)
+    if step > LIMIT:
+        return Result.Err(Fault.Corrupt)
+    return Result.Ok(steps)
+
+
+def read_nans(cursor: mut Cursor, count: int64) -> Result[list[int64], Fault]:
+    """The positions of the points that are `nan`."""
+    size = try cursor.count()
+    if size > count:
+        return Result.Err(Fault.Corrupt)
+    mut positions: list[int64] = []
+    mut before = -1
+    for _ in range(size):
+        gap = try cursor.count()
+        if gap > count:
+            return Result.Err(Fault.Corrupt)
+        before += gap + 1
+        if before >= count:
+            return Result.Err(Fault.Corrupt)
+        positions.append(before)
+    return Result.Ok(positions)
+
+
+def read_values(cursor: mut Cursor, count: int64) -> Result[list[int64], Fault]:
+    """The units of `count` values."""
+    requires count >= 1
+    scale = try cursor.byte()
+    encoding = try cursor.byte()
+    if scale < 0 or scale > LARGEST_SCALE:
+        return Result.Err(Fault.Corrupt)
+    numbers = match encoding:
+        case 0: try read_differences(cursor, count, false)
+        case 1: try read_differences(cursor, count, true)
+        case 2: try read_runs(cursor, count)
+        case 3: try read_offsets(cursor, count)
+        case _: try no_encoding()
+    factor = power_of_ten(scale)
+    # Units have at most 10^18 either way.
+    limit = LIMIT // factor
+    mut units = list[int64].with_capacity(count)
+    for number in numbers:
+        if number > limit or number < -limit:
+            return Result.Err(Fault.Corrupt)
+        units.append(number * factor)
+    return Result.Ok(units)
+
+
+def no_encoding() -> Result[list[int64], Fault]:
+    return Result.Err(Fault.Corrupt)
+
+
+def read_differences(
+    cursor: mut Cursor,
+    count: int64,
+    is_second: bool,
+) -> Result[list[int64], Fault]:
+    """Numbers from their differences, or from the differences of those."""
+    requires count >= 1
+    mut number = try cursor.zigzag()
+    changes = try packing.read_packed(cursor, count - 1)
+    mut numbers = [number]
+    mut change = 0
+    for coded in changes:
+        step = binary.from_zigzag(coded)
+        change = change.wrapping_add(step) if is_second else step
+        number = number.wrapping_add(change)
+        numbers.append(number)
+    return Result.Ok(numbers)
+
+
+def read_offsets(cursor: mut Cursor, count: int64) -> Result[list[int64], Fault]:
+    requires count >= 0
+    low = try cursor.zigzag()
+    offsets = try packing.read_packed(cursor, count)
+    mut numbers: list[int64] = []
+    for offset in offsets:
+        if offset > (2 * LIMIT) as uint64:
+            return Result.Err(Fault.Corrupt)
+        numbers.append(low.wrapping_add(offset as int64))
+    return Result.Ok(numbers)
+
+
+def read_runs(cursor: mut Cursor, count: int64) -> Result[list[int64], Fault]:
+    requires count >= 0
+    mut numbers: list[int64] = []
+    while len(numbers) < count:
+        size = try cursor.count()
+        number = try cursor.zigzag()
+        if size == 0 or size > count - len(numbers):
+            return Result.Err(Fault.Corrupt)
+        for _ in range(size):
+            numbers.append(number)
+    return Result.Ok(numbers)

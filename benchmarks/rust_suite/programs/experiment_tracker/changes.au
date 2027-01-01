@@ -1,0 +1,312 @@
+# The operations that change a tracker, and their bytes in the log and the
+# catalog, SPEC.md section 12.
+import binary
+from binary import Cursor
+from faults import Fault
+from measures import append_measure
+from measures import read_measure
+from points import Points
+from points import append_chunk
+from points import read_chunk
+from runs import KILLED
+from runs import Version
+from sweeps import Sweep
+from sweeps import Trial
+from syntax import NamedParameter
+from syntax import NamedText
+from units import LIMIT
+from values import Parameter
+
+HASH_BYTES: int64 = 32
+
+
+public class Beginning:
+    """A new run. `parent` is 0 without one."""
+    public run: int64
+    public project: int64
+    public parent: int64
+    public time: int64
+    public name: str
+
+
+public enum Change:
+    Project(name: str)
+    Start(beginning: Beginning)
+    Parameters(run: int64, values: list[NamedParameter])
+    Tags(run: int64, values: list[NamedText])
+    Points(run: int64, metric: str, points: Points)
+    End(run: int64, state: int64, time: int64)
+    Artefact(run: int64, name: str, version: Version)
+    Delete(run: int64)
+    Sweep(sweep: Sweep)
+    Trial(sweep: int64, trial: int64, run: int64)
+    Rung(sweep: int64, kept: list[int64])
+    Clock(time: int64)
+
+
+def change_code(change: Change) -> uint8:
+    ensures 1 <= result and result <= 12
+    return match change:
+        case Change.Project(_): 1
+        case Change.Start(_): 2
+        case Change.Parameters(_, _): 3
+        case Change.Tags(_, _): 4
+        case Change.Points(_, _, _): 5
+        case Change.End(_, _, _): 6
+        case Change.Artefact(_, _, _): 7
+        case Change.Delete(_): 8
+        case Change.Sweep(_): 9
+        case Change.Trial(_, _, _): 10
+        case Change.Rung(_, _): 11
+        case Change.Clock(_): 12
+
+
+# Writing.
+
+
+public def append_change(data: mut list[uint8], change: Change):
+    data.append(change_code(change))
+    match change:
+        case Change.Project(name):
+            binary.append_string(data, name)
+        case Change.Start(beginning):
+            binary.append_count(data, beginning.run)
+            binary.append_count(data, beginning.project)
+            binary.append_count(data, beginning.parent)
+            binary.append_count(data, beginning.time)
+            binary.append_string(data, beginning.name)
+        case Change.Parameters(run, values):
+            binary.append_count(data, run)
+            binary.append_count(data, len(values))
+            for item in values:
+                binary.append_string(data, item.name)
+                append_parameter(data, item.value)
+        case Change.Tags(run, values):
+            binary.append_count(data, run)
+            binary.append_count(data, len(values))
+            for item in values:
+                binary.append_string(data, item.name)
+                binary.append_string(data, item.text)
+        case Change.Points(run, metric, points):
+            binary.append_count(data, run)
+            binary.append_string(data, metric)
+            append_chunk(data, points)
+        case Change.End(run, state, time):
+            binary.append_count(data, run)
+            binary.append_count(data, state)
+            binary.append_count(data, time)
+        case Change.Artefact(run, name, version):
+            binary.append_count(data, run)
+            binary.append_string(data, name)
+            data.extend(hash_bytes(version.hash))
+            binary.append_count(data, version.size)
+        case Change.Delete(run):
+            binary.append_count(data, run)
+        case Change.Sweep(sweep):
+            append_sweep(data, sweep)
+        case Change.Trial(sweep, trial, run):
+            binary.append_count(data, sweep)
+            binary.append_count(data, trial)
+            binary.append_count(data, run)
+        case Change.Rung(sweep, kept):
+            binary.append_count(data, sweep)
+            binary.append_count(data, len(kept))
+            for position in kept:
+                binary.append_count(data, position)
+        case Change.Clock(time):
+            binary.append_count(data, time)
+
+
+def append_parameter(data: mut list[uint8], value: Parameter):
+    match value:
+        case Parameter.Number(units):
+            data.append(1)
+            binary.append_zigzag(data, units)
+        case Parameter.Flag(flag):
+            data.append(3 if flag else 2)
+        case Parameter.Text(text):
+            data.append(4)
+            binary.append_string(data, text)
+
+
+def append_sweep(data: mut list[uint8], sweep: Sweep):
+    binary.append_string(data, sweep.name)
+    binary.append_count(data, sweep.project)
+    binary.append_count(data, sweep.method)
+    binary.append_count(data, sweep.rounds)
+    binary.append_count(data, sweep.keep)
+    data.append(1 if sweep.highest else 0)
+    append_measure(data, sweep.measure)
+    binary.append_count(data, len(sweep.axes))
+    for axis in sweep.axes:
+        binary.append_string(data, axis)
+    binary.append_count(data, len(sweep.trials))
+    for trial in sweep.trials:
+        binary.append_count(data, trial.rung)
+        for value in trial.values:
+            append_parameter(data, value)
+
+
+def nibble(byte: uint8) -> uint8:
+    """The value of a lowercase hex digit."""
+    ensures result <= 15
+    if byte >= 97 and byte <= 102:
+        return byte - 87
+    if byte >= 48 and byte <= 57:
+        return byte - 48
+    return 0
+
+
+def hash_bytes(hash: str) -> list[uint8]:
+    """The bytes that hex digits stand for."""
+    digits = hash.to_bytes()
+    mut found: list[uint8] = []
+    for i in range(len(digits) // 2):
+        found.append(nibble(digits[2 * i]) * 16 + nibble(digits[2 * i + 1]))
+    return found
+
+
+# Reading.
+
+
+public def read_change(cursor: mut Cursor) -> Result[Change, Fault]:
+    match try cursor.byte():
+        case 1:
+            return Result.Ok(Change.Project(try cursor.string()))
+        case 2:
+            return Result.Ok(Change.Start(try read_beginning(cursor)))
+        case 3:
+            run = try cursor.count()
+            return Result.Ok(Change.Parameters(run, try read_parameters(cursor)))
+        case 4:
+            run = try cursor.count()
+            return Result.Ok(Change.Tags(run, try read_tags(cursor)))
+        case 5:
+            run = try cursor.count()
+            metric = try cursor.string()
+            return Result.Ok(Change.Points(run, metric, try read_chunk(cursor)))
+        case 6:
+            run = try cursor.count()
+            state = try cursor.count()
+            if state < 1 or state > KILLED:
+                return Result.Err(Fault.Corrupt)
+            return Result.Ok(Change.End(run, state, try cursor.count()))
+        case 7:
+            run = try cursor.count()
+            name = try cursor.string()
+            return Result.Ok(Change.Artefact(run, name, try read_version(cursor)))
+        case 8:
+            return Result.Ok(Change.Delete(try cursor.count()))
+        case 9:
+            return Result.Ok(Change.Sweep(try read_sweep(cursor)))
+        case 10:
+            sweep = try cursor.count()
+            trial = try cursor.count()
+            return Result.Ok(Change.Trial(sweep, trial, try cursor.count()))
+        case 11:
+            sweep = try cursor.count()
+            count = try cursor.size()
+            mut kept: list[int64] = []
+            for _ in range(count):
+                kept.append(try cursor.count())
+            return Result.Ok(Change.Rung(sweep, kept))
+        case 12:
+            return Result.Ok(Change.Clock(try read_time(cursor)))
+        case _:
+            return Result.Err(Fault.Corrupt)
+
+
+def read_time(cursor: mut Cursor) -> Result[int64, Fault]:
+    """A time, which leaves room for later ones."""
+    time = try cursor.count()
+    if time > 2 * LIMIT:
+        return Result.Err(Fault.Corrupt)
+    return Result.Ok(time)
+
+
+def read_beginning(cursor: mut Cursor) -> Result[Beginning, Fault]:
+    run = try cursor.count()
+    project = try cursor.count()
+    parent = try cursor.count()
+    time = try read_time(cursor)
+    name = try cursor.string()
+    return Result.Ok(
+        Beginning(run=run, project=project, parent=parent, time=time, name=name)
+    )
+
+
+def read_parameter(cursor: mut Cursor) -> Result[Parameter, Fault]:
+    match try cursor.byte():
+        case 1:
+            return Result.Ok(Parameter.Number(try cursor.zigzag()))
+        case 2:
+            return Result.Ok(Parameter.Flag(false))
+        case 3:
+            return Result.Ok(Parameter.Flag(true))
+        case 4:
+            return Result.Ok(Parameter.Text(try cursor.string()))
+        case _:
+            return Result.Err(Fault.Corrupt)
+
+
+def read_parameters(cursor: mut Cursor) -> Result[list[NamedParameter], Fault]:
+    count = try cursor.size()
+    mut found: list[NamedParameter] = []
+    for _ in range(count):
+        name = try cursor.string()
+        found.append(NamedParameter(name=name, value=try read_parameter(cursor)))
+    return Result.Ok(found)
+
+
+def read_tags(cursor: mut Cursor) -> Result[list[NamedText], Fault]:
+    count = try cursor.size()
+    mut found: list[NamedText] = []
+    for _ in range(count):
+        name = try cursor.string()
+        found.append(NamedText(name=name, text=try cursor.string()))
+    return Result.Ok(found)
+
+
+def read_version(cursor: mut Cursor) -> Result[Version, Fault]:
+    bytes = try cursor.take(HASH_BYTES)
+    mut hash = ""
+    for byte in bytes:
+        hash += f"{byte:02x}"
+    return Result.Ok(Version(hash=hash, size=try cursor.count()))
+
+
+def read_sweep(cursor: mut Cursor) -> Result[Sweep, Fault]:
+    name = try cursor.string()
+    project = try cursor.count()
+    method = try cursor.count()
+    rounds = try cursor.count()
+    keep = try cursor.count()
+    highest = try cursor.byte()
+    measure = try read_measure(cursor)
+    if method < 1 or method > 3 or keep > 100 or highest > 1:
+        return Result.Err(Fault.Corrupt)
+    axis_count = try cursor.size()
+    mut axes: list[str] = []
+    for _ in range(axis_count):
+        axes.append(try cursor.string())
+    trial_count = try cursor.size()
+    mut trials: list[Trial] = []
+    for _ in range(trial_count):
+        rung = try cursor.count()
+        mut values: list[Parameter] = []
+        for _axis in range(axis_count):
+            values.append(try read_parameter(cursor))
+        trials.append(Trial(rung=rung, values=values, run=0))
+    return Result.Ok(
+        Sweep(
+            name=name,
+            project=project,
+            method=method,
+            rounds=rounds,
+            keep=keep,
+            highest=highest == 1,
+            measure=measure,
+            axes=axes,
+            trials=trials,
+        )
+    )

@@ -1,0 +1,1254 @@
+> print "bad-000.features"
+entity e: dec;
+> apply "bad-000.features"
+error: syntax: line 1
+> print "bad-001.features"
+entity e int;
+> apply "bad-001.features"
+error: syntax: line 1
+> print "bad-002.features"
+
+
+entity e: int
+> apply "bad-002.features"
+error: syntax: line 3
+> print "bad-003.features"
+entity and: int;
+> apply "bad-003.features"
+error: syntax: line 1
+> print "bad-004.features"
+entity e: "int";
+> apply "bad-004.features"
+error: syntax: line 1
+> print "bad-005.features"
+table t;
+> apply "bad-005.features"
+error: syntax: line 1
+> print "bad-006.features"
+entity e: int;
+"never
+ closed";
+> apply "bad-006.features"
+error: syntax: line 2
+> print "bad-007.features"
+entity e: int; "\x"
+> apply "bad-007.features"
+error: syntax: line 1
+> print "bad-008.features"
+entity e: int;
+7x
+> apply "bad-008.features"
+error: syntax: line 2
+> print "bad-009.features"
+entity e: int;
+1.23456
+> apply "bad-009.features"
+error: syntax: line 2
+> print "bad-010.features"
+entity e: int;
+10000000000001
+> apply "bad-010.features"
+error: syntax: line 2
+> print "bad-011.features"
+entity e: int;
+3153600001s
+> apply "bad-011.features"
+error: syntax: line 2
+> print "bad-012.features"
+entity e: int;
+36501d
+> apply "bad-012.features"
+error: syntax: line 2
+> print "bad-013.features"
+entity e: int;
+1000000000.0
+> apply "bad-013.features"
+error: syntax: line 2
+> print "bad-014.features"
+entity e: int;
+@2024-02-30
+> apply "bad-014.features"
+error: syntax: line 2
+> print "bad-015.features"
+entity e: int;
+@2024-01-01T1
+> apply "bad-015.features"
+error: syntax: line 2
+> print "bad-016.features"
+entity e: int;
+@0
+> apply "bad-016.features"
+error: syntax: line 2
+> print "bad-017.features"
+entity e: int;
+@7-1
+> apply "bad-017.features"
+error: syntax: line 2
+> print "bad-018.features"
+entity e: int;
+%
+> apply "bad-018.features"
+error: syntax: line 2
+> print "bad-019.features"
+entity e: int;
+!
+> apply "bad-019.features"
+error: syntax: line 2
+> print "bad-020.features"
+entity e: int;
+entityé: int;
+> apply "bad-020.features"
+error: syntax: line 2
+> print "bad-021.features"
+entity e: int;
+source s { entity e = e; }
+> apply "bad-021.features"
+error: syntax: line 2
+> print "bad-022.features"
+entity e: int;
+source s { time t;
+}
+> apply "bad-022.features"
+error: syntax: line 3
+> print "bad-023.features"
+entity e: int;
+source s {
+time t;
+time u; entity e = e; }
+> apply "bad-023.features"
+error: syntax: line 4
+> print "bad-024.features"
+entity e: int;
+source s { time t; entity e = e; key k: dec; }
+> apply "bad-024.features"
+error: syntax: line 2
+> print "bad-025.features"
+entity e: int;
+source s { time t; entity e = e; field f: real; }
+> apply "bad-025.features"
+error: syntax: line 2
+> print "bad-026.features"
+entity e: int;
+source s { time t; entity e = e; field f: time; }
+> apply "bad-026.features"
+error: syntax: line 2
+> print "bad-027.features"
+entity e: int;
+source s { time t; entity e = e; late 5; }
+> apply "bad-027.features"
+error: syntax: line 2
+> print "bad-028.features"
+entity e: int;
+source s { time t; entity e = e; field f: int optional; }
+> apply "bad-028.features"
+error: syntax: line 2
+> print "bad-029.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h;
+feature f = count() over 1h;
+}
+> apply "bad-029.features"
+error: syntax: line 5
+> print "bad-030.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h;
+every 2h; ttl 1h;
+feature f = count() over 1h;
+}
+> apply "bad-030.features"
+error: syntax: line 4
+> print "bad-031.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = count(i, 1.5) over 1h;
+}
+> apply "bad-031.features"
+error: syntax: line 4
+> print "bad-032.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = count() over 60;
+}
+> apply "bad-032.features"
+error: syntax: line 4
+> print "bad-033.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = count() over 1h default - "a";
+}
+> apply "bad-033.features"
+error: syntax: line 4
+> print "bad-034.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = count() over 1h default null;
+}
+> apply "bad-034.features"
+error: syntax: line 4
+> print "bad-035.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 0 { }
+> apply "bad-035.features"
+error: syntax: line 3
+> print "bad-036.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1000001 { }
+> apply "bad-036.features"
+error: syntax: line 3
+> print "bad-037.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1.5 { }
+> apply "bad-037.features"
+error: syntax: line 3
+> print "bad-038.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v@1 { }
+> apply "bad-038.features"
+error: syntax: line 3
+> print "bad-039.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = 1 +;
+}
+> apply "bad-039.features"
+error: syntax: line 5
+> print "bad-040.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = (1;
+}
+> apply "bad-040.features"
+error: syntax: line 5
+> print "bad-041.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = f == 1 == 2;
+}
+> apply "bad-041.features"
+error: syntax: line 5
+> print "bad-042.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = f < 1 < 2;
+}
+> apply "bad-042.features"
+error: syntax: line 5
+> print "bad-043.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = f is 5;
+}
+> apply "bad-043.features"
+error: syntax: line 5
+> print "bad-044.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = f is not not null;
+}
+> apply "bad-044.features"
+error: syntax: line 5
+> print "bad-045.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = ln(1,);
+}
+> apply "bad-045.features"
+error: syntax: line 5
+> print "bad-046.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = ln(,1);
+}
+> apply "bad-046.features"
+error: syntax: line 5
+> print "bad-047.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = a.b.c;
+}
+> apply "bad-047.features"
+error: syntax: line 5
+> print "bad-048.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = null;
+}
+> apply "bad-048.features"
+error: syntax: line 5
+> print "bad-049.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = f f;
+}
+> apply "bad-049.features"
+error: syntax: line 5
+> print "bad-050.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = - ;
+}
+> apply "bad-050.features"
+error: syntax: line 5
+> print "bad-051.features"
+service s { use v@2 (); }
+> apply "bad-051.features"
+error: syntax: line 1
+> print "bad-052.features"
+service s { use v (a b); }
+> apply "bad-052.features"
+error: syntax: line 1
+> print "bad-053.features"
+service s { use v }
+> apply "bad-053.features"
+error: syntax: line 1
+> print "bad-054.features"
+service s { feature f = count() over 1h; }
+> apply "bad-054.features"
+error: syntax: line 1
+> print "bad-055.features"
+service s {
+> apply "bad-055.features"
+error: syntax: line 1
+> print "bad-056.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+entity e: str;
+> apply "bad-056.features"
+error: immutable: entity e
+> print "bad-057.features"
+entity e: int;
+source s { entity q = e; time t; }
+> apply "bad-057.features"
+error: unknown: source s
+> print "bad-058.features"
+entity e: int;
+source s { entity e = a; entity e = b; time t; }
+> apply "bad-058.features"
+error: duplicate: source s
+> print "bad-059.features"
+entity e: int;
+source s { entity e = a; time a; }
+> apply "bad-059.features"
+error: duplicate: source s
+> print "bad-060.features"
+entity e: int;
+source s { entity e = a; time t; key t: int; }
+> apply "bad-060.features"
+error: duplicate: source s
+> print "bad-061.features"
+entity e: int;
+source s { entity e = a; time late; }
+> apply "bad-061.features"
+error: duplicate: source s
+> print "bad-062.features"
+entity e: int;
+source s { entity e = a; time t; field a: int; }
+> apply "bad-062.features"
+error: duplicate: source s
+> print "bad-063.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+source s { entity e = e; time t; }
+> apply "bad-063.features"
+error: immutable: source s
+> print "bad-064.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from q; by e; every 1h; ttl 1h;
+feature f = count() over 1h;
+}
+> apply "bad-064.features"
+error: unknown: view v
+> print "bad-065.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by q; every 1h; ttl 1h;
+feature f = count() over 1h;
+}
+> apply "bad-065.features"
+error: unknown: view v
+> print "bad-066.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 0s; ttl 1h;
+feature f = count() over 1h;
+}
+> apply "bad-066.features"
+error: window: view v
+> print "bad-067.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 0h;
+feature f = count() over 1h;
+}
+> apply "bad-067.features"
+error: window: view v
+> print "bad-068.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h; partition 90m;
+feature f = count() over 1h;
+}
+> apply "bad-068.features"
+error: window: view v
+> print "bad-069.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h; partition 0s;
+feature f = count() over 1h;
+}
+> apply "bad-069.features"
+error: window: view v
+> print "bad-070.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+where i; feature f = count() over 1h;
+}
+> apply "bad-070.features"
+error: type: view v
+> print "bad-071.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+where t > @2024-01-01 and q; feature f = count() over 1h;
+}
+> apply "bad-071.features"
+error: unknown: view v
+> print "bad-072.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+where i > "a"; feature f = count() over 1h;
+}
+> apply "bad-072.features"
+error: type: view v
+> print "bad-073.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+where x == 1; feature f = count() over 1h;
+}
+> apply "bad-073.features"
+error: type: view v
+> print "bad-074.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature e = count() over 1h;
+}
+> apply "bad-074.features"
+error: duplicate: view v
+> print "bad-075.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature time = count() over 1h;
+}
+> apply "bad-075.features"
+error: duplicate: view v
+> print "bad-076.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = count() over 1h; feature f = count() over 1h;
+}
+> apply "bad-076.features"
+error: duplicate: view v
+> print "bad-077.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = mode(i) over 1h;
+}
+> apply "bad-077.features"
+error: unknown: view v
+> print "bad-078.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = mode(i) over 90m;
+}
+> apply "bad-078.features"
+error: unknown: view v
+> print "bad-079.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(q) over 90m;
+}
+> apply "bad-079.features"
+error: window: view v
+> print "bad-080.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 0s;
+}
+> apply "bad-080.features"
+error: window: view v
+> print "bad-081.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(q) over 1h;
+}
+> apply "bad-081.features"
+error: unknown: view v
+> print "bad-082.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum() over 1h;
+}
+> apply "bad-082.features"
+error: type: view v
+> print "bad-083.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(x) over 1h;
+}
+> apply "bad-083.features"
+error: type: view v
+> print "bad-084.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(b) over 1h;
+}
+> apply "bad-084.features"
+error: type: view v
+> print "bad-085.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = mean(x) over 1h;
+}
+> apply "bad-085.features"
+error: type: view v
+> print "bad-086.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = min(x) over 1h;
+}
+> apply "bad-086.features"
+error: type: view v
+> print "bad-087.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i, 5) over 1h;
+}
+> apply "bad-087.features"
+error: type: view v
+> print "bad-088.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = percentile(i) over 1h;
+}
+> apply "bad-088.features"
+error: type: view v
+> print "bad-089.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = percentile(i, 0) over 1h;
+}
+> apply "bad-089.features"
+error: type: view v
+> print "bad-090.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = percentile(i, 101) over 1h;
+}
+> apply "bad-090.features"
+error: type: view v
+> print "bad-091.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = distinct() over 1h;
+}
+> apply "bad-091.features"
+error: type: view v
+> print "bad-092.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = last(t) over 1h;
+}
+> apply "bad-092.features"
+error: unknown: view v
+> print "bad-093.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = count() over 1h default 1.5;
+}
+> apply "bad-093.features"
+error: type: view v
+> print "bad-094.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = last(x) over 1h default 1;
+}
+> apply "bad-094.features"
+error: type: view v
+> print "bad-095.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = last(b) over 1h default "true";
+}
+> apply "bad-095.features"
+error: type: view v
+> print "bad-096.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(d) over 1h default "a";
+}
+> apply "bad-096.features"
+error: type: view v
+> print "bad-097.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+derive z = 1;
+}
+> apply "bad-097.features"
+error: empty: view v
+> print "bad-098.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+derive z = f; feature f = count() over 1h;
+}
+> apply "bad-098.features"
+error: unknown: view v
+> print "bad-099.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = count() over 1h; derive z = f default "a";
+}
+> apply "bad-099.features"
+error: type: view v
+> print "bad-100.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = q;
+}
+> apply "bad-100.features"
+error: unknown: view v
+> print "bad-101.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = s.i;
+}
+> apply "bad-101.features"
+error: unknown: view v
+> print "bad-102.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = f.g;
+}
+> apply "bad-102.features"
+error: unknown: view v
+> print "bad-103.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = f + l;
+}
+> apply "bad-103.features"
+error: type: view v
+> print "bad-104.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = f and k;
+}
+> apply "bad-104.features"
+error: type: view v
+> print "bad-105.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = not f;
+}
+> apply "bad-105.features"
+error: type: view v
+> print "bad-106.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = -l;
+}
+> apply "bad-106.features"
+error: type: view v
+> print "bad-107.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = -k;
+}
+> apply "bad-107.features"
+error: type: view v
+> print "bad-108.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = k < k;
+}
+> apply "bad-108.features"
+error: type: view v
+> print "bad-109.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = l < l and k == f;
+}
+> apply "bad-109.features"
+error: type: view v
+> print "bad-110.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = f == l;
+}
+> apply "bad-110.features"
+error: type: view v
+> print "bad-111.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = f is null + 1;
+}
+> apply "bad-111.features"
+error: syntax: line 5
+> print "bad-112.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = (f is null) + 1;
+}
+> apply "bad-112.features"
+error: type: view v
+> print "bad-113.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = q(1);
+}
+> apply "bad-113.features"
+error: unknown: view v
+> print "bad-114.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = q(r);
+}
+> apply "bad-114.features"
+error: unknown: view v
+> print "bad-115.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = ln();
+}
+> apply "bad-115.features"
+error: type: view v
+> print "bad-116.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = ln(1, 2);
+}
+> apply "bad-116.features"
+error: type: view v
+> print "bad-117.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = ln(l);
+}
+> apply "bad-117.features"
+error: type: view v
+> print "bad-118.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = ln(q, 2);
+}
+> apply "bad-118.features"
+error: unknown: view v
+> print "bad-119.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = abs(l);
+}
+> apply "bad-119.features"
+error: type: view v
+> print "bad-120.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = round(k);
+}
+> apply "bad-120.features"
+error: type: view v
+> print "bad-121.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = least(1);
+}
+> apply "bad-121.features"
+error: type: view v
+> print "bad-122.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = least(f, l);
+}
+> apply "bad-122.features"
+error: type: view v
+> print "bad-123.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = clip(f, 1);
+}
+> apply "bad-123.features"
+error: type: view v
+> print "bad-124.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = coalesce(f);
+}
+> apply "bad-124.features"
+error: type: view v
+> print "bad-125.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = coalesce(f, l);
+}
+> apply "bad-125.features"
+error: type: view v
+> print "bad-126.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = if(f, 1);
+}
+> apply "bad-126.features"
+error: type: view v
+> print "bad-127.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = if(k, 1, l);
+}
+> apply "bad-127.features"
+error: type: view v
+> print "bad-128.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = if(k);
+}
+> apply "bad-128.features"
+error: type: view v
+> print "bad-129.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = bucket(f);
+}
+> apply "bad-129.features"
+error: type: view v
+> print "bad-130.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = bucket(f, g);
+}
+> apply "bad-130.features"
+error: type: view v
+> print "bad-131.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = bucket(f, 2, 1);
+}
+> apply "bad-131.features"
+error: type: view v
+> print "bad-132.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = bucket(f, 1, 1.0);
+}
+> apply "bad-132.features"
+error: type: view v
+> print "bad-133.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = bucket(l, 1);
+}
+> apply "bad-133.features"
+error: type: view v
+> print "bad-134.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = bucket(f, 1 + 1);
+}
+> apply "bad-134.features"
+error: type: view v
+> print "bad-135.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = hour(f);
+}
+> apply "bad-135.features"
+error: type: view v
+> print "bad-136.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = length(f);
+}
+> apply "bad-136.features"
+error: type: view v
+> print "bad-137.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = lower(k);
+}
+> apply "bad-137.features"
+error: type: view v
+> print "bad-138.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = contains(l);
+}
+> apply "bad-138.features"
+error: type: view v
+> print "bad-139.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = contains(l, f);
+}
+> apply "bad-139.features"
+error: type: view v
+> print "bad-140.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = q + r;
+}
+> apply "bad-140.features"
+error: unknown: view v
+> print "bad-141.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = l + q;
+}
+> apply "bad-141.features"
+error: unknown: view v
+> print "bad-142.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = l * q(1);
+}
+> apply "bad-142.features"
+error: unknown: view v
+> print "bad-143.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = time;
+}
+> apply "bad-143.features"
+error: unknown: view v
+> print "bad-144.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = sum(i) over 1h; feature g = sum(d) over 1h; feature l = last(x) over 1h; feature m = mean(i) over 1h; feature k = last(b) over 1h;
+derive z = e;
+}
+> apply "bad-144.features"
+error: unknown: view v
+> print "bad-145.features"
+service s { use q; }
+> apply "bad-145.features"
+error: unknown: service s
+> print "bad-146.features"
+service s { }
+> apply "bad-146.features"
+error: empty: service s
+> print "bad-147.features"
+service s { derive a = 1; }
+> apply "bad-147.features"
+error: empty: service s
+> print "bad-148.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = count() over 1h;
+}
+view v version 1 { from s; by e; every 1h; ttl 2h; feature f = count() over 1h; }
+> apply "bad-148.features"
+error: version: view v
+> print "bad-149.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 3 { from s; by e; every 1h; ttl 2h; feature f = count() over 1h; }
+view v version 2 { from s; by e; every 1h; ttl 2h; feature f = count() over 1h; }
+> apply "bad-149.features"
+error: version: view v
+> print "bad-150.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = count() over 1h; feature l = last(x) over 1h;
+}
+service s { use v@2; }
+> apply "bad-150.features"
+error: unknown: service s
+> print "bad-151.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = count() over 1h; feature l = last(x) over 1h;
+}
+service s { use v; use v@1; }
+> apply "bad-151.features"
+error: duplicate: service s
+> print "bad-152.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = count() over 1h; feature l = last(x) over 1h;
+}
+service s { use v (f, q); }
+> apply "bad-152.features"
+error: unknown: service s
+> print "bad-153.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = count() over 1h; feature l = last(x) over 1h;
+}
+service s { use v (f, f); }
+> apply "bad-153.features"
+error: duplicate: service s
+> print "bad-154.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = count() over 1h; feature l = last(x) over 1h;
+}
+service s { use v; derive a = f; }
+> apply "bad-154.features"
+error: unknown: service s
+> print "bad-155.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = count() over 1h; feature l = last(x) over 1h;
+}
+service s { use v; derive a = v.f; derive a = 1; }
+> apply "bad-155.features"
+error: duplicate: service s
+> print "bad-156.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = count() over 1h; feature l = last(x) over 1h;
+}
+service s { use v (l); derive a = v.f; }
+> apply "bad-156.features"
+error: unknown: service s
+> print "bad-157.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = count() over 1h; feature l = last(x) over 1h;
+}
+service s { use v; derive a = w.f; }
+> apply "bad-157.features"
+error: unknown: service s
+> print "bad-158.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = count() over 1h; feature l = last(x) over 1h;
+}
+service s { use v; derive a = v.f + v.l; }
+> apply "bad-158.features"
+error: type: service s
+> print "bad-159.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = count() over 1h; feature l = last(x) over 1h;
+}
+service s { use v; derive a = v.f default "a"; }
+> apply "bad-159.features"
+error: type: service s
+> print "bad-160.features"
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 1 { from s; by e; every 1h; ttl 1h;
+feature f = count() over 1h; feature l = last(x) over 1h;
+}
+service s { use v; derive a = v.f == 1 default 1; }
+> apply "bad-160.features"
+error: type: service s
+> list
+> apply "good.features"
+entity a new
+entity b new
+source good new
+view wide@1 new
+view wide@2 new
+service both new
+service wide new
+> describe source good
+source good { entity b = b2; entity a = a; time when; key b: str; late 90m; field f: dec; field from: str required; field where: bool; field last: int; }
+> describe view wide
+view wide version 2 { from good; by b; every 1m; ttl 1s; delay 0s; partition 1d; feature p = percentile(last, 100) over 1m; derive q = if((p > 1), @2024-01-01T00:00:00, @2024-01-01T05:06:07); }
+> describe view wide@2
+view wide version 2 { from good; by b; every 1m; ttl 1s; delay 0s; partition 1d; feature p = percentile(last, 100) over 1m; derive q = if((p > 1), @2024-01-01T00:00:00, @2024-01-01T05:06:07); }
+> describe service both
+service both { use wide@1; derive z = (((2 * 3) + (4 / 5)) - 6); }
+> describe service wide
+service wide { use wide@2 (q); }
+> list
+entity a int
+entity b str
+source good batches=0 events=0 late=0 watermark=- closed=-
+view wide@1 boundary=- epoch=0 files=0 rows=0 online=-
+view wide@2 boundary=- epoch=0 files=0 rows=0 online=-
+service both outputs=4 served=0
+service wide outputs=1 served=0
+> apply "again.features"
+service both changed
+view wide@4 new
+entity a unchanged
+service more new
+view wide@2 unchanged
+> list
+entity a int
+entity b str
+source good batches=0 events=0 late=0 watermark=- closed=-
+view wide@1 boundary=- epoch=0 files=0 rows=0 online=-
+view wide@2 boundary=- epoch=0 files=0 rows=0 online=-
+view wide@4 boundary=- epoch=0 files=0 rows=0 online=-
+service both outputs=2 served=0
+service wide outputs=1 served=0
+service more outputs=1 served=0
+> describe service both
+service both { use wide@2; }
+> files
+journal 988 78de585b

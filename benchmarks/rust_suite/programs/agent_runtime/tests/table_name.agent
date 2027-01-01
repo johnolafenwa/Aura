@@ -1,0 +1,6 @@
+# A scripted tool whose name starts like those of the table tools is not one of them.
+model m { };
+tool table_mine { latency 3; result calls; };
+agent a { model m; tools table_mine; };
+plan p() agent a { step s: call table_mine {}; return s; };
+run p {} as r1; alter r1 1 "\"cost\":3" "\"cost\":4"; replay r1; totals;

@@ -1,0 +1,232 @@
+ok
+ok
+ok
+ok
+run=1
+run=2
+run=3
+ok
+error: syntax
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+runs=3 bytes=516
+runs=3 bytes=267
+runs=0 bytes=27
+runs=0 bytes=35
+runs=1 bytes=165
+runs=1 bytes=91
+error: type
+error: io
+error: no such project
+error: no such field
+error: type
+runs=3 points=5
+error: type
+runs=1 points=0
+runs=1 points=1
+runs=0 points=0
+runs=0 points=0
+4 "a,b" finished
+  5 "child\n\"x\"" failed
+6 "running" running
+7 "child\n\"x\"" failed
+8 "child\n\"x\"" failed
+run 4
+project q
+name "a,b"
+state finished
+created 100
+ended 130
+param b true
+param empty ""
+param lr 0.001
+param neg -12.5
+param opt "adam"
+param text_number "5"
+metric loss points=3 nans=1 last=10
+run 5
+project q
+name "child\n\"x\""
+state failed
+parent 4
+created 110
+ended 120
+param lr 1
+metric acc points=1 nans=1 last=0
+run 6
+project q
+name "running"
+state running
+created 111
+metric loss points=1 nans=0 last=2
+run 7
+project r
+name "child\n\"x\""
+state failed
+created 130
+ended 130
+param lr 1
+run 8
+project r
+name "child\n\"x\""
+state failed
+created 110
+ended 120
+param lr 1
+metric acc points=1 nans=1 last=0
+id,name,state,param.lr,param.opt,param.b,metric.loss,tag.t
+7,"child
+""x""",failed,1,,,,
+8,"child
+""x""",failed,1,,,,
+runs=3 bytes=516
+runs=2 bytes=125
+projects=4 runs=8 sweeps=0 points=11 segments=0 stored=0 logged=601
+error: type
+error: io
+error: no such project
+version=1 size=262 hash=33cc1dc4eecc
+size=262
+runs=3 points=3
+9 "xé😀\n" finished
+10 "y" running
+  11 "z" killed
+id,name,created,ended,metric.m.count,param.a
+9,"xé😀
+",130,130,2,15
+10,y,130,,,
+11,z,500,600,,
+run=12
+error: no such run
+version=1 size=47 hash=20b007d27684
+size=47
+error: type
+version=2 size=65 hash=93293ce49b9b
+size=65
+error: state
+version=3 size=46 hash=ded212c1f891
+size=46
+error: order
+version=4 size=51 hash=062d544a9e0b
+size=51
+error: type
+version=5 size=37 hash=f1bdd2170d50
+size=37
+error: type
+version=6 size=44 hash=e23d37144395
+size=44
+error: range
+version=7 size=43 hash=76cc5ea40846
+size=43
+error: type
+version=8 size=40 hash=c52af47da947
+size=40
+error: type
+version=9 size=38 hash=f33164a0762f
+size=38
+error: type
+version=10 size=53 hash=cbd4c2001b18
+size=53
+error: order
+version=11 size=49 hash=b144547e09c3
+size=49
+error: type
+version=12 size=65 hash=c3cf0ec34bb5
+size=65
+error: range
+version=13 size=34 hash=b63be5f51d60
+size=34
+error: syntax
+version=14 size=28 hash=7e5812944644
+size=28
+error: syntax
+version=15 size=24 hash=a62780c2f246
+size=24
+error: syntax
+version=16 size=13 hash=f24944e1f630
+size=13
+error: syntax
+version=17 size=30 hash=e3d133aba1b9
+size=30
+error: syntax
+version=18 size=11 hash=a832c753da95
+size=11
+error: type
+version=19 size=3 hash=080a9ed42855
+size=3
+error: type
+version=20 size=0 hash=e3b0c44298fc
+size=0
+error: syntax
+error: no such project
+version=21 size=27 hash=a1f6abe4f849
+size=27
+error: type
+version=22 size=38 hash=81cab3f9ab47
+size=38
+error: type
+version=23 size=143 hash=dc2a4f060a7a
+size=143
+runs=0 points=0
+version=24 size=145 hash=b83ccf6330c4
+size=145
+error: syntax
+version=1 size=130 hash=08e51e8c7701
+size=130
+runs=3 points=2
+id,name,state,created,param.a,param.b,tag.t,metric.m.count,metric.m.nans
+14,two,finished,601,-100,-x,,0,1
+15,"th""ree
+",killed,601,"",3x,"",,
+version=2 size=23 hash=68a934c0b19b
+size=23
+error: range
+version=3 size=17 hash=cd9df47c7a01
+size=17
+error: syntax
+version=4 size=18 hash=4b497cd317ce
+size=18
+error: duplicate
+version=5 size=19 hash=4713df05289e
+size=19
+error: type
+version=6 size=13 hash=e8ad5f8af54d
+size=13
+error: type
+version=7 size=21 hash=9877c7c71639
+size=21
+error: type
+version=8 size=21 hash=b4a698a2f697
+size=21
+error: type
+version=9 size=20 hash=2f48cfa3fb7d
+size=20
+error: type
+version=10 size=10 hash=c35954957c9d
+size=10
+error: syntax
+version=11 size=8 hash=5f7b7d354364
+size=8
+error: syntax
+version=12 size=1 hash=01ba4719c80b
+size=1
+error: syntax
+version=13 size=14 hash=d620b8e860c6
+size=14
+runs=1 points=0
+9 "xé😀\n" finished
+10 "y" running
+  11 "z" killed
+12 "clock" running
+13 "one" failed
+14 "two" finished
+15 "th\"ree\n" killed
+16 "a\"b" finished
+projects=4 runs=16 sweeps=0 points=16 segments=0 stored=0 logged=2578
+status 0

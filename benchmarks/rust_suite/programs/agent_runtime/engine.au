@@ -764,7 +764,9 @@ public class Engine:
             self.tool_calls[scripted] += 1
         mut done = Done(result=Result.Ok(Value.Null), cost=0)
         match own given:
-            case Taken.Result(result, cost, _) if not tool.starts_with("table_"):
+            case Taken.Result(result, cost, _) if (
+                scripted is not None or not tool.starts_with("table_")
+            ):
                 done = Done(result=result, cost=cost)
             case _:
                 self.tools_done += 1

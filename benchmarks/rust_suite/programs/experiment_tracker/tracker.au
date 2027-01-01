@@ -1,0 +1,223 @@
+# Projects, runs and sweeps in memory, and what each change does to them,
+# SPEC.md sections 3 and 12.
+from changes import Beginning
+from changes import Change
+from faults import Fault
+from points import Points
+from runs import RUNNING
+from runs import Run
+from runs import Version
+from runs import new_series
+from sweeps import Sweep
+from syntax import NamedParameter
+from syntax import NamedText
+
+
+public class Tracker:
+    public clock: int64
+    # The number that the next run gets.
+    public next_run: int64
+    public projects: list[str]
+    # In ascending order of their numbers.
+    public runs: dict[int64, Run]
+    public sweeps: list[Sweep]
+
+    # Looking things up.
+
+    public def project(self, name: str) -> Result[int64, Fault]:
+        """The position of a project."""
+        for i in range(len(self.projects)):
+            if self.projects[i] == name:
+                return Result.Ok(i)
+        return Result.Err(Fault.NoProject)
+
+    public def known(self, number: int64) -> Result[int64, Fault]:
+        """The number of a run that is there."""
+        if number in self.runs:
+            return Result.Ok(number)
+        return Result.Err(Fault.NoRun)
+
+    public def sweep(self, name: str) -> Result[int64, Fault]:
+        """The position of a sweep."""
+        for i in range(len(self.sweeps)):
+            if self.sweeps[i].name == name:
+                return Result.Ok(i)
+        return Result.Err(Fault.NoSweep)
+
+    public def runs_of(self, project: int64) -> list[int64]:
+        """The numbers of a project's runs in ascending order."""
+        mut found: list[int64] = []
+        for number in self.runs.keys():
+            if self.runs[number].project == project:
+                found.append(number)
+        return found
+
+    public def below(self, number: int64) -> list[int64]:
+        """A run that is there and all runs below it."""
+        mut found = [number]
+        mut next = 0
+        while next < len(found):
+            invariant 0 <= next
+            children = self.runs[found[next]].children.copy()
+            found.extend(children)
+            next += 1
+        return found
+
+    # Changes.
+
+    public def apply(mut self, change: own Change) -> Result[None, Fault]:
+        """Makes a change. One that does not fit what is there is `Corrupt`."""
+        match own change:
+            case Change.Project(name):
+                if self.project(name).is_ok():
+                    return Result.Err(Fault.Corrupt)
+                self.projects.append(name)
+            case Change.Start(beginning):
+                return self.start(beginning)
+            case Change.Parameters(run, values):
+                return self.set_parameters(run, values)
+            case Change.Tags(run, values):
+                return self.set_tags(run, values)
+            case Change.Points(run, metric, points):
+                return self.extend(run, metric, points)
+            case Change.End(run, state, time):
+                return self.end(run, state, time)
+            case Change.Artefact(run, name, version):
+                return self.add_version(run, name, version)
+            case Change.Delete(run):
+                return self.delete(run)
+            case Change.Sweep(sweep):
+                if self.sweep(sweep.name).is_ok() or sweep.project >= len(
+                    self.projects
+                ):
+                    return Result.Err(Fault.Corrupt)
+                self.sweeps.append(sweep)
+            case Change.Trial(sweep, trial, run):
+                if sweep >= len(self.sweeps) or trial >= len(self.sweeps[sweep].trials):
+                    return Result.Err(Fault.Corrupt)
+                self.sweeps[sweep].trials[trial].run = run
+            case Change.Rung(sweep, kept):
+                if sweep >= len(self.sweeps):
+                    return Result.Err(Fault.Corrupt)
+                return self.sweeps[sweep].go_on(kept)
+            case Change.Clock(time):
+                self.clock = time
+        return Result.Ok(None)
+
+    def start(mut self, beginning: own Beginning) -> Result[None, Fault]:
+        number = beginning.run
+        parent = beginning.parent
+        if beginning.project >= len(self.projects) or number < self.next_run:
+            return Result.Err(Fault.Corrupt)
+        mut depth = 0
+        if parent != 0:
+            match mut self.runs.lookup(parent):
+                case Lookup.Found(above):
+                    depth = above.depth + 1
+                    above.children.append(number)
+                case Lookup.Missing:
+                    return Result.Err(Fault.Corrupt)
+        self.clock = max(self.clock, beginning.time)
+        self.next_run = number + 1
+        self.runs[number] = Run(
+            number=number,
+            project=beginning.project,
+            parent=parent,
+            depth=depth,
+            name=beginning.name,
+            state=RUNNING,
+            created=beginning.time,
+            ended=None,
+            children=[],
+            parameters={},
+            tags={},
+            series={},
+            artefacts={},
+        )
+        return Result.Ok(None)
+
+    def set_parameters(
+        mut self,
+        number: int64,
+        values: own list[NamedParameter],
+    ) -> Result[None, Fault]:
+        match mut self.runs.lookup(number):
+            case Lookup.Found(run):
+                for item in own values:
+                    run.parameters[item.name] = item.value
+                return Result.Ok(None)
+            case Lookup.Missing:
+                return Result.Err(Fault.Corrupt)
+
+    def set_tags(
+        mut self,
+        number: int64,
+        values: own list[NamedText],
+    ) -> Result[None, Fault]:
+        match mut self.runs.lookup(number):
+            case Lookup.Found(run):
+                for item in own values:
+                    run.tags[item.name] = item.text
+                return Result.Ok(None)
+            case Lookup.Missing:
+                return Result.Err(Fault.Corrupt)
+
+    def extend(
+        mut self,
+        number: int64,
+        metric: own str,
+        points: own Points,
+    ) -> Result[None, Fault]:
+        match mut self.runs.lookup(number):
+            case Lookup.Found(run):
+                if metric not in run.series:
+                    run.series[metric.clone()] = new_series()
+                return run.series[metric].extend(points)
+            case Lookup.Missing:
+                return Result.Err(Fault.Corrupt)
+
+    def end(
+        mut self,
+        number: int64,
+        state: int64,
+        time: int64,
+    ) -> Result[None, Fault]:
+        self.clock = max(self.clock, time)
+        match mut self.runs.lookup(number):
+            case Lookup.Found(run):
+                run.state = state
+                run.ended = time
+                return Result.Ok(None)
+            case Lookup.Missing:
+                return Result.Err(Fault.Corrupt)
+
+    def add_version(
+        mut self,
+        number: int64,
+        name: own str,
+        version: own Version,
+    ) -> Result[None, Fault]:
+        match mut self.runs.lookup(number):
+            case Lookup.Found(run):
+                if name in run.artefacts:
+                    run.artefacts[name].append(version)
+                else:
+                    run.artefacts[name] = [version]
+                return Result.Ok(None)
+            case Lookup.Missing:
+                return Result.Err(Fault.Corrupt)
+
+    def delete(mut self, number: int64) -> Result[None, Fault]:
+        if number not in self.runs:
+            return Result.Err(Fault.Corrupt)
+        parent = self.runs[number].parent
+        if parent != 0:
+            self.runs[parent].children.remove(number)
+        for gone in self.below(number):
+            _ = self.runs.remove(gone)
+        return Result.Ok(None)
+
+
+public def new_tracker() -> Tracker:
+    ensures result.clock == 0 and result.next_run == 1
+    return Tracker(clock=0, next_run=1, projects=[], runs={}, sweeps=[])

@@ -1,0 +1,212 @@
+# Columns and tables in memory. A column holds its values in one list, and
+# beside it which rows have a value at all.
+import quantities
+from times import time_text
+
+
+public enum Type:
+    Int
+    Dec
+    Real
+    Bool
+    Str
+    Time
+
+
+public def type_name(type: Type) -> str:
+    return match type:
+        case Type.Int: "int"
+        case Type.Dec: "dec"
+        case Type.Real: "real"
+        case Type.Bool: "bool"
+        case Type.Str: "str"
+        case Type.Time: "time"
+
+
+public def type_code(type: Type) -> int64:
+    """The number that stands for a type in files."""
+    ensures 1 <= result and result <= 6
+    return match type:
+        case Type.Int: 1
+        case Type.Dec: 2
+        case Type.Real: 3
+        case Type.Bool: 4
+        case Type.Str: 5
+        case Type.Time: 6
+
+
+public def is_number(type: Type) -> bool:
+    return type == Type.Int or type == Type.Dec or type == Type.Real
+
+
+public enum Cells:
+    """The values of a column. All but texts are whole numbers, and a truth
+    value is 0 or 1. A row without a value still has a place here, and what it
+    holds means nothing."""
+    Whole(values: list[int64])
+    Texts(values: list[str])
+
+
+public class Column:
+    public type: Type
+    public present: list[bool]
+    public cells: Cells
+
+    public def size(self) -> int64:
+        ensures result == len(self.present)
+        return len(self.present)
+
+    public def null_count(self) -> int64:
+        mut count = 0
+        for is_present in self.present:
+            invariant count >= 0
+            if not is_present:
+                count += 1
+        return count
+
+    public def copied(self) -> Column:
+        cells = match self.cells:
+            case Cells.Whole(values): Cells.Whole(values.copy())
+            case Cells.Texts(values): Cells.Texts(values.copy())
+        return Column(type=self.type, present=self.present.copy(), cells=cells)
+
+    public def take(self, rows: list[int64]) -> Column:
+        """The values of the given rows, in that order. Row -1 is null."""
+        mut present = list[bool].with_capacity(len(rows))
+        for row in rows:
+            present.append(row >= 0 and self.present[row])
+        cells = match self.cells:
+            case Cells.Whole(values): Cells.Whole(taken_whole(values, rows))
+            case Cells.Texts(values): Cells.Texts(taken_texts(values, rows))
+        return Column(type=self.type, present=present, cells=cells)
+
+    public def append(mut self, more: own Column):
+        """Adds the rows of another column of the same type."""
+        self.present.extend(more.present)
+        match mut self.cells:
+            case Cells.Whole(values):
+                values.extend(whole_values(more.cells))
+            case Cells.Texts(values):
+                values.extend(text_values(more.cells))
+
+
+public def whole_values(cells: Cells) -> list[int64]:
+    """The numbers of a column that is known to have them."""
+    match cells:
+        case Cells.Whole(values):
+            return values.copy()
+        case Cells.Texts(_):
+            return []
+
+
+public def text_values(cells: Cells) -> list[str]:
+    """The texts of a column that is known to have them."""
+    match cells:
+        case Cells.Whole(_):
+            return []
+        case Cells.Texts(values):
+            return values.copy()
+
+
+def taken_whole(values: list[int64], rows: list[int64]) -> list[int64]:
+    ensures len(result) == len(rows)
+    mut found: list[int64] = []
+    for i in range(len(rows)):
+        invariant len(found) == i
+        row = rows[i]
+        if row >= 0:
+            found.append(values[row])
+        else:
+            found.append(0)
+    return found
+
+
+def taken_texts(values: list[str], rows: list[int64]) -> list[str]:
+    ensures len(result) == len(rows)
+    mut found: list[str] = []
+    for i in range(len(rows)):
+        invariant len(found) == i
+        row = rows[i]
+        if row >= 0:
+            found.append(values[row].clone())
+        else:
+            found.append("")
+    return found
+
+
+public def whole_column(
+    type: Type,
+    values: own list[int64],
+    present: own list[bool],
+) -> Column:
+    return Column(type=type, present=present, cells=Cells.Whole(values))
+
+
+public def full_column(type: Type, values: own list[int64]) -> Column:
+    """A column of numbers without nulls."""
+    return Column(type=type, present=[true] * len(values), cells=Cells.Whole(values))
+
+
+public def text_column(values: own list[str], present: own list[bool]) -> Column:
+    return Column(type=Type.Str, present=present, cells=Cells.Texts(values))
+
+
+public def empty_column(type: Type) -> Column:
+    if type == Type.Str:
+        return Column(type=type, present=[], cells=Cells.Texts([]))
+    return Column(type=type, present=[], cells=Cells.Whole([]))
+
+
+public class Table:
+    """Named columns of one length."""
+    public names: list[str]
+    public columns: list[Column]
+    public rows: int64
+
+    public def place_of(self, name: str) -> int64:
+        """The position of the last column with a name, or -1."""
+        ensures -1 <= result and result < len(self.names)
+        for i in range(len(self.names)):
+            at = len(self.names) - 1 - i
+            if self.names[at] == name:
+                return at
+        return -1
+
+    public def take(self, rows: list[int64]) -> Table:
+        columns = [column.take(rows) for column in self.columns]
+        return Table(names=self.names.copy(), columns=columns, rows=len(rows))
+
+    public def append(mut self, more: own Table):
+        """Adds the rows of a table with the same columns."""
+        self.rows += more.rows
+        mut at = 0
+        for column in own more.columns:
+            self.columns[at].append(column)
+            at += 1
+
+    public def add_column(mut self, name: own str, column: own Column):
+        self.names.append(name)
+        self.columns.append(column)
+
+
+public def empty_table(names: own list[str], types: list[Type]) -> Table:
+    columns = [empty_column(type) for type in types]
+    return Table(names=names, columns=columns, rows=0)
+
+
+# Printing.
+
+
+public def whole_text(type: Type, value: int64) -> str:
+    """The text form of a value that is not a text."""
+    match type:
+        case Type.Dec:
+            return quantities.dec_text(value)
+        case Type.Real:
+            return quantities.real_text(value)
+        case Type.Bool:
+            return "false" if value == 0 else "true"
+        case Type.Time:
+            return time_text(value)
+        case _:
+            return value.to_string()

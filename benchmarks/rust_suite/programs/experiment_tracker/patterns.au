@@ -1,0 +1,47 @@
+# Text functions of expressions, SPEC.md section 6.
+
+
+public def matches(text: str, pattern: str) -> bool:
+    """Whether the whole text fits a pattern, where `*` stands for any
+    characters and `?` for one."""
+    characters = text.chars()
+    parts = pattern.chars()
+    mut at = 0
+    mut next = 0
+    # The last `*` and the position in the text where it ends for now.
+    mut star = -1
+    mut star_end = 0
+    while at < len(characters):
+        invariant 0 <= at and 0 <= next and next <= len(parts)
+        invariant -1 <= star and star < len(parts) and 0 <= star_end
+        if next < len(parts) and parts[next] == "*":
+            star = next
+            star_end = at
+            next += 1
+        elif next < len(parts) and (
+            parts[next] == "?" or parts[next] == characters[at]
+        ):
+            at += 1
+            next += 1
+        elif star >= 0:
+            star_end += 1
+            at = star_end
+            next = star + 1
+        else:
+            return false
+    while next < len(parts) and parts[next] == "*":
+        invariant 0 <= next and next <= len(parts)
+        decreases len(parts) - next
+        next += 1
+    return next == len(parts)
+
+
+public def lower(text: str) -> str:
+    """ASCII letters in lower case, and everything else as it is."""
+    mut parts: list[str] = []
+    for character in text.chars():
+        if "A" <= character and character <= "Z":
+            parts.append(character.to_lower())
+        else:
+            parts.append(character.clone())
+    return "".join(parts)

@@ -1,0 +1,14 @@
+# The generator of random numbers for sweeps and for the benchmark, SPEC.md
+# sections 11 and 13.
+
+public MODULUS: int64 = 2147483647
+
+
+public class Generator:
+    """Gives the same numbers for the same first state."""
+    public state: int64
+
+    public def next(mut self) -> int64:
+        ensures 0 <= result and result < MODULUS
+        self.state = self.state * 48271 % MODULUS
+        return self.state

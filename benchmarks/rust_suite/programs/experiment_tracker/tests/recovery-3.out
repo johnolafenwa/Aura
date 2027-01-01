@@ -1,0 +1,52 @@
+projects=1 runs=1 sweeps=0 points=8 segments=1 stored=147 logged=12
+run=3
+ok
+ok
+epoch=6 points=2 bytes=85
+run=4
+ok
+records=1 dropped=0
+id,metric.m,metric.m.sum
+1,7.5,25.5
+3,6,11
+4,,
+step,value
+0,1
+1,2
+3,4
+4,5
+5,6
+6,7.5
+error: corrupt
+error: corrupt
+metric.m.std
+2.231405
+error: corrupt
+error: corrupt
+error: corrupt
+runs=3 bytes=179
+1 "one" running
+3 "last" running
+4 "x" running
+projects=1 runs=3 sweeps=0 points=10 segments=2 stored=232 logged=28
+ok
+records=1 dropped=0
+step,value
+0,1
+1,2
+3,4
+4,5
+5,6
+6,7.5
+step,value
+1,5
+2,6
+error: state
+ok
+runs=1
+error: state
+epoch=7 points=0 bytes=0
+objects=0 segments=0 bytes=0
+projects=1 runs=2 sweeps=0 points=8 segments=2 stored=232 logged=12
+size=5
+status 0

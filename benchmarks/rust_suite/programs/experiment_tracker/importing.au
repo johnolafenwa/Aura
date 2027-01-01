@@ -1,0 +1,93 @@
+# Runs that come from a file, SPEC.md section 10.
+from changes import Beginning
+from changes import Change
+from faults import Fault
+from points import CHUNK
+from points import Points
+from runs import RUNNING
+from store import Store
+from syntax import NamedParameter
+from syntax import NamedText
+
+
+public class NamedPoints:
+    """At least one point of a metric."""
+    public name: str
+    public points: Points
+
+
+public class FoundRun:
+    """A run of a file. `parent` is the position of its parent there."""
+    public name: str
+    public state: int64
+    public parent: int64 | None
+    public created: int64
+    # Not used for a run that is still running.
+    public ended: int64
+    public parameters: list[NamedParameter]
+    public tags: list[NamedText]
+    public metrics: list[NamedPoints]
+
+
+public def add_runs(
+    store: mut Store,
+    project: int64,
+    runs: own list[FoundRun],
+) -> Result[str, Fault]:
+    """Adds all runs as one change."""
+    first = store.tracker.next_run
+    count = len(runs)
+    mut points = 0
+    mut changes: list[Change] = []
+    mut number = first
+    for run in own runs:
+        for metric in run.metrics:
+            points += metric.points.len()
+        parent = run.parent
+        above = 0 if parent is None else first + parent
+        add_changes(changes, project, number, above, run)
+        number += 1
+    try store.commit(changes)
+    return Result.Ok(f"runs={count} points={points}\n")
+
+
+def add_changes(
+    changes: mut list[Change],
+    project: int64,
+    number: int64,
+    parent: int64,
+    run: own FoundRun,
+):
+    """What makes a run, with all names in order."""
+    state = run.state
+    ended = run.ended
+    mut parameters = run.parameters
+    mut tags = run.tags
+    mut metrics = run.metrics
+    beginning = Beginning(
+        run=number,
+        project=project,
+        parent=parent,
+        time=run.created,
+        name=run.name,
+    )
+    changes.append(Change.Start(beginning))
+    parameters.sort(key=lambda (item: NamedParameter) -> str: item.name.clone())
+    if not parameters.is_empty():
+        changes.append(Change.Parameters(number, parameters))
+    tags.sort(key=lambda (item: NamedText) -> str: item.name.clone())
+    if not tags.is_empty():
+        changes.append(Change.Tags(number, tags))
+    metrics.sort(key=lambda (item: NamedPoints) -> str: item.name.clone())
+    for metric in metrics:
+        count = metric.points.len()
+        mut start = 0
+        while start < count:
+            invariant 0 <= start
+            decreases count - start
+            end = min(start + CHUNK, count)
+            points = metric.points.part(start, end)
+            changes.append(Change.Points(number, metric.name.clone(), points))
+            start = end
+    if state != RUNNING:
+        changes.append(Change.End(number, state, ended))
