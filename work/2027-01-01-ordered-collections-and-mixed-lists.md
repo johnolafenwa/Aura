@@ -86,7 +86,9 @@ The small programs in Codex's findings gained more: 2.10 s to about 0.25 s, 0.95
 - All 1,353 run-pass samples build and print what they should, and all 286 run-fail
   samples fail as they should.
 - `aura verify --std collections` proves 107 of 107 checks.
-- MEMORY
+- 299 random programs and 169 samples give the same output from `aura run` and from a
+  build whose runtime overwrites freed memory. Two of the samples were compared with
+  shorter loops, because the interpreter passed its time limit.
 - Formatting, clippy on all targets, the coverage configuration, and the identity tests.
 
 ## Text for the changelog and the task board
