@@ -1,0 +1,30 @@
+enum Cells:
+    Whole(values: list[int64])
+    Texts(values: list[str])
+
+
+class Column:
+    present: list[bool]
+    cells: Cells
+
+
+def append(column: mut Column, more: Column):
+    match mut column.cells:
+        case Cells.Whole(values):
+            match more.cells:
+                case Cells.Whole(others):
+                    values.extend(others.copy())
+                case _:
+                    pass
+        case Cells.Texts(values):
+            pass
+
+
+def main():
+    mut column = Column(present=[], cells=Cells.Whole([1]))
+    append(column, Column(present=[], cells=Cells.Whole([2])))
+    match column.cells:
+        case Cells.Whole(values):
+            print(values)
+        case _:
+            pass

@@ -1,0 +1,132 @@
+# A lookup that copies the value it finds: the test and the read share one
+# probe, whatever the key type, and a dict of tuples is read and replaced
+# in place.
+
+
+class Ledger:
+    balances: dict[int64, int64]
+
+    def balance(self, account: int64) -> int64:
+        match self.balances.lookup(account):
+            case Lookup.Found(amount):
+                return amount
+            case Lookup.Missing:
+                return -1
+
+
+def by_number(prices: dict[int64, int64], id: int64) -> int64:
+    match prices.lookup(id):
+        case Lookup.Found(price):
+            return price
+        case Lookup.Missing:
+            return 0
+
+
+def by_name(prices: dict[str, int64], name: str) -> int64:
+    if name in prices:
+        price = prices[name]
+        return price * 2
+    return -1
+
+
+def by_flag(prices: dict[bool, int64], flag: bool) -> int64:
+    match prices.lookup(flag):
+        case Lookup.Found(price):
+            return price
+        case Lookup.Missing:
+            return -5
+
+
+def by_pair(prices: dict[(int64, int64), int64], x: int64, y: int64) -> int64:
+    key = (x, y)
+    match prices.lookup(key):
+        case Lookup.Found(price):
+            return price
+        case Lookup.Missing:
+            return -7
+
+
+# The key changes after the test, so the read is a different entry.
+def moved_key(prices: dict[int64, int64]) -> int64:
+    mut id = 1
+    if id in prices:
+        id = 2
+        return prices[id]
+    return 0
+
+
+# The dict changes after the test, so the read finds the new value.
+def moved_value(prices: mut dict[int64, int64]) -> int64:
+    if 1 in prices:
+        prices[1] = 900
+        return prices[1]
+    return 0
+
+
+def tally(words: list[str]) -> dict[str, (int64, float64, bool)]:
+    mut seen: dict[str, (int64, float64, bool)] = {}
+    for word in words:
+        if word in seen:
+            entry = seen[word]
+            seen[word.clone()] = (entry[0] + 1, entry[1] * 0.5, not entry[2])
+        else:
+            seen[word.clone()] = (1, 8.0, false)
+    return seen
+
+
+def merged(ids: list[int64]) -> dict[int64, (int64, int64)]:
+    mut spans: dict[int64, (int64, int64)] = {}
+    for at in range(ids.len()):
+        id = ids[at]
+        if id in spans:
+            low, high = spans[id]
+            spans[id] = (min(low, at), max(high, at))
+        else:
+            spans[id] = (at, at)
+    return spans
+
+
+def replaced_by_pairs() -> int64:
+    mut grid: dict[(int64, int64), (int64, int64)] = {}
+    for step in range(12):
+        key = (step % 2, step % 3)
+        if key in grid:
+            cell = grid[key]
+            grid[key] = (cell[0] + step, cell[1] - step)
+        else:
+            grid[key] = (step, step)
+    mut total = 0
+    for cell in grid.values():
+        total = total * 7 + cell[0] * 3 + cell[1]
+    return total
+
+
+def main():
+    ledger = Ledger(balances={3: 30, 4: 40})
+    print(f"{ledger.balance(3)} {ledger.balance(9)}")
+    mut numbers: dict[int64, int64] = {}
+    for id in range(40):
+        numbers[id * 1000003] = id - 20
+    mut total = 0
+    for id in range(80):
+        total = total * 3 % 1000003 + by_number(numbers, id * 1000003)
+    print(f"{total} {by_number(numbers, 0)} {by_number({}, 1)}")
+    names = {"a": 1, "b": 0, "a longer name than fits in place": 7}
+    print(f"{by_name(names, "a")} {by_name(names, "b")} {by_name(names, "c")}")
+    print(by_name(names, "a longer name than fits in place"))
+    print(f"{by_flag({true: 11}, true)} {by_flag({true: 11}, false)}")
+    print(f"{by_pair({(1, 2): 12}, 1, 2)} {by_pair({(1, 2): 12}, 2, 1)}")
+    print(f"{moved_key({1: 10, 2: 20})}")
+    mut prices = {1: 10}
+    print(f"{moved_value(prices)} {prices[1]}")
+    for word, entry in tally(["x", "y", "x", "x", "z", "y"]).items():
+        print(f"{word} {entry[0]} {entry[1]} {entry[2]}")
+    spans = merged([5, 6, 5, 7, 6, 5])
+    copied = spans.copy()
+    mut changed = spans.copy()
+    for id in [5, 7]:
+        span = changed[id]
+        changed[id] = (span[0] - 100, span[1] + 100)
+    for id in [5, 6, 7]:
+        print(f"{id} {spans[id]} {copied[id]} {changed[id]}")
+    print(replaced_by_pairs())

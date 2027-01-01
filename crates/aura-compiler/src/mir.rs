@@ -301,10 +301,45 @@ fn is_float_literal_expr(expr: &Expr) -> bool {
     }
 }
 
+/// Whether `expr` is arithmetic on numeric literals alone, such as
+/// `(1.0 - 0.75)`. In a context that gives it a type, the checker gives its
+/// literals that type.
+fn is_literal_arithmetic_expr(expr: &Expr) -> bool {
+    fn literals(expr: &Expr) -> bool {
+        is_integer_literal_expr(expr)
+            || is_float_literal_expr(expr)
+            || is_literal_arithmetic_expr(expr)
+    }
+    match &expr.kind {
+        ExprKind::Group(inner)
+        | ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => is_literal_arithmetic_expr(inner),
+        ExprKind::Binary {
+            op:
+                BinaryOp::Add
+                | BinaryOp::Sub
+                | BinaryOp::Mul
+                | BinaryOp::Div
+                | BinaryOp::FloorDiv
+                | BinaryOp::Mod,
+            left,
+            right,
+        } => literals(left) && literals(right),
+        _ => false,
+    }
+}
+
+fn is_numeric_type(ty: &Type) -> bool {
+    is_float_type(ty) || crate::sema::integer_type_bounds(ty).is_some()
+}
+
 fn sibling_literal_expected<'a>(expr: &Expr, sibling_ty: &'a Type) -> Option<&'a Type> {
     if (is_integer_literal_expr(expr)
         && (is_float_type(sibling_ty) || crate::sema::integer_type_bounds(sibling_ty).is_some()))
         || (is_float_literal_expr(expr) && is_float_type(sibling_ty))
+        || (is_literal_arithmetic_expr(expr) && is_numeric_type(sibling_ty))
     {
         Some(sibling_ty)
     } else {
@@ -508,6 +543,10 @@ fn adjusted_binary_operand_types(
             || (is_integer_constant_expr(right_expr)
                 && crate::sema::integer_type_bounds(&left_ty).is_some())
         {
+            right_ty = left_ty.clone();
+        } else if is_literal_arithmetic_expr(left_expr) && is_numeric_type(&right_ty) {
+            left_ty = right_ty.clone();
+        } else if is_literal_arithmetic_expr(right_expr) && is_numeric_type(&left_ty) {
             right_ty = left_ty.clone();
         }
     }
@@ -1139,6 +1178,9 @@ pub enum Instruction {
         projection: String,
         mutable: bool,
         span: Span,
+        /// As `BeginElementLoan::proved`: native code makes no check.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        proved: bool,
     },
     ReadLoan {
         target: String,
@@ -4664,7 +4706,32 @@ pub(crate) fn mir_place_paths_overlap(left: &str, right: &str) -> bool {
     is_segment_prefix(left, right) || is_segment_prefix(right, left)
 }
 
+/// The slot of an element loan whose selector is a place.
+const ANY_SLOT: &str = "[sel:?]";
+
+/// [`mir_place_paths_overlap`] for the footprints of element loans, where a
+/// slot known only at run time meets every slot.
+fn loan_footprints_overlap(left: &str, right: &str) -> bool {
+    left.split('.').zip(right.split('.')).all(|(left, right)| {
+        left == right
+            || (left == ANY_SLOT && right.starts_with("[sel:"))
+            || (right == ANY_SLOT && left.starts_with("[sel:"))
+    })
+}
+
 fn validated_sorted_sources_overlap(left: &[String], right: &[String]) -> bool {
+    // The merge below needs an order no slot known only at run time keeps.
+    if left
+        .iter()
+        .chain(right)
+        .any(|source| source.contains(ANY_SLOT))
+    {
+        return left.iter().any(|left| {
+            right
+                .iter()
+                .any(|right| loan_footprints_overlap(left, right))
+        });
+    }
     let mut left_index = 0usize;
     let mut right_index = 0usize;
     while left_index < left.len() && right_index < right.len() {
@@ -6245,6 +6312,82 @@ fn callable_suffix_covers(marker_suffix: &str, expected: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('.'))
 }
 
+/// Names the elements of a container together in both maps, as
+/// [`container_mutation_callables`] names them, where the maps name
+/// different elements of it. A loop that grows a list written with its
+/// first elements reaches its header with each element named by its
+/// position on the way in, and with one name for them all on the way back.
+/// Two lists of different lengths meet the same way. The positions of a
+/// tuple are the same in both maps, so they keep their own names.
+fn name_elements_together(
+    left: &mut BTreeMap<String, ValidatedCallable>,
+    right: &mut BTreeMap<String, ValidatedCallable>,
+) {
+    // An outer container's name changes the names of the ones inside it,
+    // so each pass takes the outermost.
+    while let Some(container) = differing_container(left, right) {
+        for map in [&mut *left, &mut *right] {
+            let mut together = BTreeMap::<String, Vec<ValidatedCallable>>::new();
+            map.retain(|place, callable| {
+                let Some((_, rest)) = container_element_key_and_suffix(place, &container) else {
+                    return true;
+                };
+                together
+                    .entry(format!("{container}.{ANY_ELEMENT_PROJECTION}{rest}"))
+                    .or_default()
+                    .push(callable.clone());
+                false
+            });
+            map.extend(
+                together
+                    .into_iter()
+                    .map(|(place, callables)| (place, merge_validated_callables(callables.iter()))),
+            );
+        }
+    }
+}
+
+/// The outermost container both maps name elements of, but not the same
+/// elements.
+fn differing_container(
+    left: &BTreeMap<String, ValidatedCallable>,
+    right: &BTreeMap<String, ValidatedCallable>,
+) -> Option<String> {
+    let elements = |map: &BTreeMap<String, ValidatedCallable>| {
+        let mut elements = BTreeMap::<String, BTreeSet<String>>::new();
+        for place in map.keys() {
+            for (at, _) in place.match_indices('.') {
+                let key = place[at + 1..].split('.').next().unwrap_or_default();
+                if callable_segment_is_element_key(key) {
+                    elements
+                        .entry(place[..at].to_string())
+                        .or_default()
+                        .insert(key.to_string());
+                }
+            }
+        }
+        elements
+    };
+    let right = elements(right);
+    elements(left)
+        .into_iter()
+        .filter(|(container, keys)| right.get(container).is_some_and(|other| other != keys))
+        .map(|(container, _)| container)
+        .min_by_key(String::len)
+}
+
+/// The name a place written with fields and constant positions starts from.
+fn stable_place_root(expr: &Expr) -> Option<&str> {
+    match &expr.kind {
+        ExprKind::Name(name) => Some(name),
+        ExprKind::Group(inner) => stable_place_root(inner),
+        ExprKind::Member { object, .. } | ExprKind::Index { object, .. } => {
+            stable_place_root(object)
+        }
+        _ => None,
+    }
+}
+
 /// Merges the callable identities of two control-flow predecessors. Equal
 /// identities survive; distinct identities merge by contract or poison; an
 /// identity present on only one side is poisoned unless the other side
@@ -6253,6 +6396,14 @@ fn merge_authoritative_callable_maps(
     left: &BTreeMap<String, ValidatedCallable>,
     right: &BTreeMap<String, ValidatedCallable>,
 ) -> BTreeMap<String, ValidatedCallable> {
+    let mut together;
+    let (left, right) = if left.keys().eq(right.keys()) {
+        (left, right)
+    } else {
+        together = (left.clone(), right.clone());
+        name_elements_together(&mut together.0, &mut together.1);
+        (&together.0, &together.1)
+    };
     let empties = |map: &BTreeMap<String, ValidatedCallable>| {
         map.iter()
             .filter(|(_, callable)| callable_container_is_empty_marker(callable))
@@ -6488,21 +6639,23 @@ fn container_mutation_callables(
     if incoming_is_neutral {
         incoming.clear();
     }
-    let suffixes = existing
-        .keys()
-        .chain(incoming.keys())
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    let mut replacements = Vec::new();
-    for rest in suffixes {
-        let callable = match (existing.get(&rest), incoming.get(&rest)) {
-            (Some(kept), Some(added)) => merge_validated_callables(kept.iter().chain(added)),
-            (Some(kept), None) if incoming.is_empty() => merge_validated_callables(kept.iter()),
-            (None, Some(added)) if existing.is_empty() => merge_validated_callables(added.iter()),
-            _ => unknown_validated_callable(),
-        };
-        replacements.push((format!(".{ANY_ELEMENT_PROJECTION}{rest}"), callable));
-    }
+    let merged = |elements: BTreeMap<String, Vec<ValidatedCallable>>| {
+        elements
+            .into_iter()
+            .map(|(rest, callables)| (rest, merge_validated_callables(callables.iter())))
+            .collect::<BTreeMap<_, _>>()
+    };
+    // The elements already there and the ones added meet as two ways into
+    // a block do.
+    let elements = match (merged(existing), merged(incoming)) {
+        (kept, added) if added.is_empty() => kept,
+        (kept, added) if kept.is_empty() => added,
+        (kept, added) => merge_authoritative_callable_maps(&kept, &added),
+    };
+    let mut replacements = elements
+        .into_iter()
+        .map(|(rest, callable)| (format!(".{ANY_ELEMENT_PROJECTION}{rest}"), callable))
+        .collect::<Vec<_>>();
     if replacements.is_empty() && receiver_known_empty && !inserts_operand {
         replacements.push((
             format!(".{ANY_ELEMENT_PROJECTION}"),
@@ -6894,15 +7047,26 @@ fn validated_transfer_failure(
     }
 }
 
-/// A packed `Callable`/`TaskCallable` admitted where a function contract is
-/// expected (C10) unifies through its contract, exactly as the checker
-/// unified it, so the callee's type parameters resolve from the packed
-/// value's result type.
+/// A packed `Callable`/`TaskCallable` (C10) or a closure with captures,
+/// admitted where a function contract is expected, unifies through its
+/// contract, exactly as the checker unified it, so the callee's type
+/// parameters resolve from the value's result type.
 fn inference_shape(actual: Type, pattern: &Type) -> Type {
     match (actual, pattern) {
         (Type::Callable(callable), Type::Function { .. }) => Type::Function {
             params: callable.params.clone(),
             return_type: Box::new(callable.return_type.clone()),
+        },
+        (
+            Type::Closure {
+                params,
+                return_type,
+                ..
+            },
+            Type::Function { .. },
+        ) => Type::Function {
+            params: *params,
+            return_type,
         },
         (actual, _) => actual,
     }
@@ -6975,8 +7139,12 @@ fn validate_projected_place_access(
             None => Ok(()),
         };
     }
+    // A payload read out of a list element or a dictionary entry has the
+    // collection as its source, whose type says nothing of the element. The
+    // local that holds the payload has the type to project from.
+    let has_layout = context.place_type(function, place)?.is_some();
     for source in validated_physical_sources(place, state)? {
-        if context.place_type(function, &source)?.is_none() {
+        if !has_layout && context.place_type(function, &source)?.is_none() {
             return Err(format!(
                 "invalid MIR payload projection `{place}` in `{}` has no concrete payload layout",
                 function.name
@@ -7139,9 +7307,11 @@ fn validate_new_loan_overlap(
 
 /// The overlap-rule footprint of an element or entry loan of `collection`: a
 /// literal selector names one slot as a bracketed segment no place can
-/// spell, a place selector names the whole collection.
-fn element_loan_footprint(collection: &str, selector: &Operand) -> String {
-    match selector {
+/// spell, and the loan's place inside that slot follows it, so two fields of
+/// one element are apart. A place selector may name any slot, so its loan
+/// meets every element loan of the collection but those of other fields.
+fn element_loan_footprint(collection: &str, selector: &Operand, projection: &str) -> String {
+    let slot = match selector {
         Operand::Int(value) => format!("{collection}.[sel:i:{value}]"),
         Operand::Bool(value) => format!("{collection}.[sel:b:{value}]"),
         Operand::String(value) => {
@@ -7151,7 +7321,13 @@ fn element_loan_footprint(collection: &str, selector: &Operand) -> String {
                 .collect::<String>();
             format!("{collection}.[sel:s:{hex}]")
         }
-        _ => collection.to_string(),
+        // Some slot, known only when the program runs.
+        _ => format!("{collection}.{ANY_SLOT}"),
+    };
+    if projection.is_empty() {
+        slot
+    } else {
+        format!("{slot}.{projection}")
     }
 }
 
@@ -9045,7 +9221,7 @@ fn validate_loan_instruction(
             // conflicts); its footprint for the overlap rule is the one
             // selected slot when the selector is a literal.
             let sources = vec![source.clone()];
-            let footprints = vec![element_loan_footprint(source, selector)];
+            let footprints = vec![element_loan_footprint(source, selector, projection)];
             let typed_sources =
                 with_element_step(validated_typed_sources(source, &state.loans), projection);
             context.validate_element_loan_type(function, loan, source, projection)?;
@@ -9100,6 +9276,7 @@ fn validate_loan_instruction(
             projection,
             mutable,
             span: _,
+            proved: _,
         } => {
             validate_mir_loan_name(function, loan)?;
             validate_element_loan_selector(function, loan, selector)?;
@@ -9130,7 +9307,7 @@ fn validate_loan_instruction(
                 .as_deref()
                 .unwrap_or(&parent_loan.sources)
                 .iter()
-                .map(|footprint| element_loan_footprint(footprint, selector))
+                .map(|footprint| element_loan_footprint(footprint, selector, projection))
                 .collect::<Vec<_>>();
             let expanded_path_bytes = sources.iter().map(String::len).sum::<usize>();
             budget.reserve(function, loan, expanded_path_bytes)?;
@@ -9956,6 +10133,24 @@ fn validate_loan_instruction(
                 state.derived_value_origins.insert(target.clone(), origins);
             }
             for (origin_target, origins) in borrowed_value_origins {
+                // A `match mut` on a `mut` parameter, or on a field of one,
+                // rebuilds the variant from payloads borrowed out of that
+                // place. Storing it back exposes nothing beyond the place
+                // itself, as for the write through a loan above.
+                let root = origin_target.split('.').next().unwrap_or_default();
+                let restores_parameter = matches!(value, Rvalue::Use(_))
+                    && function.params.iter().any(|param| {
+                        param.name == root && param.passing == MirReceiverKind::BorrowMut
+                    })
+                    && !origins.is_empty()
+                    && origins.iter().all(|origin| {
+                        origin
+                            .strip_prefix(origin_target.as_str())
+                            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+                    });
+                if restores_parameter {
+                    continue;
+                }
                 state.borrowed_value_origins.insert(origin_target, origins);
             }
             for task_target in task_borrowed_closure_targets {
@@ -10303,31 +10498,28 @@ fn validate_function_loan_flow(
                 else_label,
             } = &block.terminator
             {
-                if let Some(fact) = state.tag_tests.get(condition).cloned() {
+                if let Some(fact) = state.tag_tests.get(condition) {
+                    // An edge only adds proofs. One that contradicts an older
+                    // proof is never taken, so both may stand there, and the
+                    // older one still holds where the two edges join.
+                    let mut proved = None;
                     if successor == then_label {
-                        successor_state
-                            .active_union_tags
-                            .retain(|active| active.sources != fact.sources);
-                        successor_state.active_union_tags.push(fact);
+                        proved = Some(fact.clone());
                     } else if successor == else_label {
-                        successor_state
-                            .active_union_tags
-                            .retain(|active| active != &fact);
                         // A failed test on a two-member union proves the other
                         // member, which narrowing relies on for `x is None`
                         // false edges.
-                        if let Type::Union(union) = &fact.union_type {
-                            if union.members.len() == 2 {
-                                let other = ValidatedUnionTagFact {
-                                    sources: fact.sources.clone(),
-                                    union_type: fact.union_type.clone(),
-                                    member_index: 1 - fact.member_index,
-                                };
-                                successor_state
-                                    .active_union_tags
-                                    .retain(|active| active.sources != other.sources);
-                                successor_state.active_union_tags.push(other);
-                            }
+                        if matches!(&fact.union_type, Type::Union(union) if union.members.len() == 2)
+                        {
+                            proved = Some(ValidatedUnionTagFact {
+                                member_index: 1 - fact.member_index,
+                                ..fact.clone()
+                            });
+                        }
+                    }
+                    if let Some(fact) = proved {
+                        if !successor_state.active_union_tags.contains(&fact) {
+                            successor_state.active_union_tags.push(fact);
                         }
                     }
                 }
@@ -10937,6 +11129,15 @@ fn element_target_root(target: &Expr) -> Option<&str> {
     }
 }
 
+/// How many elements the place `target` names selects on the way to it.
+fn element_target_selections(target: &Expr) -> usize {
+    match &target.kind {
+        ExprKind::Member { object, .. } => element_target_selections(object),
+        ExprKind::Index { object, .. } => 1 + element_target_selections(object),
+        _ => 0,
+    }
+}
+
 pub(crate) fn instruction_place_mentions<'a>(
     instruction: &'a Instruction,
     mentions: &mut Vec<&'a str>,
@@ -11476,9 +11677,18 @@ fn lower_unresolved_functions<'a>(
             copy,
         });
     }
+    // A builtin module's class goes by its short name, such as `Node` of
+    // `tensor`. A class or an enum of the program takes that name first.
     let mut seen_class_names = classes
         .iter()
         .map(|class| class.name.clone())
+        .chain(
+            program
+                .enums
+                .values()
+                .filter(|enum_info| enum_info.module_name == program.module_name)
+                .map(|enum_info| enum_info.decl.name.clone()),
+        )
         .collect::<BTreeSet<_>>();
     push_imported_module_classes(
         program,
@@ -13170,6 +13380,12 @@ struct Lowerer<'a> {
     needed_after_current_stmt: BTreeSet<String>,
     /// Hidden element loans created for contextual element uses.
     contextual_element_loans: BTreeSet<String>,
+    /// Hidden element loans that a loop inside one call uses in every round,
+    /// such as the list of `rows[i].sort(key=f)`. They begin before the loop.
+    looped_element_loans: BTreeSet<String>,
+    /// Views that end between the header of the `for` loop being lowered and
+    /// its body.
+    loop_header_endings: BTreeSet<String>,
     /// For each `for` loop being lowered, the block that asks for its next
     /// element, once the loop has made it.
     for_dispatch_blocks: Vec<Option<usize>>,
@@ -13446,6 +13662,8 @@ impl<'a> Lowerer<'a> {
             loan_scopes: Vec::new(),
             needed_after_current_stmt: BTreeSet::new(),
             contextual_element_loans: BTreeSet::new(),
+            looped_element_loans: BTreeSet::new(),
+            loop_header_endings: BTreeSet::new(),
             for_dispatch_blocks: Vec::new(),
             shared_value_locals: BTreeSet::new(),
             contextual_loan_by_span: BTreeMap::new(),
@@ -14913,7 +15131,27 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// Whether the module at hand declares an enum called `name` itself. A
+    /// name of its own comes before a class an imported module declares.
+    fn declares_enum(&self, name: &str) -> bool {
+        match self.current_module_namespace() {
+            Some(namespace) => namespace.all_enums.contains_key(name),
+            None => self.program.enums.contains_key(name),
+        }
+    }
+
+    /// [`Self::declares_enum`] for a class.
+    fn declares_class(&self, name: &str) -> bool {
+        match self.current_module_namespace() {
+            Some(namespace) => namespace.all_classes.contains_key(name),
+            None => self.program.classes.contains_key(name),
+        }
+    }
+
     fn find_imported_class_info(&self, name: &str) -> Option<&crate::sema::ClassInfo> {
+        if self.declares_enum(name) {
+            return None;
+        }
         let modules = self
             .current_module_namespace()
             .map(|namespace| &namespace.imported_modules)
@@ -14929,6 +15167,9 @@ impl<'a> Lowerer<'a> {
     }
 
     fn find_imported_enum_info(&self, name: &str) -> Option<&crate::sema::EnumInfo> {
+        if self.declares_class(name) {
+            return None;
+        }
         let modules = self
             .current_module_namespace()
             .map(|namespace| &namespace.imported_modules)
@@ -15039,6 +15280,15 @@ impl<'a> Lowerer<'a> {
             .iter()
             .flat_map(|labels| labels.outer_loans.iter().cloned())
             .collect::<BTreeSet<_>>();
+        // The caller named the outer loans that end in this body. Any other
+        // is held past it, or its sibling branches do not end it, so a
+        // statement nested in this body may not end it either.
+        let held = self
+            .view_sources
+            .keys()
+            .filter(|loan| !inherited_endings.contains(*loan))
+            .cloned()
+            .collect::<BTreeSet<_>>();
         for (index, stmt) in statements.iter().enumerate() {
             let needed_after = self
                 .view_sources
@@ -15050,6 +15300,7 @@ impl<'a> Lowerer<'a> {
                         .map(String::as_str)
                         .unwrap_or(loan);
                     loop_live.contains(*loan)
+                        || held.contains(*loan)
                         || statements[index + 1..]
                             .iter()
                             .any(|later| crate::sema::stmt_references_name(later, source_name))
@@ -15096,43 +15347,50 @@ impl<'a> Lowerer<'a> {
                     }
                 }
             }
-            let ending_inherited = inherited_endings
-                .iter()
-                .filter(|loan| {
-                    let source_name = self
-                        .loan_source_names
-                        .get(*loan)
-                        .map(String::as_str)
-                        .unwrap_or(loan);
-                    !loop_live.contains(*loan)
-                        && !statements[index + 1..]
-                            .iter()
-                            .any(|later| crate::sema::stmt_references_name(later, source_name))
-                        && !self.loan_has_active_descendant(loan)
-                })
-                .cloned()
-                .collect::<Vec<_>>();
-            for loan in ending_inherited.into_iter().rev() {
-                // Forget the loan on this path, so a later `break`,
-                // `continue`, or `return` does not end it again. A branching
-                // caller restores its state before the next branch.
-                if self.view_sources.remove(&loan).is_some() {
-                    self.returned_view_descriptors.remove(&loan);
-                    self.emit(Instruction::EndLoan { loan: loan.clone() });
+            // Ending a loan may leave the one it borrowed from free to end.
+            loop {
+                let ending_inherited = inherited_endings
+                    .iter()
+                    .filter(|loan| {
+                        let source_name = self
+                            .loan_source_names
+                            .get(*loan)
+                            .map(String::as_str)
+                            .unwrap_or(loan);
+                        !loop_live.contains(*loan)
+                            && !statements[index + 1..]
+                                .iter()
+                                .any(|later| crate::sema::stmt_references_name(later, source_name))
+                            && !self.loan_has_active_descendant(loan)
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if ending_inherited.is_empty() {
+                    break;
                 }
-                inherited_endings.remove(&loan);
+                for loan in ending_inherited.into_iter().rev() {
+                    // Forget the loan on this path, so a later `break`,
+                    // `continue`, or `return` does not end it again. A branching
+                    // caller restores its state before the next branch.
+                    if self.view_sources.remove(&loan).is_some() {
+                        self.returned_view_descriptors.remove(&loan);
+                        self.emit(Instruction::EndLoan { loan: loan.clone() });
+                    }
+                    inherited_endings.remove(&loan);
+                }
             }
         }
         if !self.current_terminated() {
-            for loan in inherited_endings.iter().rev() {
-                if self.view_sources.contains_key(loan) {
-                    self.emit(Instruction::EndLoan { loan: loan.clone() });
-                }
-            }
+            // A view declared here may borrow from a loan of the caller's.
             let scoped_views = self.loan_scopes.last().cloned().unwrap_or_default();
             for loan in scoped_views.into_iter().rev() {
                 if self.view_sources.remove(&loan).is_some() {
                     self.returned_view_descriptors.remove(&loan);
+                    self.emit(Instruction::EndLoan { loan });
+                }
+            }
+            for loan in self.loans_children_first(&inherited_endings) {
+                if self.view_sources.contains_key(&loan) {
                     self.emit(Instruction::EndLoan { loan });
                 }
             }
@@ -15266,6 +15524,7 @@ impl<'a> Lowerer<'a> {
                 projection,
                 mutable,
                 span,
+                proved: false,
             });
         } else {
             self.emit(Instruction::BeginElementLoan {
@@ -15295,16 +15554,75 @@ impl<'a> Lowerer<'a> {
             returned_view_descriptors: self.returned_view_descriptors.clone(),
             loan_scopes: self.loan_scopes.clone(),
         };
-        for loan in ending
-            .iter()
-            .rev()
-            .filter(|loan| !body_endings.contains(*loan))
+        for loan in self
+            .loans_children_first(ending)
+            .into_iter()
+            .filter(|loan| !body_endings.contains(loan))
         {
-            self.emit(Instruction::EndLoan { loan: loan.clone() });
-            self.view_sources.remove(loan);
-            self.returned_view_descriptors.remove(loan);
+            self.view_sources.remove(&loan);
+            self.returned_view_descriptors.remove(&loan);
+            self.emit(Instruction::EndLoan { loan });
         }
         saved
+    }
+
+    /// The loans `loan` borrows from, nearest first.
+    fn loan_ancestors(&self, loan: &str) -> Vec<String> {
+        let mut ancestors = Vec::new();
+        let mut current = loan;
+        while let Some(source) = self.view_sources.get(current) {
+            let parent = source.split('.').next().unwrap_or_default();
+            if parent == current
+                || !self.view_sources.contains_key(parent)
+                || ancestors.iter().any(|seen| seen == parent)
+            {
+                break;
+            }
+            ancestors.push(parent.to_string());
+            current = parent;
+        }
+        ancestors
+    }
+
+    /// `loans` in an order that ends each one before those it borrows from.
+    fn loans_children_first(&self, loans: &BTreeSet<String>) -> Vec<String> {
+        let mut ordered = loans.iter().rev().cloned().collect::<Vec<_>>();
+        ordered.sort_by_key(|loan| std::cmp::Reverse(self.loan_ancestors(loan).len()));
+        ordered
+    }
+
+    /// Takes out of `ending` the loans that another one still borrows from
+    /// when they end, because it is not in `ending` itself. The scope that
+    /// declared such a loan ends it once the borrow is over.
+    fn keep_borrowed_loans(&self, ending: &mut BTreeSet<String>) {
+        for loan in self.view_sources.keys() {
+            let ancestors = self.loan_ancestors(loan);
+            if !ending.contains(loan) {
+                for ancestor in ancestors {
+                    ending.remove(&ancestor);
+                }
+            }
+        }
+    }
+
+    /// The loans of `ending` that end inside a branch that reads the names
+    /// `reads` accepts: those it reads, and those they borrow from, which
+    /// cannot end before them.
+    fn branch_endings(
+        &self,
+        ending: &BTreeSet<String>,
+        reads: impl Fn(&str) -> bool,
+    ) -> BTreeSet<String> {
+        let mut endings = BTreeSet::new();
+        for loan in ending {
+            let source_name = self.loan_source_names.get(loan).unwrap_or(loan);
+            if reads(source_name) {
+                let ancestors = self.loan_ancestors(loan);
+                endings.extend(ancestors.into_iter().filter(|name| ending.contains(name)));
+                endings.insert(loan.clone());
+            }
+        }
+        endings
     }
 
     /// Restores the loans live before a branch. A statement nested in the
@@ -15327,6 +15645,7 @@ impl<'a> Lowerer<'a> {
         for loan in loans {
             self.view_sources.remove(loan);
             self.returned_view_descriptors.remove(loan);
+            self.contextual_element_loans.remove(loan);
             for scope in &mut self.loan_scopes {
                 scope.retain(|active| active != loan);
             }
@@ -15660,7 +15979,9 @@ impl<'a> Lowerer<'a> {
                         returned_call_loan = Some(loan);
                         Operand::Place(target)
                     } else {
-                        self.lower_expr_for_owned_value(value, Some(&return_type))
+                        let lent = self.contextual_element_loans.clone();
+                        let value = self.lower_expr_for_owned_value(value, Some(&return_type));
+                        self.end_element_loans_before_writeback(value, &lent, &return_type)
                     }
                 } else if self.initializer_self {
                     Operand::MovePlace("self".to_string())
@@ -15784,7 +16105,7 @@ impl<'a> Lowerer<'a> {
                 true
             }
             Stmt::For(for_stmt) => {
-                self.lower_for(for_stmt);
+                self.lower_for(for_stmt, needed_after);
                 true
             }
             Stmt::With(with_stmt) => self.lower_with(with_stmt, needed_after),
@@ -16717,6 +17038,10 @@ impl<'a> Lowerer<'a> {
             }
         }
 
+        if let Some(split) = self.split_nested_element_assign(assign) {
+            self.lower_assign(&split);
+            return;
+        }
         if let Some((collection, selector, projection, span, target_expr)) =
             self.element_assign_target(&assign.target, assign.span)
         {
@@ -17138,6 +17463,148 @@ impl<'a> Lowerer<'a> {
         Some((collection, selector, projection, index_span, target_expr))
     }
 
+    /// `a[i].b[j].f = v` where `v` reads `a`: the write goes through a loan
+    /// of `a[i].b` that a nested loan selects from, and `v` could not read
+    /// `a` while either lives. So the selectors, then the current value of a
+    /// compound assignment, then `v` are lowered here, in that order, and
+    /// the statement left to lower names what they gave. A target inside a
+    /// view, as `item.b[j].f` is for `item in mut a`, is one of these too.
+    /// `a[i].b[j] += v` is split the same way. `None` for any other
+    /// assignment.
+    fn split_nested_element_assign(&mut self, assign: &AssignStmt) -> Option<AssignStmt> {
+        let (AssignTarget::Member { object, .. } | AssignTarget::Index { object, .. }) =
+            &assign.target
+        else {
+            return None;
+        };
+        let root = element_target_root(object)?;
+        let selections = element_target_selections(object);
+        let in_view = self
+            .view_sources
+            .contains_key(&self.render_local_name(root));
+        let splits = match &assign.target {
+            // `a[i].b[j] += v` reads through the loan of `a[i].b` before it
+            // evaluates `v`. A plain write begins that loan after `v`.
+            AssignTarget::Index { .. } => {
+                assign.op.is_some()
+                    && matches!(
+                        self.infer_expr_type(object),
+                        Some(Type::Named(name, args))
+                            if (name == "list" && args.len() == 1)
+                                || (name == "dict" && args.len() == 2)
+                    )
+            }
+            _ => selections + usize::from(in_view) >= 2,
+        };
+        if !splits || selections == 0 || !crate::sema::expr_references_name(&assign.value, root) {
+            return None;
+        }
+        let place = self.hold_target_selectors(&Expr {
+            kind: match &assign.target {
+                AssignTarget::Index { object, index } => ExprKind::Index {
+                    object: object.clone(),
+                    index: index.clone(),
+                },
+                AssignTarget::Member { object, field } => ExprKind::Member {
+                    object: object.clone(),
+                    field: field.clone(),
+                },
+                _ => unreachable!("filtered above"),
+            },
+            span: assign.span,
+        });
+        let target = match &place.kind {
+            ExprKind::Index { object, index } => AssignTarget::Index {
+                object: object.clone(),
+                index: index.clone(),
+            },
+            ExprKind::Member { object, field } => AssignTarget::Member {
+                object: object.clone(),
+                field: field.clone(),
+            },
+            _ => unreachable!("holding selectors keeps the place's shape"),
+        };
+        let ty = self.infer_expr_type(&place);
+        let hold = |lowerer: &mut Self, expr: &Expr, ty: Option<&Type>| {
+            let held = match ty.cloned() {
+                Some(ty) => lowerer.new_typed_temp(ty),
+                None => lowerer.new_temp(),
+            };
+            let lent = lowerer.contextual_element_loans.clone();
+            let value = lowerer.lower_expr_for_owned_value(expr, ty);
+            lowerer.emit(Instruction::Assign {
+                target: held.clone(),
+                value: Rvalue::Use(value),
+            });
+            // The value is held, so what it was read through can end.
+            lowerer.end_contextual_element_loans_since(&lent);
+            Expr {
+                kind: ExprKind::Name(held),
+                span: expr.span,
+            }
+        };
+        let value = match assign.op {
+            Some(op) => {
+                let current = hold(self, &place, ty.as_ref());
+                let value_ty = self.infer_expr_type(&assign.value);
+                let right = hold(self, &assign.value, value_ty.as_ref());
+                Expr {
+                    kind: ExprKind::Binary {
+                        op,
+                        left: Box::new(current),
+                        right: Box::new(right),
+                    },
+                    span: assign.span,
+                }
+            }
+            None => hold(self, &assign.value, ty.as_ref()),
+        };
+        Some(AssignStmt {
+            target,
+            op: None,
+            value,
+            ..assign.clone()
+        })
+    }
+
+    /// `target` with each scalar selector evaluated into a temporary.
+    fn hold_target_selectors(&mut self, target: &Expr) -> Expr {
+        let kind = match &target.kind {
+            ExprKind::Member { object, field } => ExprKind::Member {
+                object: Box::new(self.hold_target_selectors(object)),
+                field: field.clone(),
+            },
+            ExprKind::Index { object, index } => {
+                let object = Box::new(self.hold_target_selectors(object));
+                let ty = self.infer_expr_type(index);
+                let held = match (&index.kind, ty) {
+                    (ExprKind::Int(_) | ExprKind::String(_), _) | (_, None) => (**index).clone(),
+                    (_, Some(ty)) => {
+                        let held = self.new_typed_temp(ty.clone());
+                        let value = self.lower_expr_for_owned_value(index, Some(&ty));
+                        self.emit(Instruction::Assign {
+                            target: held.clone(),
+                            value: Rvalue::Use(value),
+                        });
+                        Expr {
+                            kind: ExprKind::Name(held),
+                            span: index.span,
+                        }
+                    }
+                };
+                ExprKind::Index {
+                    object,
+                    index: Box::new(held),
+                }
+            }
+            kind => kind.clone(),
+        };
+        Expr {
+            kind,
+            span: target.span,
+        }
+    }
+
     /// Writes through a mutable element loan that lives for the statement:
     /// the element is updated in place, never copied out and written back
     /// (ADR-0061, 2026-09-21 section, contextual writes).
@@ -17186,11 +17653,14 @@ impl<'a> Lowerer<'a> {
                 Some(ty) => self.new_typed_temp(ty),
                 None => self.new_temp(),
             };
+            let lent = self.contextual_element_loans.clone();
             let lowered = self.lower_expr_for_owned_value(&assign.value, value_ty.as_ref());
             self.emit(Instruction::Assign {
                 target: right.clone(),
                 value: Rvalue::Use(lowered),
             });
+            // The value is held, so what it was read through can end.
+            self.end_contextual_element_loans_since(&lent);
             let value = match current {
                 Some((op, current)) => {
                     let compound = Expr {
@@ -17271,6 +17741,7 @@ impl<'a> Lowerer<'a> {
                 projection: projection.to_string(),
                 mutable,
                 span,
+                proved: false,
             });
         } else {
             self.emit(Instruction::BeginElementLoan {
@@ -18468,7 +18939,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn lower_if(&mut self, if_stmt: &IfStmt, needed_after: &BTreeSet<String>) {
-        let ending_loans = self
+        let mut ending_loans = self
             .view_sources
             .keys()
             .filter(|loan| !needed_after.contains(*loan))
@@ -18491,6 +18962,7 @@ impl<'a> Lowerer<'a> {
             })
             .cloned()
             .collect::<BTreeSet<_>>();
+        self.keep_borrowed_loans(&mut ending_loans);
 
         if if_stmt.branches.is_empty() {
             if let Some(body) = &if_stmt.else_body {
@@ -18526,21 +18998,12 @@ impl<'a> Lowerer<'a> {
             self.lower_condition_branch(&branch.condition, then_label, else_label);
 
             self.switch_to(then_block);
-            let body_endings = ending_loans
-                .iter()
-                .filter(|loan| {
-                    let source_name = self
-                        .loan_source_names
-                        .get(*loan)
-                        .map(String::as_str)
-                        .unwrap_or(loan);
-                    branch
-                        .body
-                        .iter()
-                        .any(|stmt| crate::sema::stmt_references_name(stmt, source_name))
-                })
-                .cloned()
-                .collect::<BTreeSet<_>>();
+            let body_endings = self.branch_endings(&ending_loans, |name| {
+                branch
+                    .body
+                    .iter()
+                    .any(|stmt| crate::sema::stmt_references_name(stmt, name))
+            });
             let saved = self.end_loans_before_branch(&ending_loans, &body_endings);
             self.scoped_names.push(std::collections::HashMap::new());
             self.lower_stmts_with_inherited_endings(&branch.body, body_endings);
@@ -18555,20 +19018,11 @@ impl<'a> Lowerer<'a> {
 
         if let (Some(else_body), Some(else_block)) = (&if_stmt.else_body, else_block_to_lower) {
             self.switch_to(else_block);
-            let body_endings = ending_loans
-                .iter()
-                .filter(|loan| {
-                    let source_name = self
-                        .loan_source_names
-                        .get(*loan)
-                        .map(String::as_str)
-                        .unwrap_or(loan);
-                    else_body
-                        .iter()
-                        .any(|stmt| crate::sema::stmt_references_name(stmt, source_name))
-                })
-                .cloned()
-                .collect::<BTreeSet<_>>();
+            let body_endings = self.branch_endings(&ending_loans, |name| {
+                else_body
+                    .iter()
+                    .any(|stmt| crate::sema::stmt_references_name(stmt, name))
+            });
             let saved = self.end_loans_before_branch(&ending_loans, &body_endings);
             self.scoped_names.push(std::collections::HashMap::new());
             self.lower_stmts_with_inherited_endings(else_body, body_endings);
@@ -18583,8 +19037,8 @@ impl<'a> Lowerer<'a> {
             // it a dedicated cleanup predecessor so every join observes the
             // same ended-loan state as the selected `then` edge.
             self.switch_to(cleanup_block);
-            for loan in ending_loans.iter().rev() {
-                self.emit(Instruction::EndLoan { loan: loan.clone() });
+            for loan in self.loans_children_first(&ending_loans) {
+                self.emit(Instruction::EndLoan { loan });
             }
             if !self.current_terminated() {
                 self.terminate(Terminator::Goto(self.label(after_block)));
@@ -18708,7 +19162,7 @@ impl<'a> Lowerer<'a> {
                 }
             }
         }
-        let ending_loans = self
+        let mut ending_loans = self
             .view_sources
             .keys()
             .filter(|loan| !retained_parents.contains(*loan))
@@ -18731,6 +19185,19 @@ impl<'a> Lowerer<'a> {
             })
             .cloned()
             .collect::<BTreeSet<_>>();
+        self.keep_borrowed_loans(&mut ending_loans);
+        // The hidden loans of an element scrutinee end in each arm: after the
+        // body of a `match mut` arm that binds a payload, which it writes
+        // back, and before any other body. A shared payload is a value the
+        // pattern read, so the arm may write the element, as it may write a
+        // field the match reads.
+        let hidden = self
+            .contextual_element_loans
+            .difference(&contextual_before)
+            .filter(|_| lends_element)
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        ending_loans.extend(hidden.iter().cloned());
         let unmatched_cleanup =
             (!ending_loans.is_empty()).then(|| self.new_block("match_no_arm_cleanup"));
         // Initializers need the impossible path for definite initialization.
@@ -18779,6 +19246,8 @@ impl<'a> Lowerer<'a> {
                 let writeback_root = writeback_root
                     .as_ref()
                     .filter(|_| !matches!(pattern_writeback, Some(PatternWriteback::InPlace(_))))
+                    // An arm that binds nothing has nothing to write back.
+                    .filter(|_| arm.pattern.binds())
                     .cloned();
                 if let Some(writeback_place) = writeback_root.as_ref() {
                     let skip_place = self.new_typed_temp(Type::named("bool"));
@@ -18808,11 +19277,7 @@ impl<'a> Lowerer<'a> {
                     if let (Some(writeback_place), Some(writeback)) =
                         (writeback_root.as_ref(), pattern_writeback.as_ref())
                     {
-                        let updated = self.materialize_pattern_writeback(writeback);
-                        self.emit(Instruction::Assign {
-                            target: writeback_place.clone(),
-                            value: Rvalue::Use(updated),
-                        });
+                        self.emit_pattern_writeback(writeback_place, writeback);
                     }
                     self.terminate(Terminator::Goto(self.label(next_arm)));
                     self.switch_to(selected);
@@ -18838,20 +19303,28 @@ impl<'a> Lowerer<'a> {
                 if let Some(loan) = &deferred_end {
                     arm_ending_loans.remove(loan);
                 }
-                let body_endings = arm_ending_loans
-                    .iter()
-                    .filter(|loan| {
-                        let source_name = self
-                            .loan_source_names
-                            .get(*loan)
-                            .map(String::as_str)
-                            .unwrap_or(loan);
-                        arm.body
-                            .iter()
-                            .any(|stmt| crate::sema::stmt_references_name(stmt, source_name))
-                    })
-                    .cloned()
-                    .collect::<BTreeSet<_>>();
+                let mut hidden_end = Vec::new();
+                // `case int64 as n` views the member of a union in place, and
+                // ends with its last use, as any view does.
+                let views_member = matches!(pattern, Pattern::Type(_))
+                    && !consumes_scrutinee
+                    && writeback_root.is_none()
+                    && matches!(scrutinee_ty, Some(Type::Union(_)));
+                if views_member {
+                    arm_ending_loans.extend(pattern_loans.iter().cloned());
+                } else if arm.pattern.binds()
+                    && (match_stmt.capability == ReceiverKind::BorrowMut
+                        || pattern_contains_type_arm(pattern))
+                {
+                    arm_ending_loans.retain(|loan| !hidden.contains(loan));
+                    hidden_end = self.loans_children_first(&hidden);
+                    hidden_end.retain(|loan| Some(loan) != deferred_end.as_ref());
+                }
+                let body_endings = self.branch_endings(&arm_ending_loans, |name| {
+                    arm.body
+                        .iter()
+                        .any(|stmt| crate::sema::stmt_references_name(stmt, name))
+                });
                 let saved = self.end_loans_before_branch(&arm_ending_loans, &body_endings);
                 self.lower_stmts_with_inherited_endings(&arm.body, body_endings);
                 if !self.current_terminated() {
@@ -18874,11 +19347,14 @@ impl<'a> Lowerer<'a> {
                             writeback_place,
                             writeback,
                             &state.skip_place,
-                            deferred_end.as_deref(),
+                            &deferred_end
+                                .into_iter()
+                                .chain(hidden_end)
+                                .collect::<Vec<_>>(),
                         );
                     } else {
-                        if let Some(loan) = &deferred_end {
-                            self.emit(Instruction::EndLoan { loan: loan.clone() });
+                        for loan in deferred_end.into_iter().chain(hidden_end) {
+                            self.emit(Instruction::EndLoan { loan });
                         }
                         self.terminate(Terminator::Goto(self.label(after_block)));
                     }
@@ -18890,17 +19366,20 @@ impl<'a> Lowerer<'a> {
 
         if let Some(cleanup_block) = unmatched_cleanup {
             self.switch_to(cleanup_block);
-            for loan in ending_loans.iter().rev() {
-                self.emit(Instruction::EndLoan { loan: loan.clone() });
+            for loan in self.loans_children_first(&ending_loans) {
+                self.emit(Instruction::EndLoan { loan });
             }
             self.terminate(Terminator::Goto(self.label(unmatched)));
         }
+        self.remove_loans_from_lowering_state(&ending_loans);
         if unmatched != after_block {
+            // No tag leads here, but the path is checked like any other, and
+            // what it leaves behind is released where nothing borrows it.
             self.switch_to(unmatched);
+            self.emit_loan_cleanup_from(0, None);
             self.terminate(Terminator::Unreachable);
         }
         self.switch_to(after_block);
-        self.remove_loans_from_lowering_state(&ending_loans);
     }
 
     fn pattern_failure_cleanup(&mut self, failure: usize, first_loan: usize) -> usize {
@@ -20263,7 +20742,7 @@ impl<'a> Lowerer<'a> {
                 for (index, (subpattern, payload_ty)) in
                     pattern.subpatterns.iter().zip(payload_types).enumerate()
                 {
-                    if !pattern_contains_binding(subpattern) {
+                    if !subpattern.binds() {
                         continue;
                     }
                     let payload_target = self.new_typed_temp(payload_ty.clone());
@@ -20296,7 +20775,7 @@ impl<'a> Lowerer<'a> {
                 };
                 let ranges = tuple_pattern_ranges(pattern, element_types.len());
                 for (element_pattern, range) in pattern.elements.iter().zip(ranges) {
-                    if !pattern_contains_binding(element_pattern) {
+                    if !element_pattern.binds() {
                         continue;
                     }
                     if let Pattern::Rest(crate::ast::RestPattern {
@@ -20422,7 +20901,7 @@ impl<'a> Lowerer<'a> {
         object: &str,
     ) {
         for field in &pattern.fields {
-            if !pattern_contains_binding(&field.pattern) {
+            if !field.pattern.binds() {
                 continue;
             }
             let field_ty = fields
@@ -20537,12 +21016,51 @@ impl<'a> Lowerer<'a> {
         ))
     }
 
+    /// The value a loop walks. A list or set the iterable expression made,
+    /// such as `rows[0].cells.items()`, holds nothing of what it was made
+    /// from, so the loans that making it took are free in the body.
+    fn lower_iterable(&mut self, iterable: &Expr) -> Operand {
+        let before = self.contextual_element_loans.clone();
+        let value = self.lower_expr_at_sequence_point(iterable, None);
+        let made = matches!(
+            grouped_mir_expr(iterable).kind,
+            ExprKind::Call { .. } | ExprKind::Comprehension { .. } | ExprKind::Slice { .. }
+        ) && matches!(
+            self.infer_expr_type(iterable),
+            Some(Type::Named(name, _)) if name == "list" || name == "set"
+        );
+        let lent = match &value {
+            Operand::Place(place) | Operand::MovePlace(place) => self
+                .view_sources
+                .contains_key(place.split('.').next().unwrap_or_default()),
+            _ => false,
+        };
+        if made && !lent {
+            self.end_contextual_element_loans_since(&before);
+        }
+        value
+    }
+
+    /// Ends the views that only the header of a `for` loop used, once the
+    /// values it walks are made. A call that lends a view keeps them.
+    fn end_loop_header_views(&mut self, endings: &BTreeSet<String>, walked: &[&Operand]) {
+        if walked.iter().any(|operand| self.operand_is_view(operand)) {
+            return;
+        }
+        for loan in self.loans_children_first(endings) {
+            self.emit(Instruction::EndLoan { loan });
+        }
+        self.remove_loans_from_lowering_state(endings);
+    }
+
     /// Lowers `for ... in enumerate(xs):` and `for ... in zip(xs, ys):`. Both
     /// read index-addressable collections in lockstep through the same
     /// position-indexed member the ordinary loop uses, and stop as soon as any
     /// one of them runs out.
+    #[allow(clippy::too_many_arguments)]
     fn lower_lockstep_for_with_body(
         &mut self,
+        header_endings: &BTreeSet<String>,
         for_stmt: &crate::ast::ForStmt,
         enumerated: bool,
         iterables: &[&Expr],
@@ -20580,7 +21098,7 @@ impl<'a> Lowerer<'a> {
                             .and_then(crate::sema::lockstep_element_type)
                     })
                     .unwrap_or_else(|| Type::named("Unknown"));
-                let object = self.lower_expr_at_sequence_point(iterable, None);
+                let object = self.lower_iterable(iterable);
                 let receiver_place = match &object {
                     Operand::Place(place) | Operand::MovePlace(place) => Some(place.clone()),
                     _ => self.render_place_expr_option(iterable),
@@ -20599,6 +21117,100 @@ impl<'a> Lowerer<'a> {
             });
             place
         });
+        let walked = sources
+            .iter()
+            .map(|(object, ..)| object)
+            .collect::<Vec<_>>();
+        self.end_loop_header_views(header_endings, &walked);
+
+        let tuple_ty = Type::Tuple(
+            enumerated
+                .then(|| Type::named("int64"))
+                .into_iter()
+                .chain(
+                    sources
+                        .iter()
+                        .map(|(_, _, element_ty, _)| element_ty.clone()),
+                )
+                .collect(),
+        );
+        // A target that names each part is bound part by part, so the loop
+        // builds no tuple.
+        let parts = match &for_stmt.target {
+            BindingTarget::Tuple { elements, .. }
+                if elements.len() == sources.len() + usize::from(enumerated)
+                    && !elements
+                        .iter()
+                        .any(|element| matches!(element, BindingTarget::Rest { .. })) =>
+            {
+                Some(elements.as_slice())
+            }
+            _ => None,
+        };
+        let target_scope = self.fresh_scoped_binding_target_slots(&for_stmt.target, &tuple_ty);
+        let part_slot =
+            |lowerer: &mut Self, part: usize, ty: &Type| match parts.map(|parts| &parts[part]) {
+                Some(BindingTarget::Name { name, .. }) => target_scope
+                    .get(name)
+                    .expect("a named loop target has a scoped slot")
+                    .clone(),
+                _ => lowerer.new_typed_temp(ty.clone()),
+            };
+
+        // The loop freezes the shape of every list it reads, so each length
+        // is read once and the bound test keeps the read in range. A set
+        // has no unchecked read by position.
+        let stops = sources
+            .iter()
+            .zip(iterables)
+            .map(|((object, receiver_place, _, span_range), iterable)| {
+                if let Some(range) = span_range {
+                    return Some(range.len.clone());
+                }
+                let is_list = matches!(
+                    self.infer_expr_type(iterable),
+                    Some(Type::Named(name, args)) if name == "list" && args.len() == 1
+                );
+                is_list.then(|| {
+                    let length = self.new_typed_temp(Type::named("int64"));
+                    self.emit(Instruction::Assign {
+                        target: length.clone(),
+                        value: Rvalue::Call {
+                            callee: CallTarget::Member {
+                                object: object.clone(),
+                                field: "len".to_string(),
+                                receiver_place: receiver_place.clone(),
+                                dispatch: None,
+                            },
+                            args: Vec::new(),
+                            type_args: Default::default(),
+                        },
+                    });
+                    length
+                })
+            })
+            .collect::<Vec<_>>();
+        // The parts whose element the body only reads in place.
+        let lent = iterables
+            .iter()
+            .enumerate()
+            .map(|(position, iterable)| {
+                let Some(BindingTarget::Name { name, .. }) =
+                    parts.map(|parts| &parts[position + usize::from(enumerated)])
+                else {
+                    return false;
+                };
+                checked_binding.is_none()
+                    && for_stmt.contracts.is_empty()
+                    && self.lendable_list_element(
+                        iterable,
+                        self.infer_expr_type(iterable).as_ref(),
+                        name,
+                        &for_stmt.body,
+                    )
+            })
+            .collect::<Vec<_>>();
+        let lends = lent.contains(&true);
 
         let index = self.new_typed_temp(Type::named("int64"));
         self.emit(Instruction::Assign {
@@ -20608,45 +21220,22 @@ impl<'a> Lowerer<'a> {
         self.terminate(Terminator::Goto(self.label(dispatch_block)));
         self.switch_to(dispatch_block);
 
-        let mut element_operands = Vec::with_capacity(sources.len() + 1);
-        let mut element_types = Vec::with_capacity(sources.len() + 1);
-        // The count is computed once every iterable has an element at
-        // `index`, so it never runs for the position past the end.
-        let enumerated_position = enumerated.then(|| self.new_typed_temp(Type::named("int64")));
-        if let Some(position) = &enumerated_position {
-            element_operands.push(Operand::Place(position.clone()));
-            element_types.push(Type::named("int64"));
-        }
-
-        for (position, (object, receiver_place, element_ty, span_range)) in
-            sources.iter().enumerate()
-        {
-            // A span reads its base at `start + index` while `index < len`.
-            let selector = match span_range {
-                Some(range) => {
-                    let fetch_block = self.new_block("for_lockstep_span");
-                    self.emit_span_iteration_bound(
-                        &range.len,
-                        &index,
-                        fetch_block,
-                        after_block,
-                        for_stmt.span,
-                    );
-                    let absolute = self.new_typed_temp(Type::named("int64"));
-                    self.emit(Instruction::Assign {
-                        target: absolute.clone(),
-                        value: Rvalue::Binary {
-                            op: BinaryOp::Add,
-                            left: Operand::Place(range.start.clone()),
-                            right: Operand::Place(index.clone()),
-                            span: for_stmt.span,
-                            trap: ArithmeticTrap::None,
-                        },
-                    });
-                    absolute
-                }
-                None => index.clone(),
-            };
+        // Every iterable is tested before any element is read, so an exit
+        // never leaves an element lent.
+        let mut found = Vec::with_capacity(sources.len());
+        for ((object, receiver_place, element_ty, _), stop) in sources.iter().zip(&stops) {
+            if let Some(stop) = stop {
+                let fetch_block = self.new_block("for_lockstep_fetch");
+                self.emit_span_iteration_bound(
+                    stop,
+                    &index,
+                    fetch_block,
+                    after_block,
+                    for_stmt.span,
+                );
+                found.push(None);
+                continue;
+            }
             let next_value = self.new_typed_temp(lookup_type(element_ty.clone()));
             self.emit(Instruction::Assign {
                 target: next_value.clone(),
@@ -20659,17 +21248,13 @@ impl<'a> Lowerer<'a> {
                     },
                     args: vec![MirArg {
                         name: None,
-                        value: Operand::Place(selector),
+                        value: Operand::Place(index.clone()),
                         writeback_place: None,
                     }],
                     type_args: Default::default(),
                 },
             });
-            let present_block = if position + 1 == sources.len() {
-                body_block
-            } else {
-                self.new_block("for_lockstep_next")
-            };
+            let present_block = self.new_block("for_lockstep_next");
             self.terminate(Terminator::Match {
                 scrutinee: Operand::Place(next_value.clone()),
                 arms: vec![
@@ -20689,20 +21274,82 @@ impl<'a> Lowerer<'a> {
                 otherwise: self.label(after_block),
             });
             self.switch_to(present_block);
-            let element = self.new_typed_temp(element_ty.clone());
-            self.emit(Instruction::Assign {
-                target: element.clone(),
-                value: Rvalue::VariantPayload {
-                    scrutinee: Operand::Place(next_value),
+            found.push(Some(next_value));
+        }
+
+        let mut element_operands = Vec::with_capacity(sources.len() + 1);
+        for (position, (object, receiver_place, element_ty, span_range)) in
+            sources.iter().enumerate()
+        {
+            let element = part_slot(self, position + usize::from(enumerated), element_ty);
+            element_operands.push(element.clone());
+            if lent[position] {
+                continue;
+            }
+            let value = match &found[position] {
+                Some(next_value) => Rvalue::VariantPayload {
+                    scrutinee: Operand::Place(next_value.clone()),
                     variant_name: "Found".to_string(),
                     index: 0,
                 },
+                None => {
+                    // A span reads its base at `start + index`.
+                    let selector = match span_range {
+                        Some(range) => {
+                            let absolute = self.new_typed_temp(Type::named("int64"));
+                            self.emit(Instruction::Assign {
+                                target: absolute.clone(),
+                                value: Rvalue::Binary {
+                                    op: BinaryOp::Add,
+                                    left: Operand::Place(range.start.clone()),
+                                    right: Operand::Place(index.clone()),
+                                    span: for_stmt.span,
+                                    trap: ArithmeticTrap::None,
+                                },
+                            });
+                            absolute
+                        }
+                        None => index.clone(),
+                    };
+                    if let Operand::Place(list) = object {
+                        self.emit(Instruction::IndexInRange {
+                            list: list.clone(),
+                            index: selector.clone(),
+                        });
+                    }
+                    let mut args = vec![Operand::Place(selector)];
+                    args.extend(
+                        [for_stmt.span.line, for_stmt.span.column]
+                            .map(|coordinate| Operand::Int(coordinate as u128)),
+                    );
+                    Rvalue::Call {
+                        callee: CallTarget::Member {
+                            object: object.clone(),
+                            field: INTERNAL_VEC_INDEX_FIELD.to_string(),
+                            receiver_place: receiver_place.clone(),
+                            dispatch: None,
+                        },
+                        args: args
+                            .into_iter()
+                            .map(|value| MirArg {
+                                name: None,
+                                value,
+                                writeback_place: None,
+                            })
+                            .collect(),
+                        type_args: Default::default(),
+                    }
+                }
+            };
+            self.emit(Instruction::Assign {
+                target: element,
+                value,
             });
-            element_operands.push(Operand::Place(element));
-            element_types.push(element_ty.clone());
         }
 
-        if let Some(position) = enumerated_position {
+        // The count is computed once every iterable has an element at
+        // `index`, so it never runs for the position past the end.
+        if enumerated {
             let value = match &start {
                 // The count can pass `int64` max for a start near it.
                 Some(start) => Rvalue::Binary {
@@ -20714,16 +21361,15 @@ impl<'a> Lowerer<'a> {
                 },
                 None => Rvalue::Use(Operand::Place(index.clone())),
             };
+            let position = part_slot(self, 0, &Type::named("int64"));
             self.emit(Instruction::Assign {
-                target: position,
+                target: position.clone(),
                 value,
             });
+            element_operands.insert(0, position);
         }
 
-        // Advancing here rather than at the loop tail keeps `continue` correct:
-        // every path back to the dispatch block has already moved past the
-        // position it just read.
-        self.emit(Instruction::Assign {
+        let advance = Instruction::Assign {
             target: index.clone(),
             value: Rvalue::Binary {
                 op: BinaryOp::Add,
@@ -20732,49 +21378,174 @@ impl<'a> Lowerer<'a> {
                 span: for_stmt.span,
                 trap: ArithmeticTrap::None,
             },
-        });
+        };
+        // A lent element is selected by the index, which then advances only
+        // once the loan has ended. Any other loop advances here. Both keep
+        // `continue` correct: it goes through the safepoint block.
+        if !lends {
+            self.emit(advance.clone());
+        }
+        self.terminate(Terminator::Goto(self.label(body_block)));
+        self.switch_to(body_block);
 
-        let tuple_ty = Type::Tuple(element_types.clone());
-        let tuple_place = self.new_typed_temp(tuple_ty.clone());
-        self.emit(Instruction::Assign {
-            target: tuple_place.clone(),
-            value: Rvalue::TupleLiteral {
-                elements: element_operands,
-                element_types,
-            },
-        });
-
+        let loan_depth = self.loan_scopes.len();
+        if lends {
+            self.loan_scopes.push(Vec::new());
+        }
         self.loop_stack.push(LoopLabels {
             owner_depth: self.binding_blocks.len(),
             break_label: self.label(after_block),
             continue_label: self.label(safepoint_block),
             cleanup_depth: self.with_stack.len(),
-            loan_depth: self.loan_scopes.len(),
+            loan_depth,
             outer_loans: self.view_sources.keys().cloned().collect(),
         });
-        let target_scope = self.fresh_scoped_binding_target_slots(&for_stmt.target, &tuple_ty);
-        self.scoped_names.push(target_scope);
-        self.lower_scoped_binding_target_from_place(
-            &for_stmt.target,
-            &tuple_place,
-            &tuple_ty,
-            false,
-        );
+        self.scoped_names.push(target_scope.clone());
+        if let Some(parts) = parts {
+            for (position, part) in parts.iter().enumerate() {
+                match part {
+                    BindingTarget::Name { name, .. } => {
+                        let source = position.wrapping_sub(usize::from(enumerated));
+                        if lent.get(source) == Some(&true) {
+                            self.lend_iteration_element(
+                                iterables[source],
+                                &index,
+                                element_operands[position].clone(),
+                                name.clone(),
+                                false,
+                            );
+                        }
+                    }
+                    part => {
+                        let Type::Tuple(types) = &tuple_ty else {
+                            unreachable!("a lockstep loop yields a tuple");
+                        };
+                        self.lower_scoped_binding_target_from_place(
+                            part,
+                            &element_operands[position],
+                            &types[position],
+                            false,
+                        );
+                    }
+                }
+            }
+        } else {
+            let Type::Tuple(element_types) = &tuple_ty else {
+                unreachable!("a lockstep loop yields a tuple");
+            };
+            let tuple_place = self.new_typed_temp(tuple_ty.clone());
+            self.emit(Instruction::Assign {
+                target: tuple_place.clone(),
+                value: Rvalue::TupleLiteral {
+                    elements: element_operands.into_iter().map(Operand::Place).collect(),
+                    element_types: element_types.clone(),
+                },
+            });
+            self.lower_scoped_binding_target_from_place(
+                &for_stmt.target,
+                &tuple_place,
+                &tuple_ty,
+                false,
+            );
+        }
         lower_body(self);
         if !self.current_terminated() {
+            if lends {
+                self.emit_loan_cleanup_from(loan_depth, None);
+            }
             self.terminate(Terminator::Goto(self.label(safepoint_block)));
         }
         self.pop_scoped_names();
         self.loop_stack.pop();
+        if lends {
+            self.end_iteration_loans();
+        }
 
         self.switch_to(safepoint_block);
+        if lends {
+            self.emit(advance);
+        }
         self.emit(Instruction::Safepoint);
         self.terminate(Terminator::Goto(self.label(dispatch_block)));
 
         self.switch_to(after_block);
     }
 
-    fn lower_for(&mut self, for_stmt: &crate::ast::ForStmt) {
+    /// Lends element `index` of the list `iterable` to `binding` for one
+    /// iteration. The caller has tested the index against a length the loop
+    /// keeps fixed.
+    fn lend_iteration_element(
+        &mut self,
+        iterable: &Expr,
+        index: &str,
+        binding: String,
+        target_name: String,
+        mutable: bool,
+    ) {
+        let element = Expr {
+            kind: ExprKind::Index {
+                object: Box::new(iterable.clone()),
+                index: Box::new(Expr {
+                    kind: ExprKind::Name(index.to_string()),
+                    span: iterable.span,
+                }),
+            },
+            span: iterable.span,
+        };
+        let (collection, selector, projection, selector_span) = self
+            .element_loan_source(&element, mutable)
+            .expect("a lent list iterable is an element-loan source");
+        // The bound check, under a shape the loop freezes, keeps the
+        // selected element in range.
+        if let Operand::Place(selected) = &selector {
+            if projection.is_empty() && !self.view_sources.contains_key(&collection) {
+                self.emit(Instruction::IndexInRange {
+                    list: collection.clone(),
+                    index: selected.clone(),
+                });
+            }
+        }
+        self.emit_element_loan(
+            &binding,
+            &collection,
+            selector,
+            projection,
+            mutable,
+            selector_span,
+        );
+        self.view_sources.insert(binding.clone(), collection);
+        self.loan_source_names.insert(binding.clone(), target_name);
+        if let Some(scope) = self.loan_scopes.last_mut() {
+            scope.push(binding);
+        }
+    }
+
+    /// Forgets the loans of the iteration scope that a loop body has left.
+    fn end_iteration_loans(&mut self) {
+        let iteration_loans = self
+            .loan_scopes
+            .pop()
+            .unwrap_or_default()
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        self.remove_loans_from_lowering_state(&iteration_loans);
+    }
+
+    fn lower_for(&mut self, for_stmt: &crate::ast::ForStmt, needed_after: &BTreeSet<String>) {
+        // The views whose last use is making the value this loop walks, such
+        // as `view` in `for key, value in view.table.items():`.
+        let mut endings = self
+            .view_sources
+            .keys()
+            .filter(|loan| !needed_after.contains(*loan))
+            .filter(|loan| {
+                let name = self.loan_source_names.get(*loan).unwrap_or(loan);
+                crate::sema::loop_ends_view_before_body(for_stmt, name)
+            })
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        self.keep_borrowed_loans(&mut endings);
+        self.loop_header_endings = endings;
         let mut lower_body = |lowerer: &mut Self| lowerer.lower_stmts(&for_stmt.body);
         self.lower_for_with_body(for_stmt, None, &mut lower_body);
     }
@@ -20863,10 +21634,12 @@ impl<'a> Lowerer<'a> {
         checked_binding: Option<&ComprehensionClauseInfo>,
         lower_body: &mut dyn FnMut(&mut Self),
     ) {
+        let header_endings = std::mem::take(&mut self.loop_header_endings);
         if let Some((enumerated, iterables, start)) =
             self.lockstep_loop_iterables(&for_stmt.iterable)
         {
             self.lower_lockstep_for_with_body(
+                &header_endings,
                 for_stmt,
                 enumerated,
                 &iterables,
@@ -20915,7 +21688,11 @@ impl<'a> Lowerer<'a> {
         } else if let Some(range_args) = counted_range_args(for_stmt, iterable_ty.as_ref()) {
             // A loop over a `range(...)` call counts on int64 locals; no Range
             // value is ever built.
+            // The endpoints are read once, so what they borrow, such as the
+            // list in `range(rows[0].cells.len())`, is free in the body.
+            self.loan_scopes.push(Vec::new());
             counted_range = Some(self.lower_counted_range_endpoints(range_args));
+            self.end_innermost_loan_scope();
             Operand::Unit
         } else if for_stmt.borrow_mode == Some(ReceiverKind::Value) {
             let source = self.lower_expr_for_owned_value(&for_stmt.iterable, iterable_ty.as_ref());
@@ -20930,8 +21707,9 @@ impl<'a> Lowerer<'a> {
             owned_iterable_place = Some(captured.clone());
             Operand::Place(captured)
         } else {
-            self.lower_expr_at_sequence_point(&for_stmt.iterable, None)
+            self.lower_iterable(&for_stmt.iterable)
         };
+        self.end_loop_header_views(&header_endings, &[&iterable]);
         let target_ty = checked_binding
             .map(|binding| binding.binding_type.clone())
             .unwrap_or_else(|| match iterable_ty.as_ref() {
@@ -21116,6 +21894,7 @@ impl<'a> Lowerer<'a> {
                 let binding = simple_binding
                     .clone()
                     .expect("tuple targets are rejected for Range iteration by sema");
+                let iterable = self.range_cursor(iterable);
                 self.terminate(Terminator::Goto(self.label(dispatch_block)));
                 self.switch_to(dispatch_block);
                 self.terminate(Terminator::ForRange {
@@ -21562,6 +22341,7 @@ impl<'a> Lowerer<'a> {
                 let binding = simple_binding
                     .clone()
                     .expect("tuple targets require a statically known iterable element type");
+                let iterable = self.range_cursor(iterable);
                 self.terminate(Terminator::Goto(self.label(dispatch_block)));
                 self.switch_to(dispatch_block);
                 self.terminate(Terminator::ForRange {
@@ -21664,6 +22444,21 @@ impl<'a> Lowerer<'a> {
         {
             return false;
         }
+        let BindingTarget::Name { name: binding, .. } = &for_stmt.target else {
+            return false;
+        };
+        self.lendable_list_element(&for_stmt.iterable, iterable_ty, binding, &for_stmt.body)
+    }
+
+    /// Whether each element of `iterable` can be lent to `binding` while a
+    /// loop runs `body`.
+    fn lendable_list_element(
+        &self,
+        iterable: &Expr,
+        iterable_ty: Option<&Type>,
+        binding: &str,
+        body: &[Stmt],
+    ) -> bool {
         let Some(Type::Named(name, args)) = iterable_ty else {
             return false;
         };
@@ -21675,10 +22470,7 @@ impl<'a> Lowerer<'a> {
         {
             return false;
         }
-        let BindingTarget::Name { name: binding, .. } = &for_stmt.target else {
-            return false;
-        };
-        let ExprKind::Name(iterable) = &grouped_mir_expr(&for_stmt.iterable).kind else {
+        let ExprKind::Name(iterable) = &grouped_mir_expr(iterable).kind else {
             return false;
         };
         if self.resolve_constant_info(iterable).is_some() {
@@ -21687,7 +22479,7 @@ impl<'a> Lowerer<'a> {
         let local = self.render_local_name(iterable);
         self.local_types.contains_key(&local)
             && !self.view_sources.contains_key(&local)
-            && crate::mir_copies::body_only_borrows(&for_stmt.body, binding, &args[0])
+            && crate::mir_copies::body_only_borrows(body, binding, &args[0])
     }
 
     /// `for x in mut items`, and a shared loop that only reads `x` in place:
@@ -21819,6 +22611,24 @@ impl<'a> Lowerer<'a> {
         self.terminate(Terminator::Goto(self.label(ready_block)));
         self.switch_to(ready_block);
         last
+    }
+
+    /// The place a `ForRange` over `iterable` steps. Native code keeps the
+    /// range that is left in this place, so a range the program can still
+    /// read, or that a caller owns, is held in a temporary of the loop's own.
+    fn range_cursor(&mut self, iterable: Operand) -> Operand {
+        let Operand::Place(place) = &iterable else {
+            return iterable;
+        };
+        if place.starts_with("%t") && !place.contains('.') {
+            return iterable;
+        }
+        let cursor = self.new_typed_temp(Type::named("Range"));
+        self.emit(Instruction::Assign {
+            target: cursor.clone(),
+            value: Rvalue::Use(iterable),
+        });
+        Operand::Place(cursor)
     }
 
     /// Ends a stepped range's iteration: advances the cursor while it is
@@ -22012,46 +22822,11 @@ impl<'a> Lowerer<'a> {
             outer_loans: self.view_sources.keys().cloned().collect(),
         });
         self.scoped_names.push(target_scope);
-        let element = Expr {
-            kind: ExprKind::Index {
-                object: Box::new(for_stmt.iterable.clone()),
-                index: Box::new(Expr {
-                    kind: ExprKind::Name(index.clone()),
-                    span: for_stmt.iterable.span,
-                }),
-            },
-            span: for_stmt.iterable.span,
-        };
-        let (collection, selector, projection, selector_span) = self
-            .element_loan_source(&element, mutable)
-            .expect("a lent list iterable is an element-loan source");
-        // The bound check above, under a shape the loop freezes, keeps the
-        // selected element in range.
-        if let Operand::Place(selected) = &selector {
-            if projection.is_empty() && !self.view_sources.contains_key(&collection) {
-                self.emit(Instruction::IndexInRange {
-                    list: collection.clone(),
-                    index: selected.clone(),
-                });
-            }
-        }
-        self.emit_element_loan(
-            &binding,
-            &collection,
-            selector,
-            projection,
-            mutable,
-            selector_span,
-        );
-        self.view_sources.insert(binding.clone(), collection);
         let target_name = match &for_stmt.target {
             BindingTarget::Name { name, .. } => name.clone(),
             BindingTarget::Tuple { .. } | BindingTarget::Rest { .. } => binding.clone(),
         };
-        self.loan_source_names.insert(binding.clone(), target_name);
-        if let Some(scope) = self.loan_scopes.last_mut() {
-            scope.push(binding);
-        }
+        self.lend_iteration_element(&for_stmt.iterable, &index, binding, target_name, mutable);
 
         lower_body(self);
         if !self.current_terminated() {
@@ -22060,13 +22835,7 @@ impl<'a> Lowerer<'a> {
         }
         self.pop_scoped_names();
         self.loop_stack.pop();
-        let iteration_loans = self
-            .loan_scopes
-            .pop()
-            .unwrap_or_default()
-            .into_iter()
-            .collect::<BTreeSet<_>>();
-        self.remove_loans_from_lowering_state(&iteration_loans);
+        self.end_iteration_loans();
 
         self.switch_to(continue_block);
         self.emit(Instruction::Assign {
@@ -22961,7 +23730,12 @@ impl<'a> Lowerer<'a> {
             }
             ExprKind::Try(inner) => {
                 let expected = self.infer_expr_type(inner);
+                let lent = self.contextual_element_loans.clone();
                 let value = self.lower_expr_for_owned_value(inner, expected.as_ref());
+                let value = match &expected {
+                    Some(ty) => self.end_element_loans_before_writeback(value, &lent, ty),
+                    None => value,
+                };
                 // ADR-0022 Q3 counts error propagation as an exit path. `try`
                 // returns from inside an rvalue rather than through a
                 // terminator, so the writeback is applied before it. Applying
@@ -23184,6 +23958,11 @@ impl<'a> Lowerer<'a> {
                     }
                 }
 
+                // `rows[0].name` beside a loan of `rows[0].kind` borrows the
+                // one field it reads.
+                if let Some(value) = self.lower_element_read_beside_loans(expr) {
+                    return value;
+                }
                 let object = self.lower_expr(object);
                 let temp = self.new_temp_for_expr(expr);
                 self.emit(Instruction::Assign {
@@ -23411,16 +24190,19 @@ impl<'a> Lowerer<'a> {
                 .infer_expr_type(&argument.value)
                 .expect("checked sort comparator should have a function type");
             let callback = self.lower_expr_at_sequence_point(&argument.value, Some(&callback_ty));
-            self.vec_callback_target(&argument.value, callback)
+            let lent = callback_borrows_arguments(&callback_ty);
+            (self.vec_callback_target(&argument.value, callback), lent)
         });
         let callback = key.map(|argument| {
             let callback_ty = self
                 .infer_expr_type(&argument.value)
                 .expect("checked list.sort key should have a function type");
             let callback = self.lower_expr_at_sequence_point(&argument.value, Some(&callback_ty));
+            let lent = callback_borrows_arguments(&callback_ty);
             let key_ty = callback_result_type(callback_ty)
                 .expect("checked list.sort key should have a callable type");
-            (self.vec_callback_target(&argument.value, callback), key_ty)
+            let target = self.vec_callback_target(&argument.value, callback);
+            (target, lent, key_ty)
         });
         let reverse = reverse
             .map(|argument| {
@@ -23428,17 +24210,17 @@ impl<'a> Lowerer<'a> {
             })
             .unwrap_or(Operand::Bool(false));
         let source = Operand::Place(receiver_place.clone());
-        if let Some(comparator) = comparator {
+        if let Some((comparator, lent)) = comparator {
             self.lower_compared_vec_sort(
                 source,
                 &receiver_place,
                 &element_ty,
-                comparator,
+                (comparator, lent),
                 reverse,
                 span,
                 result,
             );
-        } else if let Some((callback, key_ty)) = callback {
+        } else if let Some((callback, lent, key_ty)) = callback {
             let keys = self.new_typed_temp(Type::Named("list".to_string(), vec![key_ty.clone()]));
             self.emit(Instruction::Assign {
                 target: keys.clone(),
@@ -23451,7 +24233,7 @@ impl<'a> Lowerer<'a> {
                 source.clone(),
                 &receiver_place,
                 &element_ty,
-                callback,
+                (callback, lent),
                 &keys,
                 &key_ty,
                 span,
@@ -24639,6 +25421,11 @@ impl<'a> Lowerer<'a> {
         let Operand::Function { name, .. } = &callback else {
             return CallTarget::Value(callback);
         };
+        // A lambda that captures nothing is a function of the module, so it
+        // is called by name too.
+        if matches!(expr.kind, ExprKind::Lambda { .. }) {
+            return CallTarget::Name(name.clone());
+        }
         match self.resolve_function_value_target(expr) {
             Some((runtime_name, function))
                 if runtime_name == *name
@@ -24646,8 +25433,9 @@ impl<'a> Lowerer<'a> {
                     && function.decl.view_return.is_none()
                     && matches!(
                         function.decl.params.as_slice(),
-                        [param] if param.mode == crate::ast::ParamMode::Default
-                            && !param.keyword_only
+                        params if params.iter().all(|param| {
+                            param.mode == crate::ast::ParamMode::Default && !param.keyword_only
+                        })
                     ) =>
             {
                 CallTarget::Name(runtime_name)
@@ -24662,13 +25450,12 @@ impl<'a> Lowerer<'a> {
         source: Operand,
         receiver_place: &str,
         element_ty: &Type,
-        callback: CallTarget,
+        (callback, lent): (CallTarget, bool),
         keys: &str,
         key_ty: &Type,
         span: Span,
     ) {
-        let root = receiver_place.split('.').next().unwrap_or(receiver_place);
-        if matches!(callback, CallTarget::Name(_)) && !self.view_sources.contains_key(root) {
+        if lent {
             self.lower_lent_vec_key_collection_loop(
                 source,
                 receiver_place,
@@ -24680,6 +25467,8 @@ impl<'a> Lowerer<'a> {
             );
             return;
         }
+        let looped = receiver_place.split('.').next().unwrap_or(receiver_place);
+        self.looped_element_loans.insert(looped.to_string());
         let index = self.new_typed_temp(Type::named("int64"));
         let next = self.new_typed_temp(lookup_type(element_ty.clone()));
         let element = self.new_typed_temp(element_ty.clone());
@@ -24806,16 +25595,14 @@ impl<'a> Lowerer<'a> {
 
         self.switch_to(body);
         let element = self.new_typed_temp(element_ty.clone());
-        self.emit(Instruction::BeginElementLoan {
-            loan: element.clone(),
-            source: receiver_place.to_string(),
-            selector: Operand::Place(index.clone()),
-            projection: String::new(),
-            mutable: false,
+        self.emit_element_loan(
+            &element,
+            receiver_place,
+            Operand::Place(index.clone()),
+            String::new(),
+            false,
             span,
-            checked: true,
-            proved: false,
-        });
+        );
         let key = self.new_typed_temp(key_ty.clone());
         self.emit(Instruction::Assign {
             target: key.clone(),
@@ -25300,6 +26087,26 @@ impl<'a> Lowerer<'a> {
                 }
                 self.lower_expr(expr)
             }
+            // Arithmetic on literals takes the context's type literal by
+            // literal, as the checker typed it.
+            ExprKind::Binary { op, left, right }
+                if expected.is_some_and(is_numeric_type) && is_literal_arithmetic_expr(expr) =>
+            {
+                let left = self.lower_expr_with_expected(left, expected);
+                let right = self.lower_expr_with_expected(right, expected);
+                let temp = self.new_typed_temp(expected.expect("the guard checked it").clone());
+                self.emit(Instruction::Assign {
+                    target: temp.clone(),
+                    value: Rvalue::Binary {
+                        op: *op,
+                        left,
+                        right,
+                        span: expr.span,
+                        trap: ArithmeticTrap::None,
+                    },
+                });
+                Operand::Place(temp)
+            }
             // A float literal in a `float32` context is rounded where it is
             // written, so `aura run` stores the value native code stores.
             ExprKind::Float(value) if expected.is_some_and(is_float32_type) => {
@@ -25498,6 +26305,30 @@ impl<'a> Lowerer<'a> {
             value: Rvalue::Use(value),
         });
         Operand::Place(temp)
+    }
+
+    /// The callee `function`, which the last instruction may have read from
+    /// a field of a temporary, as `rules[i].price(1)` reads the `def` of an
+    /// element. The call then names the field where the temporary keeps it,
+    /// with no copy of the `def`.
+    fn callee_in_its_field(&mut self, function: Operand) -> Operand {
+        let instructions = &mut self.blocks[self.current_block].instructions;
+        let place = match (instructions.last(), &function) {
+            (
+                Some(Instruction::Assign {
+                    target,
+                    value:
+                        Rvalue::Member {
+                            object: Operand::Place(object),
+                            field,
+                        },
+                }),
+                Operand::Place(callee),
+            ) if target == callee => format!("{object}.{field}"),
+            _ => return function,
+        };
+        instructions.pop();
+        Operand::Place(place)
     }
 
     /// Lowers one of the public index-domain positions. The checker admits
@@ -25969,7 +26800,12 @@ impl<'a> Lowerer<'a> {
             if let Some(value) = self.lower_union_injection(expr, expected, false) {
                 return value;
             }
-            if let Some(place) = self.render_place_expr_option(expr) {
+            // The renderer spells `rows[1]` as a tuple position, so a Copy
+            // field of an element, as in `rows[1].n`, is read below.
+            let place = (!self.is_contextual_element_expr(expr))
+                .then(|| self.render_place_expr_option(expr))
+                .flatten();
+            if let Some(place) = place {
                 let root = place.split('.').next().unwrap_or_default();
                 if self.view_sources.contains_key(root) {
                     // Borrowing an existing view passes its descriptor (or a
@@ -26069,7 +26905,10 @@ impl<'a> Lowerer<'a> {
         } else {
             self.infer_expr_type(expr).or_else(|| expected.cloned())
         };
-        if self.is_non_owning_place_expr(expr) {
+        // The checker lets a non-Copy element be named only where its
+        // collection is borrowed, so the name reads the element and moves
+        // nothing.
+        if self.is_non_owning_place_expr(expr) || self.is_collection_element_expr(expr) {
             return self.lower_expr_at_sequence_point(expr, expected);
         }
         if let Some(read) = self.narrowed_read(expr) {
@@ -26526,6 +27365,8 @@ impl<'a> Lowerer<'a> {
             && scrutinee_ty
                 .as_ref()
                 .is_some_and(|ty| !type_is_copy_in_program(ty, self.program));
+        let contextual_before = self.contextual_element_loans.clone();
+        let mut lends_element = false;
         let scrutinee = if consumes_scrutinee {
             let source = self.lower_expr_for_owned_value(scrutinee_expr, scrutinee_ty.as_ref());
             let captured = match scrutinee_ty.clone() {
@@ -26540,6 +27381,7 @@ impl<'a> Lowerer<'a> {
         } else if let Some(loan) = self
             .lower_contextual_element_loan(scrutinee_expr, borrow_mode == ReceiverKind::BorrowMut)
         {
+            lends_element = true;
             loan
         } else if arms
             .iter()
@@ -26565,12 +27407,31 @@ impl<'a> Lowerer<'a> {
             Some(expected) => self.new_typed_temp(expected.clone()),
             None => self.new_temp_for_expr(expr),
         };
+        // As in a `match` statement: the hidden loans of an element
+        // scrutinee end in each arm, first or last. A borrowed result may
+        // read through them, so then they last for the statement.
+        let owned_result = arms_owned
+            || expected
+                .cloned()
+                .or_else(|| self.infer_expr_type(expr))
+                .is_some_and(|ty| type_is_copy_in_program(&ty, self.program));
+        let hidden = self
+            .contextual_element_loans
+            .difference(&contextual_before)
+            .filter(|_| lends_element && owned_result)
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        let hidden_order = self.loans_children_first(&hidden);
         let after_block = self.new_block("match_expr_end");
+        // No value takes the path past the last arm, but it is checked like
+        // any other, so it ends the hidden loans as each arm does.
+        let unmatched_cleanup =
+            (!hidden.is_empty()).then(|| self.new_block("match_expr_no_arm_cleanup"));
         let mut next_case_block = self.current_block;
 
         for (index, arm) in arms.iter().enumerate() {
             let next_arm = if index + 1 == arms.len() {
-                after_block
+                unmatched_cleanup.unwrap_or(after_block)
             } else {
                 self.new_block("match_expr_next")
             };
@@ -26604,6 +27465,8 @@ impl<'a> Lowerer<'a> {
                 let writeback_root = writeback_root
                     .as_ref()
                     .filter(|_| !matches!(pattern_writeback, Some(PatternWriteback::InPlace(_))))
+                    // An arm that binds nothing has nothing to write back.
+                    .filter(|_| arm.pattern.binds())
                     .cloned();
                 if let Some(writeback_place) = writeback_root.as_ref() {
                     let skip_place = self.new_typed_temp(Type::named("bool"));
@@ -26633,11 +27496,7 @@ impl<'a> Lowerer<'a> {
                     if let (Some(writeback_place), Some(writeback)) =
                         (writeback_root.as_ref(), pattern_writeback.as_ref())
                     {
-                        let updated = self.materialize_pattern_writeback(writeback);
-                        self.emit(Instruction::Assign {
-                            target: writeback_place.clone(),
-                            value: Rvalue::Use(updated),
-                        });
+                        self.emit_pattern_writeback(writeback_place, writeback);
                     }
                     self.terminate(Terminator::Goto(self.label(next_arm)));
                     self.switch_to(selected);
@@ -26653,6 +27512,13 @@ impl<'a> Lowerer<'a> {
                         scrutinee_ty.as_ref(),
                     );
                 }
+                let binds = arm.pattern.binds();
+                if !binds {
+                    for loan in &hidden_order {
+                        self.emit(Instruction::EndLoan { loan: loan.clone() });
+                    }
+                }
+                let hidden_end = if binds { hidden_order.as_slice() } else { &[] };
                 let arm_type = expected
                     .cloned()
                     .or_else(|| self.infer_expr_type(&arm.value));
@@ -26687,9 +27553,12 @@ impl<'a> Lowerer<'a> {
                             writeback_place,
                             writeback,
                             &state.skip_place,
-                            None,
+                            hidden_end,
                         );
                     } else {
+                        for loan in hidden_end {
+                            self.emit(Instruction::EndLoan { loan: loan.clone() });
+                        }
                         self.terminate(Terminator::Goto(self.label(after_block)));
                     }
                 }
@@ -26698,8 +27567,30 @@ impl<'a> Lowerer<'a> {
             }
         }
 
+        if let Some(cleanup_block) = unmatched_cleanup {
+            self.switch_to(cleanup_block);
+            for loan in hidden_order {
+                self.emit(Instruction::EndLoan { loan });
+            }
+            self.terminate(Terminator::Goto(self.label(after_block)));
+        }
         self.switch_to(after_block);
+        self.remove_loans_from_lowering_state(&hidden);
         Operand::Place(result)
+    }
+
+    /// Stores what a `match mut` arm made of its bindings back in the
+    /// scrutinee at `place`. An arm whose pattern bound nothing leaves the
+    /// scrutinee as it is, so there is nothing to store.
+    fn emit_pattern_writeback(&mut self, place: &str, writeback: &PatternWriteback) {
+        let updated = self.materialize_pattern_writeback(writeback);
+        if matches!(&updated, Operand::Place(source) if source == place) {
+            return;
+        }
+        self.emit(Instruction::Assign {
+            target: place.to_string(),
+            value: Rvalue::Use(updated),
+        });
     }
 
     fn materialize_pattern_writeback(&mut self, writeback: &PatternWriteback) -> Operand {
@@ -26784,7 +27675,10 @@ impl<'a> Lowerer<'a> {
         let rhs_block = self.new_block("logic_rhs");
         let short_block = self.new_block("logic_short");
         let join_block = self.new_block("logic_join");
+        let lent = self.contextual_element_loans.clone();
         let left_value = self.lower_expr(left);
+        let left_value =
+            self.end_element_loans_before_writeback(left_value, &lent, &Type::named("bool"));
         // A mutable match guard may perform a successful mutation in the
         // left operand before the right operand traps. Publish that mutation
         // before control advances so runtime failure cleanup observes the
@@ -26861,7 +27755,10 @@ impl<'a> Lowerer<'a> {
             });
         }
 
+        // Only the arm that runs borrows its elements, so each arm ends its
+        // own loans once its value is stored.
         self.switch_to(then_block);
+        self.loan_scopes.push(Vec::new());
         let then_value = if arms_owned {
             self.lower_expr_for_owned_value(then_expr, Some(&result_ty))
         } else {
@@ -26871,9 +27768,11 @@ impl<'a> Lowerer<'a> {
             target: result.clone(),
             value: Rvalue::Use(then_value),
         });
+        self.end_innermost_loan_scope();
         self.terminate(Terminator::Goto(self.label(join_block)));
 
         self.switch_to(else_block);
+        self.loan_scopes.push(Vec::new());
         let else_value = if arms_owned {
             self.lower_expr_for_owned_value(else_expr, Some(&result_ty))
         } else {
@@ -26883,6 +27782,7 @@ impl<'a> Lowerer<'a> {
             target: result.clone(),
             value: Rvalue::Use(else_value),
         });
+        self.end_innermost_loan_scope();
         self.terminate(Terminator::Goto(self.label(join_block)));
 
         self.switch_to(join_block);
@@ -27731,14 +28631,17 @@ impl<'a> Lowerer<'a> {
             // checker inferred from this outer call.
             let hint = self.curried_callee_hint(callee, args, expected);
             let callee_ty = hint.clone().or_else(|| self.infer_expr_type(callee));
-            // A local `def` the arguments never name is called in place.
-            // A copy would retain a closure's shared environment for every
-            // call (ADR-0200).
+            // A `def` in a local, or in a field of one, that the arguments
+            // never name is called in place. A copy would retain a
+            // closure's shared environment for every call (ADR-0200). Any
+            // other callee is a temporary, which nothing else names.
             let call_in_place = matches!(callee_ty, Some(Type::Function { .. }))
-                && matches!(&callee.kind, ExprKind::Name(name)
-                if self.local_types.contains_key(&self.render_local_name(name))
-                    && !args.iter().any(|arg| {
-                        crate::sema::expr_references_name(&arg.value, name)
+                && (self.render_stable_place_expr_option(callee).is_none()
+                    || stable_place_root(callee).is_some_and(|name| {
+                        self.local_types.contains_key(&self.render_local_name(name))
+                            && !args
+                                .iter()
+                                .any(|arg| crate::sema::expr_references_name(&arg.value, name))
                     }));
             if let Some(params) = callee_ty.and_then(|ty| match ty {
                 Type::Function { params, .. } => Some(params),
@@ -27747,7 +28650,8 @@ impl<'a> Lowerer<'a> {
                 _ => None,
             }) {
                 let function = if call_in_place {
-                    self.lower_expr_with_expected(callee, hint.as_ref())
+                    let function = self.lower_expr_with_expected(callee, hint.as_ref());
+                    self.callee_in_its_field(function)
                 } else {
                     self.lower_expr_at_sequence_point(callee, hint.as_ref())
                 };
@@ -30626,15 +31530,16 @@ impl<'a> Lowerer<'a> {
             return None;
         }
         let ty = self.infer_expr_type(expr)?;
+        let before = self.contextual_element_loans.clone();
         let Operand::Place(loan) = self.lower_contextual_element_loan(expr, false)? else {
             return None;
         };
         let value = self.new_typed_temp(ty);
         self.emit(Instruction::ReadLoan {
             target: value.clone(),
-            loan: loan.clone(),
+            loan,
         });
-        self.end_contextual_element_loan(loan);
+        self.end_contextual_element_loans_since(&before);
         Some(Operand::Place(value))
     }
 
@@ -30673,6 +31578,149 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// Moves the mutable element loans a call is about to use past the
+    /// loans its later arguments took: `push(a[i].b, a[0].n)` lends `a[i].b`
+    /// for the call alone, so reading `a[0].n` first is no conflict. The
+    /// selectors were evaluated where the argument stands and stay there. An
+    /// argument that names the same element as the mutable one is the
+    /// checker's to refuse.
+    fn begin_lent_operands_last(&mut self, callee: &CallTarget, args: &[MirArg]) {
+        let receiver = match callee {
+            CallTarget::Member { object, .. } | CallTarget::TraitMember { object, .. } => {
+                Some(object)
+            }
+            _ => None,
+        };
+        let lent = receiver
+            .into_iter()
+            .chain(args.iter().map(|argument| &argument.value))
+            .filter_map(|operand| match operand {
+                Operand::Place(place) => place.split('.').next(),
+                _ => None,
+            })
+            .filter(|root| {
+                self.contextual_element_loans.contains(*root)
+                    && !self.looped_element_loans.contains(*root)
+            })
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        for loan in lent {
+            self.begin_element_loan_last(&loan);
+        }
+    }
+
+    fn begin_element_loan_last(&mut self, loan: &str) {
+        // The loan and the hidden loans it was taken through, innermost
+        // first, with the instruction that begins each.
+        let mut chain = Vec::new();
+        let mut next = loan.to_string();
+        let mut block = self.current_block;
+        let mut end = self.blocks[block].instructions.len();
+        let mut crossed_block = false;
+        loop {
+            let begins = |instruction: &Instruction| match instruction {
+                Instruction::BeginElementLoan { loan, .. }
+                | Instruction::ReborrowElement { loan, .. }
+                | Instruction::Reborrow { loan, .. } => *loan == next,
+                _ => false,
+            };
+            let position = loop {
+                let found = self.blocks[block].instructions[..end]
+                    .iter()
+                    .rposition(begins);
+                if let Some(position) = found {
+                    break position;
+                }
+                // The arms of a conditional argument lie between the loan and
+                // the call. Blocks are numbered as they are made.
+                let Some(previous) = block.checked_sub(1) else {
+                    return;
+                };
+                crossed_block = true;
+                block = previous;
+                end = self.blocks[block].instructions.len();
+            };
+            chain.push((block, position));
+            end = position;
+            let parent = match &self.blocks[block].instructions[position] {
+                Instruction::BeginElementLoan { mutable: true, .. } => None,
+                Instruction::ReborrowElement {
+                    parent,
+                    mutable: true,
+                    ..
+                }
+                | Instruction::Reborrow {
+                    parent,
+                    mutable: true,
+                    ..
+                } => Some(parent.clone()),
+                _ => return,
+            };
+            match parent {
+                Some(parent) if self.contextual_element_loans.contains(&parent) => next = parent,
+                _ => break,
+            }
+        }
+        let (first_block, first) = *chain.last().expect("the loan begins somewhere");
+        // Nothing else was lent since: the loan stays where it is.
+        let lent_since = crossed_block
+            || self.blocks[first_block].instructions[first..]
+                .iter()
+                .enumerate()
+                .any(|(offset, instruction)| {
+                    !chain.contains(&(first_block, first + offset))
+                        && matches!(
+                            instruction,
+                            Instruction::BeginLoan { .. }
+                                | Instruction::BeginElementLoan { .. }
+                                | Instruction::Reborrow { .. }
+                                | Instruction::ReborrowElement { .. }
+                                | Instruction::BeginReturnedLoan { .. }
+                        )
+                });
+        if !lent_since {
+            return;
+        }
+        let names = chain
+            .iter()
+            .filter_map(
+                |&(block, position)| match &self.blocks[block].instructions[position] {
+                    Instruction::BeginElementLoan { loan, .. }
+                    | Instruction::ReborrowElement { loan, .. }
+                    | Instruction::Reborrow { loan, .. } => Some(loan.clone()),
+                    _ => None,
+                },
+            )
+            .collect::<BTreeSet<_>>();
+        // A loan something already used, as an earlier read of the same
+        // place does, cannot begin later.
+        let used = (first_block..self.blocks.len()).any(|block| {
+            let from = if block == first_block { first } else { 0 };
+            self.blocks[block].instructions[from..]
+                .iter()
+                .enumerate()
+                .any(|(offset, instruction)| {
+                    let mut places = Vec::new();
+                    instruction_place_mentions(instruction, &mut places);
+                    !chain.contains(&(block, from + offset))
+                        && places
+                            .iter()
+                            .any(|place| names.contains(place.split('.').next().unwrap_or(place)))
+                })
+        });
+        if used {
+            return;
+        }
+        // Chain positions run from last to first, so each removal leaves the
+        // positions still to remove alone.
+        let mut begins = chain
+            .into_iter()
+            .map(|(block, position)| self.blocks[block].instructions.remove(position))
+            .collect::<Vec<_>>();
+        begins.reverse();
+        self.blocks[self.current_block].instructions.extend(begins);
+    }
+
     /// Ends the hidden element loans taken since `before`. A caller uses it
     /// once a call's arguments are no longer needed: its result is a value
     /// that holds no view of the elements they lent.
@@ -30688,6 +31736,40 @@ impl<'a> Lowerer<'a> {
         for loan in loans.into_iter().rev() {
             self.end_contextual_element_loan(loan);
         }
+    }
+
+    /// Ends the hidden element loans that `value`, just lowered, took since
+    /// `before`, when a `match mut` is about to be written back: an element
+    /// of the arm's own binding, as in `return visit(items[0])`, would keep
+    /// the binding locked while the write back reads it. `value`, of type
+    /// `ty`, is read out first when it lies in such an element.
+    fn end_element_loans_before_writeback(
+        &mut self,
+        value: Operand,
+        before: &BTreeSet<String>,
+        ty: &Type,
+    ) -> Operand {
+        if self.match_writeback_stack.is_empty() || self.contextual_element_loans.is_subset(before)
+        {
+            return value;
+        }
+        let value = match value {
+            Operand::Place(place)
+                if self
+                    .contextual_element_loans
+                    .contains(place.split('.').next().unwrap_or(&place)) =>
+            {
+                let temp = self.new_typed_temp(ty.clone());
+                self.emit(Instruction::Assign {
+                    target: temp.clone(),
+                    value: Rvalue::Use(Operand::Place(place)),
+                });
+                self.move_place_for_type(temp, ty)
+            }
+            value => value,
+        };
+        self.end_contextual_element_loans_since(before);
+        value
     }
 
     /// Ends a hidden element loan at once instead of with its statement.
@@ -30895,6 +31977,7 @@ impl<'a> Lowerer<'a> {
                 projection,
                 mutable,
                 span,
+                proved: false,
             });
         } else {
             self.emit(Instruction::BeginElementLoan {
@@ -31012,6 +32095,7 @@ impl<'a> Lowerer<'a> {
                 self.view_sources.insert(parent.clone(), collection);
                 self.loan_source_names
                     .insert(parent.clone(), parent.clone());
+                self.contextual_element_loans.insert(parent.clone());
                 if let Some(scope) = self.loan_scopes.last_mut() {
                     scope.push(parent.clone());
                 }
@@ -32805,6 +33889,18 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// Whether `expr` is `object[index]` on a list or a dict.
+    fn is_collection_element_expr(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Group(inner) => self.is_collection_element_expr(inner),
+            ExprKind::Index { object, .. } => matches!(
+                self.infer_expr_type(object),
+                Some(Type::Named(name, _)) if matches!(name.as_str(), "list" | "dict")
+            ),
+            _ => false,
+        }
+    }
+
     fn render_addressable_place_expr_option(&self, expr: &Expr) -> Option<String> {
         match &expr.kind {
             ExprKind::Name(name)
@@ -32821,6 +33917,9 @@ impl<'a> Lowerer<'a> {
                 self.render_addressable_place_expr_option(object)
                     .map(|object| format!("{object}{narrowed}.{field}"))
             }
+            // An element of a list or dict is no field of it: it is read
+            // through the collection (ADR-0038).
+            ExprKind::Index { .. } if self.is_collection_element_expr(expr) => None,
             ExprKind::Index { object, index } => {
                 let ExprKind::Int(index) = index.kind else {
                     return None;
@@ -32880,6 +33979,19 @@ impl<'a> Lowerer<'a> {
             }
             instruction => instruction,
         };
+        if let Instruction::Assign {
+            value: Rvalue::Call { callee, args, .. },
+            ..
+        }
+        | Instruction::WriteLoan {
+            value: Rvalue::Call { callee, args, .. },
+            ..
+        } = &instruction
+        {
+            if !self.contextual_element_loans.is_empty() {
+                self.begin_lent_operands_last(callee, args);
+            }
+        }
         let match_writeback_flag = self.match_writeback_flag_for_instruction(&instruction);
         self.blocks[self.current_block]
             .instructions
@@ -33037,11 +34149,7 @@ impl<'a> Lowerer<'a> {
                 else_label: self.label(apply_block),
             });
             self.switch_to(apply_block);
-            let updated = self.materialize_pattern_writeback(&writeback);
-            self.emit(Instruction::Assign {
-                target: state.root.clone(),
-                value: Rvalue::Use(updated),
-            });
+            self.emit_pattern_writeback(&state.root, &writeback);
             self.terminate(Terminator::Goto(self.label(resume_block)));
             self.switch_to(resume_block);
         }
@@ -33053,7 +34161,7 @@ impl<'a> Lowerer<'a> {
         writeback_place: &str,
         writeback: &PatternWriteback,
         skip_place: &str,
-        end_loan: Option<&str>,
+        end_loans: &[String],
     ) {
         let writeback_block = self.new_block("match_writeback_apply");
         let skip_block = self.new_block("match_writeback_skip");
@@ -33064,23 +34172,15 @@ impl<'a> Lowerer<'a> {
         });
 
         self.switch_to(writeback_block);
-        let updated = self.materialize_pattern_writeback(writeback);
-        self.emit(Instruction::Assign {
-            target: writeback_place.to_string(),
-            value: Rvalue::Use(updated),
-        });
-        if let Some(loan) = end_loan {
-            self.emit(Instruction::EndLoan {
-                loan: loan.to_string(),
-            });
+        self.emit_pattern_writeback(writeback_place, writeback);
+        for loan in end_loans {
+            self.emit(Instruction::EndLoan { loan: loan.clone() });
         }
         self.terminate(Terminator::Goto(self.label(after_block)));
 
         self.switch_to(skip_block);
-        if let Some(loan) = end_loan {
-            self.emit(Instruction::EndLoan {
-                loan: loan.to_string(),
-            });
+        for loan in end_loans {
+            self.emit(Instruction::EndLoan { loan: loan.clone() });
         }
         self.terminate(Terminator::Goto(self.label(after_block)));
     }
@@ -33243,7 +34343,7 @@ impl<'a> Lowerer<'a> {
         with_stmt: &crate::ast::WithStmt,
         needed_after: &BTreeSet<String>,
     ) -> bool {
-        let ending_loans = self
+        let mut ending_loans = self
             .view_sources
             .keys()
             .filter(|loan| !needed_after.contains(*loan))
@@ -33261,6 +34361,7 @@ impl<'a> Lowerer<'a> {
             })
             .cloned()
             .collect::<BTreeSet<_>>();
+        self.keep_borrowed_loans(&mut ending_loans);
         let manager_ty = self.infer_expr_type(&with_stmt.value);
         let shape = manager_ty.as_ref().and_then(|ty| {
             let class_info = match ty {
@@ -33378,21 +34479,12 @@ impl<'a> Lowerer<'a> {
             });
         }
         self.with_stack.push(place.clone());
-        let mut body_endings = ending_loans
-            .iter()
-            .filter(|loan| {
-                let source_name = self
-                    .loan_source_names
-                    .get(*loan)
-                    .map(String::as_str)
-                    .unwrap_or(loan);
-                with_stmt
-                    .body
-                    .iter()
-                    .any(|stmt| crate::sema::stmt_references_name(stmt, source_name))
-            })
-            .cloned()
-            .collect::<BTreeSet<_>>();
+        let mut body_endings = self.branch_endings(&ending_loans, |name| {
+            with_stmt
+                .body
+                .iter()
+                .any(|stmt| crate::sema::stmt_references_name(stmt, name))
+        });
         self.end_loans_before_branch(&ending_loans, &body_endings);
         // The entry view ends after its last use in the body, and always
         // before the manager's exit runs.
@@ -33599,23 +34691,6 @@ fn lower_type_ref(type_ref: &crate::ast::TypeRef) -> Type {
             };
             Type::Named(name.to_string(), args.iter().map(lower_type_ref).collect())
         }
-    }
-}
-
-fn pattern_contains_binding(pattern: &Pattern) -> bool {
-    match pattern {
-        Pattern::Type(_) => true,
-        Pattern::Or(pattern) => pattern.alternatives.iter().any(pattern_contains_binding),
-        Pattern::Binding(_) => true,
-        Pattern::Variant(pattern) => pattern.subpatterns.iter().any(pattern_contains_binding),
-        Pattern::Tuple(pattern) => pattern.elements.iter().any(pattern_contains_binding),
-        Pattern::Sequence(pattern) => pattern.elements.iter().any(pattern_contains_binding),
-        Pattern::Class(pattern) => pattern
-            .fields
-            .iter()
-            .any(|field| pattern_contains_binding(&field.pattern)),
-        Pattern::Rest(pattern) => pattern.name.is_some(),
-        Pattern::Wildcard(_) | Pattern::Literal(_) => false,
     }
 }
 
@@ -33953,6 +35028,18 @@ fn lower_callable_type_ref(
             return_type: *return_type,
         })),
         _ => Type::named("Unknown"),
+    }
+}
+
+/// Whether a callable of type `ty` only borrows each of its arguments, so a
+/// list may lend it elements in place instead of copying them out.
+fn callback_borrows_arguments(ty: &Type) -> bool {
+    let borrows = |param: &FunctionParamContract| param.passing == ReceiverKind::Borrow;
+    match ty {
+        Type::Function { params, .. } => params.iter().all(borrows),
+        Type::Closure { params, .. } => params.iter().all(borrows),
+        Type::Callable(callable) => callable.params.iter().all(borrows),
+        _ => false,
     }
 }
 

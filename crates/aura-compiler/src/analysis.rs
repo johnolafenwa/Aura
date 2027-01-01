@@ -1779,10 +1779,9 @@ impl<'a> AnalysisBuilder<'a> {
                         let binding_ty = self
                             .infer_iterable_binding_type(&for_stmt.iterable, scope)
                             .unwrap_or(Type::Unit);
-                        self.insert_scope_target(
+                        self.insert_scope_target_exact(
                             &for_stmt.target,
                             &binding_ty,
-                            for_stmt.span.line,
                             "local",
                             scope,
                         );
@@ -2845,10 +2844,9 @@ impl<'a> AnalysisBuilder<'a> {
                 let binding_ty = self
                     .infer_iterable_binding_type(&for_stmt.iterable, scope)
                     .unwrap_or(Type::Unit);
-                self.bind_target_value(
+                self.bind_target_value_exact(
                     &for_stmt.target,
                     &binding_ty,
-                    for_stmt.span.line,
                     "local",
                     &mut body_scope,
                 );

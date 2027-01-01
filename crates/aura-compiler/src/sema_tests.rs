@@ -35215,3 +35215,194 @@ def main():
 "#;
     assert_eq!(crate::run_source(source).unwrap().stdout, "1\n");
 }
+
+#[test]
+fn places_held_by_a_match_or_an_element_view_are_refused_by_the_checker() {
+    // Each of these was accepted and then refused by the build.
+    let cases = [
+        (
+            r#"class Node:
+    leaves: list[int64]
+    n: int64
+
+def walk(node: mut Node):
+    view mut held = node
+    for index, leaf in enumerate(held.leaves):
+        node.n += leaf + index
+
+def main():
+    pass
+"#,
+            "while mutable view `held` remains live",
+        ),
+        (
+            r#"enum Kind:
+    Text(str)
+    Num(int64)
+
+class Node:
+    kind: Kind
+    n: int64
+
+def read_list(nodes: mut list[Node]):
+    match mut nodes[0].kind:
+        case Kind.Num(n):
+            n += len(nodes)
+        case _:
+            pass
+
+def main():
+    pass
+"#,
+            "cannot read or view `nodes` while `match mut` holds mutable access to `nodes[0].kind`",
+        ),
+        (
+            r#"enum Kind:
+    Text(str)
+    Num(int64)
+
+class Node:
+    kind: Kind
+    n: int64
+
+def view_element(nodes: mut list[Node], k: int64):
+    match mut nodes[k].kind:
+        case Kind.Num(n):
+            view node = nodes[1]
+            n += node.n
+        case _:
+            pass
+
+def main():
+    pass
+"#,
+            "cannot read or view `nodes[1]` while `match mut` holds mutable access to `nodes[?].kind`",
+        ),
+        (
+            r#"enum Kind:
+    Text(str)
+    Num(int64)
+
+class Node:
+    kind: Kind
+    n: int64
+
+def write_element(nodes: mut list[Node]):
+    match mut nodes[0].kind:
+        case Kind.Num(n):
+            nodes[0].kind = Kind.Num(n + 1)
+        case _:
+            pass
+
+def main():
+    pass
+"#,
+            "cannot mutate `nodes[0].kind` while `match mut` holds mutable access to `nodes[0].kind`",
+        ),
+        (
+            r#"class Leaf:
+    n: int64
+    opt: int64 | None
+
+def view_around(leaf: mut Leaf):
+    match mut leaf.opt:
+        case int64 as opt:
+            view whole = leaf
+            opt += whole.n
+        case None:
+            pass
+
+def main():
+    pass
+"#,
+            "cannot read or view `leaf` while `match mut` holds mutable access to `leaf.opt`",
+        ),
+        (
+            r#"class Leaf:
+    n: int64
+    opt: int64 | None
+
+def cleared(leaf: mut Leaf):
+    match mut leaf.opt:
+        case int64 as opt:
+            leaf.opt = None
+            opt += 1
+        case None:
+            pass
+
+def main():
+    pass
+"#,
+            "cannot mutate `leaf.opt` while `match mut` holds mutable access to `leaf.opt`",
+        ),
+        (
+            r#"class Cell:
+    n: int64
+
+    def add(mut self, k: int64):
+        self.n += k
+
+class Row:
+    cells: list[Cell]
+
+def write(rows: mut list[Row]):
+    view cell = rows[0].cells[1]
+    rows[0].cells[0].n = 1
+    print(cell.n)
+
+def main():
+    pass
+"#,
+            "cannot mutate `rows[0].cells[0].n` while shared view `cell` remains live",
+        ),
+        (
+            r#"class Cell:
+    n: int64
+
+    def add(mut self, k: int64):
+        self.n += k
+
+class Row:
+    cells: list[Cell]
+
+def second_view(rows: mut list[Row]):
+    view cell = rows[0].cells[1]
+    view mut other = rows[0].cells[0]
+    other.n = 1
+    print(cell.n)
+
+def main():
+    pass
+"#,
+            "cannot create mutable view of `rows[0].cells[0]` while shared loan held by `cell` remains live",
+        ),
+        (
+            r#"def second(table: dict[str, int64]):
+    view item = table[3]
+    print(item)
+
+def main():
+    pass
+"#,
+            "map keys must have type `str`, found `int64`",
+        ),
+        (
+            r#"def third(values: list[int64]):
+    view item = values[missing]
+    print(item)
+
+def main():
+    pass
+"#,
+            "unknown name `missing`",
+        ),
+    ];
+    for (source, expected) in cases {
+        let error = crate::check_source(source).expect_err(expected);
+        assert!(
+            error.message.contains(expected),
+            "expected `{expected}`, found `{}`",
+            error.message
+        );
+    }
+}

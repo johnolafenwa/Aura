@@ -146,11 +146,20 @@ fn a_lambda_in_a_trusted_body_shares_its_trust() {
 @trusted("the values are small")
 def doubled(values: list[int64]) -> int64:
     lazy = (v * 2 for v in values)
-    return sum(lazy)
+    return sum(lazy.collect())
 
 def tripled(values: list[int64]) -> int64:
     lazy = (v * 3 for v in values)
-    return sum(lazy)
+    return sum(lazy.collect())
+
+@trusted("the values are small")
+def stored_doubled(values: list[int64]) -> int64:
+    stored = (v * 2 for v in values)
+    return sum(stored)
+
+def stored_tripled(values: list[int64]) -> int64:
+    stored = (v * 3 for v in values)
+    return sum(stored)
 
 @trusted("the values are small")
 def fused_doubled(values: list[int64]) -> int64:
@@ -162,6 +171,8 @@ def fused_tripled(values: list[int64]) -> int64:
 def main():
     print(doubled([1, 2]))
     print(tripled([1, 2]))
+    print(stored_doubled([1, 2]))
+    print(stored_tripled([1, 2]))
     print(fused_doubled([1, 2]))
     print(fused_tripled([1, 2]))
 "#;
@@ -175,7 +186,11 @@ def main():
     };
     assert!(!open("doubled"), "{report:#?}");
     assert!(open("tripled::__lambda_"), "{report:#?}");
-    // The fused producer's overflow belongs to the enclosing function.
+    // A fused producer's overflow belongs to the enclosing function, also
+    // when a variable holds the generator first.
+    assert!(!open("stored_doubled"), "{report:#?}");
+    assert!(open("stored_tripled"), "{report:#?}");
+    assert!(!open("stored_tripled::__lambda_"), "{report:#?}");
     assert!(!open("fused_doubled"), "{report:#?}");
     assert!(
         report

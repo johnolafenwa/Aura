@@ -12608,6 +12608,8 @@ A local bound to a shared binding, as in `kept = message`, shares the value with
 `match mut` requires a mutable place as the scrutinee. It gives mutably borrowed payload bindings. It rebuilds the enum value and writes it back on normal arm exit, `return`, `break`, `continue`, and `try` propagation.
 
 - Overlapping nested mutable matches are rejected.
+- When the scrutinee is a list element, a dictionary entry, or a field inside one, an arm that binds a payload may not read or write the matched place or its collection. Use the binding.
+- `case T as name` over a union holds the member until the last use of `name`. After it, the arm may read or replace the place it matched.
 - A payload binding becomes stale if the exact matched place, its root, or an ancestor field is reassigned.
 - A write to a proven-disjoint sibling field keeps the binding valid.
 
@@ -14608,13 +14610,28 @@ def main():
   `list` read every item.
 - A second `for` clause reports `AU2232`. Write a generator function instead.
 
-For a direct call such as `sum(i * i for i in range(n) if i % 2 == 0)`,
-the compiler can evaluate the filters and the reduction in one loop. This
-also applies to `min`, `max`, `any`, and `all`. The loop can read a named
-list of numbers or booleans in place when the element and filters use only
-scalar expressions and immutable scalar captures. A stored generator keeps
-its snapshot. If a later element traps, that error still takes precedence
-over an overflow in `sum`.
+A generator expression written directly as the argument of `sum`, `min`,
+`max`, `any`, `all`, `list`, `sorted`, or `reversed` usually compiles to a
+plain loop, so it costs about as much as writing that loop. If a later
+element traps, that error still takes precedence over an overflow in `sum`.
+
+Two more forms usually compile to a plain loop, when every local the
+generator expression reads is one that nothing changes:
+
+- a `for` loop over a generator expression, as in `for v in (x * x for x in xs)`
+- a generator expression held in a variable that one `for` loop or one of the
+  builtins above reads, in the same block, as in `squares = (x * x for x in xs)`
+  followed by `sum(squares)`
+
+These forms keep the iterator, which costs more for each item:
+
+- a generator expression that reads a `mut` local the function changes
+- one stored in a variable with more than one use, or passed to another
+  function
+- one that reads an iterator, or a `range` whose step is not a positive
+  literal
+- one whose item cannot be cloned, such as `list(p for p in pairs)` over a
+  list of tuples that hold a `str`
 
 ## F-Strings
 
@@ -23652,10 +23669,20 @@ value is finite and exactly equal to its truncation.
 Signed zero follows the IEEE-754 sign rules. Subnormal inputs and results are
 kept. Aura does not enable flush-to-zero.
 
-Finite transcendental results come from the target's binary64 math library.
-Portable programs can rely on the classifications and identities in the table.
-The last bit of a finite approximation can differ between target and libm
-pairs.
+Aura brings its own math library, a port of musl's, and does not call the
+system's. So a function returns the same number on every platform Aura
+supports, in `aura run` and in `aura build`, down to the last bit. The same
+holds for `**` on floats and for the methods of `numbers.Complex`. Two things
+can differ:
+
+- The sign and payload bits of a NaN that an operation makes. No function of
+  this module shows them, except `math.copysign` with a NaN as its `sign`.
+- The last bit of a result between two releases of Aura, when a release
+  updates the library.
+
+Most of these results are within one unit in the last place, not correctly
+rounded. `math.sqrt`, `math.floor`, `math.ceil` and `math.trunc` are exact or
+correctly rounded.
 
 ## Float Contracts
 
@@ -23750,8 +23777,7 @@ the [Numbers Module](/manual/numbers). The integer functions do not widen: a res
 `AU4002`. The logarithm functions take one value and have no alternate-base
 form.
 
-The final bits of finite transcendental results can differ across target and
-libm pairs. The host's rendering around an `AU4001` or `AU4002` failure
+The host's rendering around an `AU4001` or `AU4002` failure
 follows the general runtime diagnostic rules.
 
 ## Status
@@ -25879,6 +25905,7 @@ Views follow these access and overlap rules:
 - Ancestors overlap descendants. Distinct fixed fields and tuple positions are disjoint.
 - Two element or entry views of one collection are disjoint only when both selectors are literals of different values. A selector read from a variable overlaps every element.
 - A structural mutation of the collection overlaps every element view.
+- An element of a collection that is itself inside an element is tracked with its whole collection. Lending `rows[0].cells[1]` to a `mut` parameter, a mutating method, or a mutable view overlaps every view of `rows[0].cells`.
 
 Literal selectors with different values give disjoint element views:
 
@@ -26089,6 +26116,8 @@ match result:
 
 Under `match mut`, mutations are written back by reconstructing the enum on normal arm exit, `return`, `break`, `continue`, and `try` propagation. A nested mutable match cannot overlap an already active mutable match. Reassigning the exact scrutinee, its root, or an ancestor field invalidates payload bindings tied to the old value. A write to a proven-disjoint sibling field does not invalidate them.
 
+When the place is a list element or a dictionary entry, or a field inside one, an arm that binds a payload holds the element until the arm ends. The arm uses the element through its binding. Reading, viewing, or writing the matched place there, or the collection as a whole, reports `AU3002`. Another field of the element, such as `nodes[0].n` in `match mut nodes[0].kind:`, stays readable. An arm that binds nothing holds nothing.
+
 Tuple patterns follow a smaller rule:
 
 - `match own` on a tuple consumes the whole non-copy scrutinee and gives owned leaf bindings.
@@ -26102,6 +26131,7 @@ Payload bindings are arm-local and cannot shadow a visible binding. [Enums And P
 The loop form sets the mode for `list` and `set` iteration:
 
 - Bare iteration retains the collection and yields shared-borrowed non-copy elements. The selected place is frozen against overlapping mutation for the loop body.
+- A view that names the collection, as `held` does in `for value in held.items:`, stays live until the loop ends. A view that only makes the value the loop walks, as in `for key, value in held.table.items():`, ends before the body.
 - `for value in own collection` moves the collection once into a loop-private source and yields owned elements. Reinitializing the consumed source binding in the body cannot switch or truncate the active iteration.
 - `for value in mut values` requires a mutable list place and yields mutable-borrowed elements.
 
@@ -28153,6 +28183,43 @@ an element loan no longer allocate a result either.
 | `sql_engine` | 683,934 | 552,398 | 1,412.2M | 1,375.5M |
 | All 30 programs | 1,886,045 | 1,523,899 | | |
 
+### Float Math And 128-Bit Integers Stay In Registers
+
+A native build passes the arguments of a `math` function as plain numbers and
+gets a plain number back. `math.sqrt`, `math.floor`, `math.ceil`, `math.trunc`,
+`math.copysign`, `math.is_nan`, `math.is_inf` and `math.is_finite` become a few
+machine instructions with no call. `**` on numbers and the methods of
+`numbers.Complex` gain in the same way. The results are the same as before, to
+the last bit.
+
+An `int128` or `uint128` lives in two registers. Every checked operation
+stays checked and stops the program with the same message. A value still gets a
+box where the runtime needs one: in a list, a dictionary, a task or `print`.
+
+Times in nanoseconds for one operation, on a 4-core Linux x86-64 container on
+31 December 2026:
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| `math.sqrt` | 118 | 5 |
+| `math.sin` | 124 | 7 |
+| `math.exp` | 129 | 14 |
+| `math.log` | 119 | 7 |
+| `math.hypot` | 182 | 15 |
+| `math.floor` and `math.ceil` | 255 | 2 |
+| `float64 ** float64` | 112 | 10 |
+| `int64 ** int64` | 147 | 3 |
+| `Complex.abs` | 260 | 17 |
+| `Complex.exp` | 497 | 20 |
+| `Complex.sqrt` | 829 | 25 |
+| `Complex.pow` | 1,212 | 80 |
+| `uint128 +` | 230 or more | 1 |
+| `int128 * %` | 230 or more | 12 |
+
+These are single measurements to show the size of the change, not
+qualified reports. The wrapping and saturating methods of the 128-bit types
+still use boxes.
+
 ### Lookup Keys, Callbacks, And Union Strings Take No Reference
 
 A dictionary lookup such as `match table.lookup(key)` reads its key where
@@ -28240,6 +28307,14 @@ two tasks was shared and locked. A constant still cannot change: code
 that wants to change one copies it first, as before. A probe that reads
 list and `dict` constants in loops, in the main task and in two worker
 tasks, runs 14.2M instructions instead of 47.8M.
+
+When the compiler worked the constant out at build time, a function that reads
+it in a loop reads it once, where the function begins. The loop then indexes it
+like a list held in a local. A CRC-32 with its table in a constant takes 2.1 ns
+a byte instead of 4.4. This covers a `list`, `dict`, `set`, `str` or tuple of
+scalars that the loop indexes or calls methods on. A constant whose code runs
+as the program starts, for example because it prints or reads a file, is still
+asked for in each pass.
 
 ### Values Stay In Their Layouts
 
@@ -33765,7 +33840,7 @@ nothing about its result.
 
 ### Library Functions Written in Aura
 
-122 library functions in 16 modules.
+123 library functions in 16 modules.
 
 ::: details collections: 23
 
@@ -33797,11 +33872,12 @@ nothing about its result.
 
 :::
 
-::: details csv: 5
+::: details csv: 6
 
 | Function | Why it is trusted |
 | --- | --- |
 | `decode_field` | `str.from_bytes` reports an invalid UTF-8 index inside `field`, so each position is in range, and line and column count bytes of one input, far below 2^63 |
+| `scan_record` | `at` only grows and each read of `data` is behind a test against `size`; the byte after a field was tested when the field ended |
 | `Reader.read_byte` | `fs.File.read_chunk` returns `None` at the end of the file and a non-empty chunk otherwise, so the offset is inside the chunk at the read |
 | `Reader.record` | line, column and the record's byte count grow by one per byte read from one input, so they stay far below 2^63 |
 | `format_record` | size counts the output bytes and stops at the 64 MiB limit, so the sums and concatenations stay far below the integer and string limits |
@@ -35276,10 +35352,16 @@ def main():
 ```
 
 Without the second invariant, `total += i` cannot be proved: nothing would
-bound `total` in a later iteration. Two facts need no invariant: a local the
-loop never assigns keeps its value, and a counter the loop only steps up
-(`i += 1`) or only steps down stays on its side of its entry value. That
-covers indexes such as `for i in range(len(xs))` and `while i < len(xs)`.
+bound `total` in a later iteration. Three facts need no invariant:
+
+- A local the loop never assigns keeps its value.
+- A counter the loop only steps up (`i += 1`) or only steps down stays on its
+  side of its entry value. That covers indexes such as
+  `for i in range(len(xs))` and `while i < len(xs)`.
+- A list keeps its length when the loop only writes its elements, as `xs[i] = v`
+  does. With `a[i][j] = v`, `a` and each of its rows keep their lengths. A loop
+  that replaces, swaps or resizes rows needs an invariant such as
+  `forall(row in a, len(row) == n)`.
 
 A `decreases` measure is proved to stay at least 0 and to get smaller in
 every iteration, which proves that the loop ends. On a function, it is

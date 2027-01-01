@@ -2160,10 +2160,11 @@ fn exported_namespace(path: &[String], program: &Program) -> ModuleNamespace {
                 )
             })
             .collect(),
+        // Every constant a name in the module can mean, its own and those
+        // `from` imports bring in, as for functions and classes below.
         all_constants: program
             .constants
             .iter()
-            .filter(|(_, info)| info.module_name == program.module_name)
             .map(|(name, info)| {
                 (
                     name.clone(),

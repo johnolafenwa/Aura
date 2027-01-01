@@ -225,6 +225,14 @@ impl PlacePath {
         self.root == other.root && self.projections.overlaps(&other.projections)
     }
 
+    /// The first `depth` projections of the path.
+    pub(super) fn prefix(&self, depth: usize) -> Self {
+        Self {
+            root: self.root.clone(),
+            projections: ProjectionPath(self.projections.0[..depth].to_vec()),
+        }
+    }
+
     pub(super) fn is_root(&self) -> bool {
         self.projections.0.is_empty()
     }
@@ -292,10 +300,7 @@ impl<'a> FunctionChecker<'a> {
             // A projection through a union place follows the member a live
             // `is None` fact proves for that prefix.
             if matches!(ty, Type::Union(_)) {
-                let prefix = PlacePath {
-                    root: path.root.clone(),
-                    projections: ProjectionPath(path.projections.0[..depth].to_vec()),
-                };
+                let prefix = path.prefix(depth);
                 if let Some(member) = Self::proven_member_at(&prefix, locals) {
                     ty = member;
                 }

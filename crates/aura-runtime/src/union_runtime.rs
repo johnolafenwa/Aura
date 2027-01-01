@@ -16,6 +16,7 @@
 //! member that the instruction's union cannot admit is rejected, so forged or
 //! mismatched MIR still fails closed.
 
+use crate::native_runtime::UnionPayload;
 use crate::runtime_value::{UnionValue, Value};
 use aura_core::types::{Type, UnionType};
 use std::sync::Arc;
@@ -248,7 +249,7 @@ pub fn plan_union_alignment(
     };
     let payload_is_trait_object = match value {
         Value::TraitObject(_) => true,
-        Value::Union(union) => matches!(union.payload, Value::TraitObject(_)),
+        Value::Union(union) => matches!(*union.payload, Value::TraitObject(_)),
         _ => false,
     };
     let index = if payload_is_trait_object && !is_erased_trait_object(&active) {
@@ -374,7 +375,7 @@ pub fn inject_union_member(
 pub fn inject_shared_union_member(
     target: &Arc<Type>,
     member_index: usize,
-    payload: Value,
+    payload: impl Into<UnionPayload>,
 ) -> Result<Value, String> {
     let Type::Union(union) = &**target else {
         return Err("union injection requires a union type".to_string());
@@ -386,16 +387,17 @@ fn inject_into(
     target: &UnionType,
     shared: Option<&Arc<Type>>,
     member_index: usize,
-    payload: Value,
+    payload: impl Into<UnionPayload>,
 ) -> Result<Value, String> {
+    let payload = payload.into();
     let Some(member) = target.members.get(member_index) else {
         return Err("union injection member index is out of range".to_string());
     };
-    if let Value::Union(_) = &payload {
+    if let Value::Union(_) = &*payload {
         if !is_type_param(member) {
             return Err("union injection cannot nest a union inside a concrete member".to_string());
         }
-        let mut flattened = payload;
+        let mut flattened = payload.into_value();
         align_to(&mut flattened, target, shared, "union injection")?;
         return Ok(flattened);
     }
@@ -448,7 +450,7 @@ pub fn coerce_union_boundary(value: Value, expected: &Type) -> Value {
                         concrete_member_index(own, other) == Some(union.member_index)
                     }
                     _ => {
-                        if matches!(union.payload, Value::TraitObject(_))
+                        if matches!(*union.payload, Value::TraitObject(_))
                             && !is_erased_trait_object(other)
                         {
                             false
@@ -459,7 +461,7 @@ pub fn coerce_union_boundary(value: Value, expected: &Type) -> Value {
                     }
                 };
                 if unwrap {
-                    union.payload
+                    union.payload.into_value()
                 } else {
                     Value::Union(union)
                 }

@@ -1,0 +1,72 @@
+# A loop that reads a compiled constant reads it once. The values, the
+# failures, and the order of effects stay those of a read in each pass.
+
+
+def make_table() -> list[uint32]:
+    mut table: list[uint32] = []
+    for byte in range(256):
+        mut value = byte as uint32
+        for _ in range(8):
+            if value & 1 == 1:
+                value = (value >> 1) ^ 0xEDB88320
+            else:
+                value = value >> 1
+        table.append(value)
+    return table
+
+
+TABLE: list[uint32] = make_table()
+NAMES: list[str] = ["alpha", "beta"]
+LIMITS: dict[str, int64] = {"alpha": 1, "beta": 20}
+SEEN: set[int64] = {3, 5}
+PAIR: (int64, int64) = (3, 4)
+WORD: str = "abc"
+GRID: list[list[int64]] = [[1, 2], [3, 4]]
+
+
+def crc32(data: Span[uint8], seed: uint32) -> uint32:
+    mut state = seed ^ 0xFFFFFFFF
+    for byte in data:
+        state = (state >> 8) ^ TABLE[((state ^ (byte as uint32)) & 0xFF) as int64]
+    return state ^ 0xFFFFFFFF
+
+
+def lookups(n: int64) -> int64:
+    mut total = 0
+    for i in range(n):
+        for name in NAMES:
+            total += LIMITS[name] + len(name)
+        if i in SEEN:
+            total += PAIR[0] * 1000
+        total += PAIR[1] + len(WORD)
+        total += GRID[i % 2][1]
+    return total
+
+
+def copies(n: int64) -> list[str]:
+    mut out: list[str] = []
+    for i in range(n):
+        mut names = NAMES.copy()
+        names.append(f"{i}")
+        out.append(names[i % 3].clone())
+    return out
+
+
+def past_the_end(n: int64) -> int64:
+    mut total = 0
+    for i in range(n):
+        print(i)
+        total += LIMITS[NAMES[i]]
+    return total
+
+
+def main():
+    mut data: list[uint8] = []
+    for byte in "123456789".to_bytes():
+        data.append(byte)
+    print(crc32(data, 0) == 0xCBF43926)
+    print(lookups(0))
+    print(lookups(7))
+    print(copies(5))
+    print(NAMES)
+    print(past_the_end(2))

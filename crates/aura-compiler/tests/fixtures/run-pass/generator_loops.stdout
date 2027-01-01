@@ -1,0 +1,13 @@
+[pear, fig, banana, kiwi]
+[pear, banana, kiwi]
+[pear!, banana!, kiwi!]
+[3, 4, 4, 6]
+[banana, fig, kiwi, pear]
+[pear, kiwi, fig, banana]
+[kiwi, banana, fig, pear]
+14
+8.5
+banana
+pear4
+true
+false

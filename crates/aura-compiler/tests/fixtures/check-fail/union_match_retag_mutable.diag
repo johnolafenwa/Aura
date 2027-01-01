@@ -1,5 +1,6 @@
-error[AU3002]: cannot use pattern binding `number` after reassigning match scrutinee `value`
- --> crates/aura-compiler/tests/fixtures/check-fail/union_match_retag_mutable.au:6:19
+error[AU3002]: cannot mutate `value` while `match mut` holds mutable access to `value`
+ --> crates/aura-compiler/tests/fixtures/check-fail/union_match_retag_mutable.au:5:13
   |
-6 |             print(number)
-  |                   ^
+5 |             value = "changed"
+  |             ^
+  = help: mutate through the selected mutable pattern binding, or wait until the match arm ends

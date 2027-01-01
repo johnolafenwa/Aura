@@ -1,0 +1,99 @@
+# A union keeps an object it holds in a box. Matches and calls that only read
+# it use that box where it lies, and every change is seen exactly where the
+# language says it is.
+
+class Node:
+    score: int64
+    names: list[str]
+    left: indirect Node | None
+    right: indirect Node | None
+
+    def label(self, index: int64) -> str:
+        return f"{self.names[index]}{self.score}"
+
+    def rename(mut self, name: own str) -> None:
+        self.names.append(name)
+        self.score += 100
+
+class Choice:
+    held: Node | list[int64] | str | int64 | None
+    other: Node | None
+
+    def describe(self) -> str:
+        match self.held:
+            case Node as node:
+                return f"node {node.score} {node.label(0)} {node.names.len()}"
+            case list[int64] as items:
+                return f"list {items.len()} {items[0]}"
+            case str as text:
+                return f"text {text}"
+            case int64 as number:
+                return f"number {number}"
+            case None:
+                return "none"
+
+    def replace(mut self, score: int64) -> str:
+        mut before = "none"
+        match self.other:
+            case Node as node:
+                before = node.label(0)
+            case None:
+                pass
+        self.other = leaf(score)
+        return before
+
+def leaf(score: int64) -> Node:
+    return Node(score=score, names=[f"n{score}-"], left=None, right=None)
+
+def build(low: int64, high: int64) -> Node | None:
+    if low >= high:
+        return None
+    mid = (low + high) // 2
+    return Node(score=mid, names=[f"n{mid}-"], left=build(low, mid), right=build(mid + 1, high))
+
+def find(tree: Node | None, score: int64) -> str:
+    match tree:
+        case Node as node:
+            if node.score == score:
+                return node.label(0)
+            if score < node.score:
+                return find(node.left, score)
+            return find(node.right, score)
+        case None:
+            return "missing"
+
+def total(tree: Node | None) -> int64:
+    match tree:
+        case Node as node:
+            return node.score + total(node.left) + total(node.right)
+        case None:
+            return 0
+
+def main():
+    mut tree = build(0, 20)
+    print(f"{find(tree, 0)} {find(tree, 7)} {find(tree, 19)} {find(tree, 20)} {total(tree)}")
+
+    mut choices = [
+        Choice(held=leaf(1), other=build(0, 3)),
+        Choice(held=[7, 8, 9], other=None),
+        Choice(held="words", other=leaf(5)),
+        Choice(held=42, other=None),
+        Choice(held=None, other=None),
+    ]
+    for choice in choices:
+        print(f"{choice.describe()} {total(choice.other)}")
+    mut first = Choice(held=leaf(3), other=leaf(4))
+    print(f"{first.replace(50)} {first.replace(60)} {total(first.other)} {first.describe()}")
+    first.held = "changed"
+    print(first.describe())
+    match mut first.other:
+        case Node as node:
+            node.rename("extra")
+        case None:
+            pass
+    match first.other:
+        case Node as node:
+            print(f"{node.score} {node.names}")
+        case None:
+            print("none")
+    print(f"{find(first.other, 160)} {total(first.other)}")

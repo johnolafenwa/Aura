@@ -581,7 +581,7 @@ impl InstanceElements {
 }
 
 /// The value of an instance whose fields `typed` holds.
-fn instance_value(layout: &'static ClassLayout, typed: TypedFields) -> Value {
+pub(crate) fn instance_value(layout: &'static ClassLayout, typed: TypedFields) -> Value {
     Value::Instance(InstanceValue {
         class_name: layout.runtime_name(),
         fields: InstanceFields::Typed(typed),
@@ -1448,6 +1448,16 @@ impl ListElements {
             Self::Values(values) => values,
             _ => unreachable!("the list was moved to the value form"),
         }
+    }
+
+    /// Whether the elements are scalars or plain records kept in place,
+    /// which hold no box: copying one out and storing it back changes
+    /// nothing else.
+    pub fn keeps_plain_elements(&self) -> bool {
+        !matches!(
+            self,
+            Self::Values(_) | Self::Texts(_) | Self::Boxes(_) | Self::Instances(_)
+        )
     }
 
     /// Element `index`, to edit inside it. A scalar or typed list moves to

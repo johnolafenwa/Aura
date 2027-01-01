@@ -109,6 +109,7 @@ fn a_tested_key_is_also_an_element_slot_candidate() {
         |_| true,
         |_| Vec::new(),
         &std::collections::HashMap::new(),
+        |_| false,
     );
     let key = tests.keys().next().expect("one test");
     assert_eq!(slots.lists.get(key).map(String::as_str), Some("keys"));

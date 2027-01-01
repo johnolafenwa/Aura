@@ -63,39 +63,54 @@ struct Walk {
 
 impl<'a> Exec<'a> {
     /// Whether a value of type `ty` can hold an object of a class with
-    /// invariants where the encoding models one.
+    /// invariants where the encoding models one, at most `fuel` types deep.
+    /// Each type is looked into once, at its least depth, so an enum with
+    /// many recursive variants costs one step per variant and not one per
+    /// path through them.
     fn holds_objects(&self, ty: &Type, fuel: usize) -> bool {
-        let Some(fuel) = fuel.checked_sub(1) else {
-            return false;
-        };
-        match ty {
-            Type::Tuple(items) => items.iter().any(|item| self.holds_objects(item, fuel)),
-            Type::Union(union) => union
-                .members
-                .iter()
-                .any(|member| self.holds_objects(member, fuel)),
-            Type::Named(name, args) if name == "list" && args.len() == 1 => {
-                self.holds_objects(&args[0], fuel)
-            }
-            Type::Named(name, args) if name == "dict" && args.len() == 2 => {
-                self.holds_objects(&args[1], fuel)
-            }
-            Type::Named(name, args) => {
-                if let Some(fields) = self.cx.class_fields(name, args) {
-                    return self.has_invariant(name)
-                        || fields
-                            .iter()
-                            .any(|(_, field)| self.holds_objects(field, fuel));
+        let mut seen = vec![ty.clone()];
+        let mut level = 0;
+        for _ in 0..fuel {
+            let end = seen.len();
+            for index in level..end {
+                let inside = match &seen[index] {
+                    Type::Tuple(items) => items.clone(),
+                    Type::Union(union) => union.members.clone(),
+                    Type::Named(name, args) if name == "list" && args.len() == 1 => {
+                        vec![args[0].clone()]
+                    }
+                    Type::Named(name, args) if name == "dict" && args.len() == 2 => {
+                        vec![args[1].clone()]
+                    }
+                    Type::Named(name, args) => {
+                        if let Some(fields) = self.cx.class_fields(name, args) {
+                            if self.has_invariant(name) {
+                                return true;
+                            }
+                            fields.into_iter().map(|(_, field)| field).collect()
+                        } else {
+                            self.cx
+                                .enum_variants(name, args)
+                                .into_iter()
+                                .flatten()
+                                .flat_map(|(_, payloads)| payloads)
+                                .collect()
+                        }
+                    }
+                    _ => Vec::new(),
+                };
+                for ty in inside {
+                    if !seen.contains(&ty) {
+                        seen.push(ty);
+                    }
                 }
-                self.cx.enum_variants(name, args).is_some_and(|variants| {
-                    variants
-                        .iter()
-                        .flat_map(|(_, payloads)| payloads)
-                        .any(|payload| self.holds_objects(payload, fuel))
-                })
             }
-            _ => false,
+            if seen.len() == end {
+                return false;
+            }
+            level = end;
         }
+        false
     }
 
     fn has_invariant(&self, class: &str) -> bool {

@@ -398,3 +398,43 @@ fn every_library_function_without_a_contract_says_why() {
         }
     }
 }
+
+/// Runs a fixture in the interpreter, and compiles it.
+fn runs_and_compiles(source: &str, expected: &str) {
+    let output = crate::run_source(source).expect("the fixture runs");
+    assert_eq!(output.stdout, expected.replace("\r\n", "\n"));
+    let module = crate::lower_source_to_mir(source).expect("the fixture lowers");
+    crate::emit_host_native_object(&module).expect("the fixture compiles");
+}
+
+#[test]
+fn derived_codecs_read_every_type_from_the_parts_of_a_document() {
+    runs_and_compiles(
+        include_str!("../tests/fixtures/run-pass/json_codec_direct_parts.au"),
+        include_str!("../tests/fixtures/run-pass/json_codec_direct_parts.stdout"),
+    );
+}
+
+#[test]
+fn lockstep_loops_bind_their_targets_without_a_tuple() {
+    runs_and_compiles(
+        include_str!("../tests/fixtures/run-pass/lockstep_loop_forms.au"),
+        include_str!("../tests/fixtures/run-pass/lockstep_loop_forms.stdout"),
+    );
+}
+
+#[test]
+fn span_positions_are_worked_out_in_place() {
+    for (source, expected) in [
+        (
+            include_str!("../tests/fixtures/run-pass/span_view_params_and_elements.au"),
+            include_str!("../tests/fixtures/run-pass/span_view_params_and_elements.stdout"),
+        ),
+        (
+            include_str!("../tests/fixtures/run-pass/span_view_basics.au"),
+            include_str!("../tests/fixtures/run-pass/span_view_basics.stdout"),
+        ),
+    ] {
+        runs_and_compiles(source, expected);
+    }
+}
