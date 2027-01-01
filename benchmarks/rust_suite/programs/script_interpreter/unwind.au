@@ -1,0 +1,63 @@
+# Abrupt statement completion. Only throws and faults can be caught,
+# and only return can cross a function boundary as a success.
+import values
+from heap import Heap
+from values import Exit, Value
+
+
+public def break_requested(reason: Exit) -> bool:
+    match reason:
+        case Exit.Break:
+            return true
+        case _:
+            return false
+
+
+public def continue_requested(reason: Exit) -> bool:
+    match reason:
+        case Exit.Continue:
+            return true
+        case _:
+            return false
+
+
+public def catchable(reason: Exit) -> bool:
+    match reason:
+        case Exit.Throw(_):
+            return true
+        case Exit.Fault(_):
+            return true
+        case _:
+            return false
+
+
+public def caught(reason: Exit) -> Value:
+    match reason:
+        case Exit.Throw(value):
+            return values.duplicate(value)
+        case Exit.Fault(code):
+            return Value.Text(code.clone())
+        case _:
+            return Value.Undefined
+
+
+public def returned(reason: own Exit) -> Result[Value, Exit]:
+    match own reason:
+        case Exit.Return(value):
+            return Result.Ok(value)
+        case Exit.Throw(value):
+            return Result.Err(Exit.Throw(value))
+        case Exit.Fault(code):
+            return Result.Err(Exit.Fault(code))
+        case _:
+            return Result.Err(Exit.Fault("control"))
+
+
+public def report(storage: Heap, reason: Exit) -> str:
+    match reason:
+        case Exit.Throw(value):
+            return "throw " + storage.text(value)
+        case Exit.Fault(code):
+            return "error " + code
+        case _:
+            return "error control"

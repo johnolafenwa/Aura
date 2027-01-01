@@ -3396,6 +3396,39 @@
           "licence": "MIT"
         }
       }
+    },
+    "script_interpreter": {
+      "tier": "application",
+      "category": "interpreters",
+      "threads": "one",
+      "hot_code": "aura",
+      "sizes": {
+        "check": [
+          "3"
+        ],
+        "small": [
+          "12"
+        ],
+        "medium": [
+          "384"
+        ],
+        "large": [
+          "4096"
+        ]
+      },
+      "expected": "script_interpreter rounds=3 fees=3150 tips=82 minutes=444 rush=17 checksum=579314318",
+      "rust": {
+        "ordinary": {
+          "bin": "script_interpreter_ordinary",
+          "source": "Written here from SPEC.md, the same methods as the Aura version",
+          "licence": "MIT"
+        },
+        "expert": {
+          "bin": "script_interpreter_expert",
+          "source": "Written here from SPEC.md, contiguous binding arenas, resolved slots and direct property access",
+          "licence": "MIT"
+        }
+      }
     }
   }
 }

@@ -1,0 +1,47 @@
+# DeskScript Math functions share the same strict argument count and
+# numeric conversion rules as arithmetic expressions.
+import operators
+import values
+from values import Exit, Value
+
+
+def extreme(args: list[Value], smallest: bool) -> Result[int64, Exit]:
+    try values.arity(args, 1, -1)
+    mut candidate = try values.numeric(args[0])
+    for i in range(1, len(args)):
+        number = try values.numeric(args[i])
+        if smallest:
+            candidate = min(candidate, number)
+        else:
+            candidate = max(candidate, number)
+    return Result.Ok(candidate)
+
+
+def exponent(args: list[Value]) -> Result[int64, Exit]:
+    try values.arity(args, 2, 2)
+    number = try values.numeric(args[0])
+    power = try values.numeric(args[1])
+    return operators.power(number, power)
+
+
+def single(name: str, args: list[Value]) -> Result[int64, Exit]:
+    try values.arity(args, 1, 1)
+    argument = try values.numeric(args[0])
+    if name == "Math.sign":
+        return Result.Ok(operators.sign(argument))
+    if name == "Math.abs":
+        return Result.Ok(abs(argument))
+    return operators.root(argument)
+
+
+public def invoke(name: str, args: list[Value]) -> Result[Value, Exit]:
+    if name == "Math.min" or name == "Math.max":
+        best = try extreme(args, name == "Math.min")
+        return Result.Ok(Value.Number(best))
+    if name == "Math.pow":
+        powered = try exponent(args)
+        return Result.Ok(Value.Number(powered))
+    if name == "Math.abs" or name == "Math.sign" or name == "Math.sqrt":
+        number = try single(name, args)
+        return Result.Ok(Value.Number(number))
+    return Result.Err(Exit.Fault("type"))

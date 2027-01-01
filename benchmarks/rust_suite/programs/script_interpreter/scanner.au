@@ -1,0 +1,235 @@
+# Tokenize the whole file before parsing any statement.
+import ascii
+
+
+public enum Kind:
+    End
+    Name
+    Keyword
+    Number
+    Text
+    Symbol
+
+
+public class Token:
+    public kind: Kind
+    public text: str
+    public number: int64
+
+
+KEYWORDS = [
+    "let",
+    "const",
+    "function",
+    "return",
+    "if",
+    "else",
+    "while",
+    "do",
+    "for",
+    "of",
+    "in",
+    "break",
+    "continue",
+    "switch",
+    "case",
+    "default",
+    "throw",
+    "try",
+    "catch",
+    "finally",
+    "typeof",
+    "void",
+    "delete",
+    "true",
+    "false",
+    "null",
+    "undefined",
+    "this",
+]
+
+TRIPLES = ["...", "===", "!==", "**=", "<<=", ">>="]
+
+PAIRS = [
+    "==",
+    "!=",
+    "<=",
+    ">=",
+    "<<",
+    ">>",
+    "**",
+    "||",
+    "&&",
+    "??",
+    "?.",
+    "++",
+    "--",
+    "+=",
+    "-=",
+    "*=",
+    "/=",
+    "%=",
+    "&=",
+    "|=",
+    "^=",
+]
+
+SINGLES = "(){}[];,.?:+-*/%&|^!~=<>"
+
+SLASH: int64 = 47
+STAR: int64 = 42
+BACKSLASH: int64 = 92
+SINGLE_QUOTE: int64 = 39
+DOUBLE_QUOTE: int64 = 34
+
+
+def token(kind: Kind, text: own str) -> Token:
+    return Token(kind=kind, text=text, number=0)
+
+
+class Scanner:
+    source: str
+    pos: int64
+
+    def peek(self, ahead: int64 = 0) -> int64:
+        at = self.pos + ahead
+        if at >= len(self.source):
+            return -1
+        return ord(self.source[at])
+
+    def skip_line(mut self):
+        self.pos += 2
+        while self.pos < len(self.source):
+            code = self.peek()
+            if code == 10 or code == 13:
+                break
+            self.pos += 1
+
+    def skip_block(mut self) -> Result[None, str]:
+        self.pos += 2
+        while self.pos < len(self.source):
+            if self.peek() == STAR and self.peek(1) == SLASH:
+                self.pos += 2
+                return Result.Ok(None)
+            self.pos += 1
+        return Result.Err("syntax")
+
+    def skip_layout(mut self) -> Result[None, str]:
+        while self.pos < len(self.source):
+            code = self.peek()
+            if ascii.space(code):
+                self.pos += 1
+            elif code == SLASH and self.peek(1) == SLASH:
+                self.skip_line()
+            elif code == SLASH and self.peek(1) == STAR:
+                try self.skip_block()
+            else:
+                break
+        return Result.Ok(None)
+
+    def identifier(mut self) -> Token:
+        start = self.pos
+        while ascii.name_part(self.peek()):
+            self.pos += 1
+        word = self.source[start:self.pos]
+        if ascii.contains(KEYWORDS, word):
+            return token(Kind.Keyword, word)
+        return token(Kind.Name, word)
+
+    def number(mut self) -> Result[Token, str]:
+        mut radix = 10
+        if self.peek() == 48 and (self.peek(1) == 120 or self.peek(1) == 88):
+            self.pos += 2
+            radix = 16
+        start = self.pos
+        mut value = 0
+        while self.pos < len(self.source):
+            part = ascii.value(self.peek())
+            if part < 0 or part >= radix:
+                break
+            value = value * radix + part
+            if value >= 1000000000000000:
+                return Result.Err("syntax")
+            self.pos += 1
+        if self.pos == start or ascii.name_start(self.peek()):
+            return Result.Err("syntax")
+        return Result.Ok(Token(kind=Kind.Number, text=f"{value}", number=value))
+
+    def escaped(mut self) -> Result[str, str]:
+        letter = self.peek()
+        self.pos += 1
+        if letter == 120:
+            code = ascii.hex(self.source, self.pos, 2)
+            if code < 0:
+                return Result.Err("syntax")
+            self.pos += 2
+            return Result.Ok(chr(code))
+        if letter == SINGLE_QUOTE:
+            return Result.Ok(chr(letter))
+        code = ascii.escape(letter)
+        if code < 0:
+            return Result.Err("syntax")
+        return Result.Ok(chr(code))
+
+    def quoted(mut self) -> Result[Token, str]:
+        quote = self.peek()
+        self.pos += 1
+        mut chunks: list[str] = []
+        mut start = self.pos
+        while self.pos < len(self.source):
+            code = self.peek()
+            if code == 10 or code == 13:
+                return Result.Err("syntax")
+            if code == quote:
+                chunks.append(self.source[start:self.pos])
+                self.pos += 1
+                return Result.Ok(token(Kind.Text, "".join(chunks)))
+            if code == BACKSLASH:
+                chunks.append(self.source[start:self.pos])
+                self.pos += 1
+                chunks.append(try self.escaped())
+                start = self.pos
+            else:
+                self.pos += 1
+        return Result.Err("syntax")
+
+    def symbol(mut self) -> Result[Token, str]:
+        start = self.pos
+        if start + 3 <= len(self.source):
+            triple = self.source[start:start + 3]
+            if ascii.contains(TRIPLES, triple):
+                self.pos += 3
+                return Result.Ok(token(Kind.Symbol, triple))
+        if start + 2 <= len(self.source):
+            pair = self.source[start:start + 2]
+            if ascii.contains(PAIRS, pair):
+                self.pos += 2
+                return Result.Ok(token(Kind.Symbol, pair))
+        single = self.source[start:start + 1]
+        if not SINGLES.contains(single):
+            return Result.Err("syntax")
+        self.pos += 1
+        return Result.Ok(token(Kind.Symbol, single))
+
+    def scan(mut self) -> Result[list[Token], str]:
+        mut tokens: list[Token] = []
+        while self.pos < len(self.source):
+            try self.skip_layout()
+            code = self.peek()
+            if code < 0:
+                break
+            if ascii.name_start(code):
+                tokens.append(self.identifier())
+            elif ascii.digit(code):
+                tokens.append(try self.number())
+            elif code == DOUBLE_QUOTE or code == SINGLE_QUOTE:
+                tokens.append(try self.quoted())
+            else:
+                tokens.append(try self.symbol())
+        tokens.append(token(Kind.End, ""))
+        return Result.Ok(tokens)
+
+
+public def tokenize(source: str) -> Result[list[Token], str]:
+    mut scanner = Scanner(source=source.clone(), pos=0)
+    return scanner.scan()

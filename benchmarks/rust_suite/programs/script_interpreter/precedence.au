@@ -1,0 +1,43 @@
+# Operator properties for precedence climbing. Only symbolic tokens and
+# keywords enter this table, so a quoted "+" cannot introduce an operator.
+
+
+public def level(word: str) -> int64:
+    ensures 0 <= result <= 12
+    if word == "??":
+        return 1
+    if word == "||":
+        return 2
+    if word == "&&":
+        return 3
+    if word == "|":
+        return 4
+    if word == "^":
+        return 5
+    if word == "&":
+        return 6
+    if word == "==" or word == "!=" or word == "===" or word == "!==":
+        return 7
+    if word == "<" or word == "<=" or word == ">" or word == ">=" or word == "in":
+        return 8
+    if word == "<<" or word == ">>":
+        return 9
+    if word == "+" or word == "-":
+        return 10
+    if word == "*" or word == "/" or word == "%":
+        return 11
+    if word == "**":
+        return 12
+    return 0
+
+
+public def assignment(word: str) -> bool:
+    return (
+        word == "=" or word == "+=" or word == "-=" or word == "*=" or word == "/=" or word == "%=" or word == "**=" or word == "&=" or word == "|=" or word == "^=" or word == "<<=" or word == ">>="
+    )
+
+
+public def unary(word: str) -> bool:
+    return (
+        word == "!" or word == "~" or word == "+" or word == "-" or word == "typeof" or word == "void" or word == "delete"
+    )

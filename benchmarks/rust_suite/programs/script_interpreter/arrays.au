@@ -1,0 +1,210 @@
+# Mutating and copying operations on dense arrays. Callback methods live
+# with the expression evaluator because they can re-enter the interpreter.
+import copies
+import values
+from heap import Heap
+from values import Exit, Value
+
+
+def capacity(length: int64) -> Result[None, Exit]:
+    if length > 100000:
+        return Result.Err(Exit.Fault("range"))
+    return Result.Ok(None)
+
+
+def insert(
+    entries: mut list[Value],
+    items: list[Value],
+    first: bool,
+) -> Result[Value, Exit]:
+    try capacity(len(entries) + len(items))
+    if first:
+        for index in range(len(items)):
+            entries.insert(index, values.duplicate(items[index]))
+    else:
+        for item in items:
+            entries.append(values.duplicate(item))
+    return Result.Ok(Value.Number(len(entries)))
+
+
+def remove(
+    entries: mut list[Value],
+    args: list[Value],
+    first: bool,
+) -> Result[Value, Exit]:
+    try values.arity(args, 0, 0)
+    if len(entries) == 0:
+        return Result.Ok(Value.Undefined)
+    if first:
+        return Result.Ok(entries.pop(0))
+    return Result.Ok(entries.pop())
+
+
+def reverse(heap: mut Heap, id: int64, args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 0, 0)
+    heap.arrays[id].reverse()
+    return Result.Ok(Value.Array(id))
+
+
+def join(heap: Heap, id: int64, args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 0, 1)
+    separator = heap.text_arg(args, 0, ",")
+    result = heap.join(heap.arrays[id], separator)
+    return Result.Ok(Value.Text(result))
+
+
+def slice_values(heap: mut Heap, id: int64, args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 0, 2)
+    length = len(heap.arrays[id])
+    start = try values.index_argument(args, 0, length, 0)
+    end = try values.index_argument(args, 1, length, length)
+    mut copied: list[Value] = []
+    for i in range(start, end):
+        copied.append(values.duplicate(heap.arrays[id][i]))
+    return Result.Ok(heap.array(copied))
+
+
+def fill(heap: mut Heap, id: int64, args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 1, 3)
+    length = len(heap.arrays[id])
+    start = try values.index_argument(args, 1, length, 0)
+    end = try values.index_argument(args, 2, length, length)
+    for index in range(start, end):
+        heap.arrays[id][index] = values.duplicate(args[0])
+    return Result.Ok(Value.Array(id))
+
+
+def splice(heap: mut Heap, id: int64, args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 2, -1)
+    length = len(heap.arrays[id])
+    start = try values.index_argument(args, 0, length, 0)
+    requested = try values.numeric(args[1])
+    count = min(length - start, max(0, requested))
+    try capacity(length - count + len(args) - 2)
+
+    mut removed: list[Value] = []
+    for _ in range(count):
+        removed.append(heap.arrays[id].pop(start))
+    for i in range(2, len(args)):
+        position = start + i - 2
+        heap.arrays[id].insert(position, values.duplicate(args[i]))
+    return Result.Ok(heap.array(removed))
+
+
+def append_flat(
+    heap: Heap,
+    target: mut list[Value],
+    entry: Value,
+    depth: int64,
+) -> Result[None, Exit]:
+    if depth > 0:
+        match entry:
+            case Value.Array(id):
+                for child in heap.arrays[id]:
+                    try append_flat(heap, target, child, depth - 1)
+                return Result.Ok(None)
+            case _:
+                pass
+    try capacity(len(target) + 1)
+    target.append(values.duplicate(entry))
+    return Result.Ok(None)
+
+
+def flat(heap: mut Heap, id: int64, args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 0, 1)
+    depth = try values.numeric_argument(args, 0, 1)
+    if depth < 0 or depth > 16:
+        return Result.Err(Exit.Fault("range"))
+    mut flattened: list[Value] = []
+    for child in heap.arrays[id]:
+        try append_flat(heap, flattened, child, depth)
+    return Result.Ok(heap.array(flattened))
+
+
+def concat(heap: mut Heap, id: int64, args: list[Value]) -> Result[Value, Exit]:
+    mut combined = values.copied(heap.arrays[id])
+    for item in args:
+        try append_flat(heap, combined, item, 1)
+    return Result.Ok(heap.array(combined))
+
+
+def at(entries: list[Value], args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 1, 1)
+    raw = try values.numeric(args[0])
+    position = values.optional_index(raw, len(entries))
+    if position < 0:
+        return Result.Ok(Value.Undefined)
+    return Result.Ok(values.duplicate(entries[position]))
+
+
+def locate(
+    entries: list[Value],
+    args: list[Value],
+    boolean: bool,
+) -> Result[Value, Exit]:
+    try values.arity(args, 1, 2)
+    start = try values.index_argument(args, 1, len(entries), 0)
+    mut found = -1
+    for i in range(start, len(entries)):
+        if values.strict(entries[i], args[0]):
+            found = i
+            break
+    if boolean:
+        return Result.Ok(Value.Flag(found >= 0))
+    return Result.Ok(Value.Number(found))
+
+
+public def static_method(
+    heap: mut Heap,
+    name: str,
+    args: list[Value],
+) -> Result[Value, Exit]:
+    if name == "Array.isArray":
+        try values.arity(args, 1, 1)
+        return Result.Ok(Value.Flag(values.array_value(args[0])))
+    if name == "Array.from":
+        try values.arity(args, 1, 1)
+        elements = try heap.iterable(args[0], false)
+        try capacity(len(elements))
+        return Result.Ok(heap.array(elements))
+    if name == "Array.of":
+        try capacity(len(args))
+        return Result.Ok(heap.array(values.copied(args)))
+    return Result.Err(Exit.Fault("type"))
+
+
+public def callback_method(name: str) -> bool:
+    return (
+        name == "map" or name == "filter" or name == "every" or name == "some" or name == "find" or name == "findIndex" or name == "forEach" or name == "reduce" or name == "reduceRight" or name == "sort" or name == "toSorted" or name == "groupBy" or name == "flatMap" or name == "findLast" or name == "findLastIndex"
+    )
+
+
+public def method(
+    heap: mut Heap,
+    id: int64,
+    name: str,
+    args: list[Value],
+) -> Result[Value, Exit]:
+    if name == "push" or name == "unshift":
+        return insert(heap.arrays[id], args, name == "unshift")
+    if name == "shift" or name == "pop":
+        return remove(heap.arrays[id], args, name == "shift")
+    if name == "reverse":
+        return reverse(heap, id, args)
+    if name == "join":
+        return join(heap, id, args)
+    if name == "slice":
+        return slice_values(heap, id, args)
+    if name == "fill":
+        return fill(heap, id, args)
+    if name == "splice":
+        return splice(heap, id, args)
+    if name == "concat":
+        return concat(heap, id, args)
+    if name == "flat":
+        return flat(heap, id, args)
+    if name == "at":
+        return at(heap.arrays[id], args)
+    if name == "indexOf" or name == "includes":
+        return locate(heap.arrays[id], args, name == "includes")
+    return copies.method(heap, id, name, args)

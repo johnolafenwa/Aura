@@ -1,0 +1,932 @@
+# Tree-walking evaluator. Each evaluation receives one read-only
+# syntax tree. Mutable state lives in the machine so callbacks can
+# recursively run arbitrary source in the same environment.
+import arrays
+import ascii
+import collections_api
+import heap
+import locations
+import native
+import number_format
+import objects
+import operators
+import pattern_api
+import scopes
+import strings
+import unwind
+import values
+from locations import Reference
+from syntax import Clause, Expr, Program, Property, Statement
+from values import Exit, Value
+
+
+CALL_LIMIT: int64 = 48
+
+
+class Machine:
+    environment: scopes.Environment
+    storage: heap.Heap
+    output: list[str]
+    depth: int64
+
+    def reference(
+        mut self,
+        tree: Program,
+        frame: int64,
+        expression: int64,
+    ) -> Result[Reference, Exit]:
+        match tree.expressions[expression]:
+            case Expr.Name(name):
+                address = try self.environment.resolve(frame, name)
+                return Result.Ok(Reference.Local(address))
+            case Expr.Member(object, key):
+                receiver = try self.eval(tree, frame, object)
+                index = try self.eval(tree, frame, key)
+                property = self.storage.text(index)
+                return Result.Ok(Reference.Property(receiver, property))
+            case _:
+                return Result.Err(Exit.Fault("type"))
+
+    def assign(
+        mut self,
+        tree: Program,
+        frame: int64,
+        op: str,
+        target: int64,
+        expression: int64,
+    ) -> Result[Value, Exit]:
+        place = try self.reference(tree, frame, target)
+        if op == "=":
+            value = try self.eval(tree, frame, expression)
+            try locations.write(self.environment, self.storage, place, value)
+            return Result.Ok(value)
+
+        # Capture the old operand before evaluating the right side,
+        # since that expression can itself write to this location.
+        previous = try locations.read(self.environment, self.storage, place)
+        right = try self.eval(tree, frame, expression)
+        operator = op[:len(op) - 1]
+        combined = try operators.binary(self.storage, operator, previous, right)
+        try locations.write(self.environment, self.storage, place, combined)
+        return Result.Ok(combined)
+
+    def unary(
+        mut self,
+        tree: Program,
+        frame: int64,
+        operator: str,
+        operand: int64,
+    ) -> Result[Value, Exit]:
+        if operator == "delete":
+            place = try self.reference(tree, frame, operand)
+            return locations.delete(self.storage, place)
+        if operator == "typeof":
+            match tree.expressions[operand]:
+                case Expr.Name(name):
+                    match own self.environment.lookup(frame, name):
+                        case Result.Err(_):
+                            return Result.Ok(Value.Text("undefined"))
+                        case Result.Ok(value):
+                            return Result.Ok(Value.Text(values.type_of(value)))
+                case _:
+                    pass
+        value = try self.eval(tree, frame, operand)
+        return operators.unary(operator, value)
+
+    def binary(
+        mut self,
+        tree: Program,
+        frame: int64,
+        operator: str,
+        first: int64,
+        second: int64,
+    ) -> Result[Value, Exit]:
+        left = try self.eval(tree, frame, first)
+        if operators.complete(operator, left):
+            return Result.Ok(left)
+        right = try self.eval(tree, frame, second)
+        return operators.binary(self.storage, operator, left, right)
+
+    def member(
+        mut self,
+        tree: Program,
+        frame: int64,
+        object: int64,
+        property: int64,
+        optional: bool,
+    ) -> Result[Value, Exit]:
+        target = try self.eval(tree, frame, object)
+        if optional and values.nullish(target):
+            return Result.Ok(Value.Undefined)
+        index = try self.eval(tree, frame, property)
+        key = self.storage.text(index)
+        return self.storage.get(target, key)
+
+    def elements(
+        mut self,
+        tree: Program,
+        frame: int64,
+        expressions: list[int64],
+    ) -> Result[list[Value], Exit]:
+        """Both array literals and argument lists spread a snapshot."""
+        mut entries: list[Value] = []
+        for expression in expressions:
+            match tree.expressions[expression]:
+                case Expr.Spread(source):
+                    target = try self.eval(tree, frame, source)
+                    sequence = try self.storage.iterable(target, false)
+                    entries.extend(sequence)
+                case _:
+                    entry = try self.eval(tree, frame, expression)
+                    entries.append(entry)
+        return Result.Ok(entries)
+
+    def object_literal(
+        mut self,
+        tree: Program,
+        frame: int64,
+        entries: list[Property],
+    ) -> Result[Value, Exit]:
+        id = self.storage.object()
+        for entry in entries:
+            if entry.key < 0:
+                source = try self.eval(tree, frame, entry.value)
+                try objects.copy_into(self.storage, id, source)
+            else:
+                property = try self.eval(tree, frame, entry.key)
+                key = self.storage.text(property)
+                value = try self.eval(tree, frame, entry.value)
+                self.storage.objects[id].put(key, value)
+        return Result.Ok(Value.Object(id))
+
+    def eval(mut self, tree: Program, frame: int64, id: int64) -> Result[Value, Exit]:
+        # Empty returns and bare let declarations have no expression.
+        if id < 0:
+            return Result.Ok(Value.Undefined)
+        match tree.expressions[id]:
+            case Expr.Undefined:
+                return Result.Ok(Value.Undefined)
+            case Expr.Null:
+                return Result.Ok(Value.Null)
+            case Expr.Flag(flag):
+                return Result.Ok(Value.Flag(flag))
+            case Expr.Number(number):
+                return Result.Ok(Value.Number(number))
+            case Expr.Text(text):
+                return Result.Ok(Value.Text(text.clone()))
+            case Expr.Name(name):
+                return self.environment.lookup(frame, name)
+            case Expr.Receiver:
+                return self.environment.lookup(frame, "this")
+            case Expr.Array(elements):
+                items = try self.elements(tree, frame, elements)
+                return Result.Ok(self.storage.array(items))
+            case Expr.Object(entries):
+                return self.object_literal(tree, frame, entries)
+            case Expr.Function(_, _):
+                return Result.Ok(self.storage.close(id, frame))
+            case Expr.Spread(_):
+                return Result.Err(Exit.Fault("syntax"))
+            case Expr.Optional(object, property):
+                return self.member(tree, frame, object, property, true)
+            case Expr.Member(object, property):
+                return self.member(tree, frame, object, property, false)
+            case Expr.Call(callee, arguments):
+                return self.call(tree, frame, callee, arguments)
+            case Expr.Unary(op, argument):
+                return self.unary(tree, frame, op, argument)
+            case Expr.Binary(op, left, right):
+                return self.binary(tree, frame, op, left, right)
+            case Expr.Conditional(test, yes, no):
+                condition = try self.eval(tree, frame, test)
+                if values.truth(condition):
+                    return self.eval(tree, frame, yes)
+                return self.eval(tree, frame, no)
+            case Expr.Assign(op, target, value):
+                return self.assign(tree, frame, op, target, value)
+            case Expr.Update(target, increment, prefix):
+                place = try self.reference(tree, frame, target)
+                return locations.update(
+                    self.environment,
+                    self.storage,
+                    place,
+                    increment,
+                    prefix,
+                )
+
+    def sequence(
+        mut self,
+        tree: Program,
+        frame: int64,
+        statements: list[int64],
+    ) -> Result[None, Exit]:
+        for statement in statements:
+            try self.execute(tree, frame, statement)
+        return Result.Ok(None)
+
+    def loop_body(
+        mut self,
+        tree: Program,
+        frame: int64,
+        body: int64,
+    ) -> Result[bool, Exit]:
+        """Return false only for a break targeting this loop."""
+        match own self.execute(tree, frame, body):
+            case Result.Ok(_):
+                return Result.Ok(true)
+            case Result.Err(reason):
+                if unwind.continue_requested(reason):
+                    return Result.Ok(true)
+                if unwind.break_requested(reason):
+                    return Result.Ok(false)
+                return Result.Err(reason)
+
+    def while_loop(
+        mut self,
+        tree: Program,
+        frame: int64,
+        test: int64,
+        body: int64,
+        first: bool,
+    ) -> Result[None, Exit]:
+        mut run_first = first
+        while true:
+            if not run_first:
+                condition = try self.eval(tree, frame, test)
+                if not values.truth(condition):
+                    break
+            run_first = false
+            continuing = try self.loop_body(tree, frame, body)
+            if not continuing:
+                break
+        return Result.Ok(None)
+
+    def for_loop(
+        mut self,
+        tree: Program,
+        frame: int64,
+        init: int64,
+        test: int64,
+        step: int64,
+        body: int64,
+    ) -> Result[None, Exit]:
+        local = self.environment.child(frame)
+        if init >= 0:
+            try self.execute(tree, local, init)
+        while true:
+            if test >= 0:
+                condition = try self.eval(tree, local, test)
+                if not values.truth(condition):
+                    break
+            continuing = try self.loop_body(tree, local, body)
+            if not continuing:
+                break
+            if step >= 0:
+                _ = try self.eval(tree, local, step)
+        return Result.Ok(None)
+
+    def for_each(
+        mut self,
+        tree: Program,
+        frame: int64,
+        name: str,
+        constant: bool,
+        keys: bool,
+        source: int64,
+        body: int64,
+    ) -> Result[None, Exit]:
+        target = try self.eval(tree, frame, source)
+        entries = try self.storage.iterable(target, keys)
+        for value in entries:
+            # Closures from different iterations must capture different
+            # slots, even if the loop body itself has no braces.
+            local = self.environment.child(frame)
+            try self.environment.declare(local, name, values.duplicate(value), constant)
+            continuing = try self.loop_body(tree, local, body)
+            if not continuing:
+                break
+        return Result.Ok(None)
+
+    def select_case(
+        mut self,
+        tree: Program,
+        frame: int64,
+        value: Value,
+        clauses: list[Clause],
+    ) -> Result[int64, Exit]:
+        mut fallback = len(clauses)
+        for i in range(len(clauses)):
+            test = clauses[i].test
+            if test < 0:
+                fallback = i
+            else:
+                candidate = try self.eval(tree, frame, test)
+                if values.strict(value, candidate):
+                    return Result.Ok(i)
+        return Result.Ok(fallback)
+
+    def switch_statement(
+        mut self,
+        tree: Program,
+        frame: int64,
+        selector: int64,
+        clauses: list[Clause],
+    ) -> Result[None, Exit]:
+        value = try self.eval(tree, frame, selector)
+        local = self.environment.child(frame)
+        first = try self.select_case(tree, local, value, clauses)
+        for i in range(first, len(clauses)):
+            match own self.sequence(tree, local, clauses[i].body):
+                case Result.Ok(_):
+                    continue
+                case Result.Err(reason):
+                    if unwind.break_requested(reason):
+                        break
+                    return Result.Err(reason)
+        return Result.Ok(None)
+
+    def guarded(
+        mut self,
+        tree: Program,
+        frame: int64,
+        body: int64,
+        name: str,
+        handler: int64,
+    ) -> Result[None, Exit]:
+        match own self.execute(tree, frame, body):
+            case Result.Ok(_):
+                return Result.Ok(None)
+            case Result.Err(reason):
+                if handler < 0 or not unwind.catchable(reason):
+                    return Result.Err(reason)
+                caught = unwind.caught(reason)
+                local = self.environment.child(frame)
+                try self.environment.declare(local, name, caught, false)
+                return self.execute(tree, local, handler)
+
+    def protect(
+        mut self,
+        tree: Program,
+        frame: int64,
+        body: int64,
+        name: str,
+        handler: int64,
+        cleanup: int64,
+    ) -> Result[None, Exit]:
+        # Do not propagate a pending exit until finally has run. If
+        # finally returns or throws, its exit replaces the pending one.
+        pending = self.guarded(tree, frame, body, name, handler)
+        if cleanup >= 0:
+            try self.execute(tree, frame, cleanup)
+        return pending
+
+    def execute(
+        mut self,
+        tree: Program,
+        frame: int64,
+        id: int64,
+    ) -> Result[None, Exit]:
+        match tree.statements[id]:
+            case Statement.Empty:
+                return Result.Ok(None)
+            case Statement.Block(statements):
+                local = self.environment.child(frame)
+                return self.sequence(tree, local, statements)
+            case Statement.Evaluate(expression):
+                _ = try self.eval(tree, frame, expression)
+                return Result.Ok(None)
+            case Statement.Declare(name, initial, constant):
+                value = try self.eval(tree, frame, initial)
+                return self.environment.declare(frame, name, value, constant)
+            case Statement.If(test, yes, no):
+                condition = try self.eval(tree, frame, test)
+                if values.truth(condition):
+                    return self.execute(tree, frame, yes)
+                if no >= 0:
+                    return self.execute(tree, frame, no)
+                return Result.Ok(None)
+            case Statement.While(test, body, first):
+                return self.while_loop(tree, frame, test, body, first)
+            case Statement.For(init, test, step, body):
+                return self.for_loop(tree, frame, init, test, step, body)
+            case Statement.Each(name, constant, keys, source, body):
+                return self.for_each(tree, frame, name, constant, keys, source, body)
+            case Statement.Switch(value, clauses):
+                return self.switch_statement(tree, frame, value, clauses)
+            case Statement.Break:
+                return Result.Err(Exit.Break)
+            case Statement.Continue:
+                return Result.Err(Exit.Continue)
+            case Statement.Return(expression):
+                result = try self.eval(tree, frame, expression)
+                return Result.Err(Exit.Return(result))
+            case Statement.Throw(expression):
+                thrown = try self.eval(tree, frame, expression)
+                return Result.Err(Exit.Throw(thrown))
+            case Statement.Try(body, name, handler, cleanup):
+                return self.protect(tree, frame, body, name, handler, cleanup)
+
+    def parameters(
+        mut self,
+        frame: int64,
+        names: list[str],
+        receiver: Value,
+        args: list[Value],
+    ) -> Result[None, Exit]:
+        try self.environment.declare(frame, "this", values.duplicate(receiver), true)
+        for index in range(len(names)):
+            if index < len(args):
+                parameter = values.duplicate(args[index])
+                try self.environment.declare(frame, names[index], parameter, false)
+            else:
+                try self.environment.declare(
+                    frame,
+                    names[index],
+                    Value.Undefined,
+                    false,
+                )
+        return Result.Ok(None)
+
+    def function_body(
+        mut self,
+        tree: Program,
+        closure: heap.Closure,
+        receiver: Value,
+        args: list[Value],
+    ) -> Result[Value, Exit]:
+        match tree.expressions[closure.expression]:
+            case Expr.Function(names, body):
+                frame = self.environment.child(closure.environment)
+                try self.parameters(frame, names, receiver, args)
+                match own self.sequence(tree, frame, body):
+                    case Result.Ok(_):
+                        return Result.Ok(Value.Undefined)
+                    case Result.Err(reason):
+                        return unwind.returned(reason)
+            case _:
+                return Result.Err(Exit.Fault("type"))
+
+    def invoke(
+        mut self,
+        tree: Program,
+        id: int64,
+        receiver: Value,
+        args: list[Value],
+    ) -> Result[Value, Exit]:
+        if self.depth >= CALL_LIMIT:
+            return Result.Err(Exit.Fault("depth"))
+        closure = self.storage.functions[id]
+        self.depth += 1
+        # A caught exception must also release this activation's depth.
+        result = self.function_body(tree, closure, receiver, args)
+        self.depth -= 1
+        return result
+
+    def callback(
+        mut self,
+        tree: Program,
+        id: int64,
+        arguments: list[Value],
+    ) -> Result[Value, Exit]:
+        return self.invoke(tree, id, Value.Undefined, arguments)
+
+    def invoke_value(
+        mut self,
+        tree: Program,
+        callee: Value,
+        receiver: Value,
+        arguments: list[Value],
+    ) -> Result[Value, Exit]:
+        match callee:
+            case Value.Function(id):
+                return self.invoke(tree, id, receiver, arguments)
+            case Value.Native(name):
+                if name == "Object.groupBy":
+                    return self.group_iterable(tree, arguments)
+                return native.invoke(self.storage, self.output, name, arguments)
+            case _:
+                return Result.Err(Exit.Fault("type"))
+
+    def array_method(
+        mut self,
+        tree: Program,
+        id: int64,
+        name: str,
+        arguments: list[Value],
+    ) -> Result[Value, Exit]:
+        if not arrays.callback_method(name):
+            return arrays.method(self.storage, id, name, arguments)
+        if name == "sort" or name == "toSorted":
+            return self.sort_array(tree, id, arguments, name == "toSorted")
+        if name == "reduce" or name == "reduceRight":
+            return self.reduce(tree, id, arguments, name == "reduceRight")
+        try values.arity(arguments, 1, 1)
+        function = try values.callback(arguments[0])
+        if name == "groupBy":
+            snapshot = values.copied(self.storage.arrays[id])
+            return self.group(tree, snapshot, function, id)
+        if name == "map" or name == "filter" or name == "flatMap":
+            return self.transform(tree, id, function, name)
+        return self.scan(tree, id, function, name)
+
+    def string_method(
+        mut self,
+        tree: Program,
+        text: str,
+        name: str,
+        arguments: list[Value],
+    ) -> Result[Value, Exit]:
+        if name == "replace" or name == "replaceAll":
+            try values.arity(arguments, 2, 2)
+            match arguments[1]:
+                case Value.Function(id):
+                    needle = self.storage.text(arguments[0])
+                    return self.substitute(tree, id, text, needle, name == "replaceAll")
+                case _:
+                    pass
+        return strings.method(self.storage, text, name, arguments)
+
+    def collection_method(
+        mut self,
+        tree: Program,
+        id: int64,
+        name: str,
+        arguments: list[Value],
+    ) -> Result[Value, Exit]:
+        if name == "forEach":
+            try values.arity(arguments, 1, 1)
+            function = try values.callback(arguments[0])
+            return self.visit_pairs(tree, id, function)
+        return collections_api.method(self.storage, id, name, arguments)
+
+    def member_call(
+        mut self,
+        tree: Program,
+        frame: int64,
+        object: int64,
+        property: int64,
+        arguments: list[int64],
+    ) -> Result[Value, Exit]:
+        receiver = try self.eval(tree, frame, object)
+        index = try self.eval(tree, frame, property)
+        key = self.storage.text(index)
+
+        # Indexed array slots can contain ordinary functions. Resolve
+        # them before argument expressions can overwrite the slot.
+        match receiver:
+            case Value.Array(id):
+                if ascii.index(key) < 0:
+                    args = try self.elements(tree, frame, arguments)
+                    return self.array_method(tree, id, key, args)
+            case Value.Text(text):
+                args = try self.elements(tree, frame, arguments)
+                return self.string_method(tree, text, key, args)
+            case Value.Number(number):
+                args = try self.elements(tree, frame, arguments)
+                return number_format.method(number, key, args)
+            case Value.Pattern(id):
+                args = try self.elements(tree, frame, arguments)
+                return pattern_api.method(self.storage, id, key, args)
+            case Value.Collection(id):
+                args = try self.elements(tree, frame, arguments)
+                return self.collection_method(tree, id, key, args)
+            case _:
+                pass
+        callee = try self.storage.get(receiver, key)
+        args = try self.elements(tree, frame, arguments)
+        return self.invoke_value(tree, callee, receiver, args)
+
+    def call(
+        mut self,
+        tree: Program,
+        frame: int64,
+        target: int64,
+        arguments: list[int64],
+    ) -> Result[Value, Exit]:
+        match tree.expressions[target]:
+            case Expr.Member(object, property):
+                return self.member_call(tree, frame, object, property, arguments)
+            case _:
+                callee = try self.eval(tree, frame, target)
+                args = try self.elements(tree, frame, arguments)
+                return self.invoke_value(tree, callee, Value.Undefined, args)
+
+    def visit_pairs(
+        mut self,
+        tree: Program,
+        id: int64,
+        function: int64,
+    ) -> Result[Value, Exit]:
+        snapshot = self.storage.collections[id].snapshot()
+        for pair in snapshot:
+            args = [
+                values.duplicate(pair.value),
+                values.duplicate(pair.key),
+                Value.Collection(id),
+            ]
+            _ = try self.callback(tree, function, args)
+        return Result.Ok(Value.Undefined)
+
+    def substitute(
+        mut self,
+        tree: Program,
+        function: int64,
+        text: str,
+        search: str,
+        all: bool,
+    ) -> Result[Value, Exit]:
+        if len(search) == 0:
+            return Result.Err(Exit.Fault("range"))
+        mut start = 0
+        mut pieces: list[str] = []
+        while start < len(text):
+            position = strings.occurrence(text, search, start)
+            if position < 0:
+                break
+            pieces.append(text[start:position])
+            arguments = [
+                Value.Text(search.clone()),
+                Value.Number(position),
+                Value.Text(text.clone()),
+            ]
+            replacement = try self.callback(tree, function, arguments)
+            pieces.append(self.storage.text(replacement))
+            start = position + len(search)
+            if not all:
+                break
+        pieces.append(text[start:])
+        return Result.Ok(Value.Text("".join(pieces)))
+
+    def visit(
+        mut self,
+        tree: Program,
+        function: int64,
+        entry: Value,
+        index: int64,
+        array: int64,
+    ) -> Result[Value, Exit]:
+        mut arguments = [values.duplicate(entry), Value.Number(index)]
+        if array >= 0:
+            arguments.append(Value.Array(array))
+        return self.callback(tree, function, arguments)
+
+    def scan(
+        mut self,
+        tree: Program,
+        id: int64,
+        function: int64,
+        name: str,
+    ) -> Result[Value, Exit]:
+        """Short-circuit searches and visitation over one stable snapshot."""
+        entries = values.copied(self.storage.arrays[id])
+        backward = name == "findLast" or name == "findLastIndex"
+        want_index = name == "findIndex" or name == "findLastIndex"
+        for offset in range(len(entries)):
+            index = len(entries) - offset - 1 if backward else offset
+            answer = try self.visit(tree, function, entries[index], index, id)
+            if name == "forEach":
+                continue
+            found = values.truth(answer)
+            if name == "every":
+                if not found:
+                    return Result.Ok(Value.Flag(false))
+                continue
+            if found:
+                if name == "some":
+                    return Result.Ok(Value.Flag(true))
+                if want_index:
+                    return Result.Ok(Value.Number(index))
+                return Result.Ok(values.duplicate(entries[index]))
+        if name == "some":
+            return Result.Ok(Value.Flag(false))
+        if name == "every":
+            return Result.Ok(Value.Flag(true))
+        if want_index:
+            return Result.Ok(Value.Number(-1))
+        return Result.Ok(Value.Undefined)
+
+    def append_result(
+        self,
+        output: mut list[Value],
+        result: own Value,
+    ) -> Result[None, Exit]:
+        match result:
+            case Value.Array(id):
+                if len(output) + len(self.storage.arrays[id]) > 100000:
+                    return Result.Err(Exit.Fault("range"))
+                for item in self.storage.arrays[id]:
+                    output.append(values.duplicate(item))
+            case _:
+                if len(output) >= 100000:
+                    return Result.Err(Exit.Fault("range"))
+                output.append(result)
+        return Result.Ok(None)
+
+    def transform(
+        mut self,
+        tree: Program,
+        id: int64,
+        function: int64,
+        name: str,
+    ) -> Result[Value, Exit]:
+        entries = values.copied(self.storage.arrays[id])
+        mut output: list[Value] = []
+        for index in range(len(entries)):
+            mapped = try self.visit(tree, function, entries[index], index, id)
+            if name == "map":
+                output.append(mapped)
+            elif name == "flatMap":
+                try self.append_result(output, mapped)
+            elif values.truth(mapped):
+                output.append(values.duplicate(entries[index]))
+        return Result.Ok(self.storage.array(output))
+
+    def reduce(
+        mut self,
+        tree: Program,
+        id: int64,
+        args: list[Value],
+        backward: bool,
+    ) -> Result[Value, Exit]:
+        try values.arity(args, 1, 2)
+        function = try values.callback(args[0])
+        entries = values.copied(self.storage.arrays[id])
+        mut accumulated = Value.Undefined
+        mut offset = 0
+        if len(args) == 2:
+            accumulated = values.duplicate(args[1])
+        elif len(entries) == 0:
+            return Result.Err(Exit.Fault("empty"))
+        else:
+            first = len(entries) - 1 if backward else 0
+            accumulated = values.duplicate(entries[first])
+            offset = 1
+
+        while offset < len(entries):
+            index = len(entries) - offset - 1 if backward else offset
+            arguments = [
+                values.duplicate(accumulated),
+                values.duplicate(entries[index]),
+                Value.Number(index),
+                Value.Array(id),
+            ]
+            accumulated = try self.callback(tree, function, arguments)
+            offset += 1
+        return Result.Ok(accumulated)
+
+    def group_iterable(
+        mut self,
+        tree: Program,
+        arguments: list[Value],
+    ) -> Result[Value, Exit]:
+        try values.arity(arguments, 2, 2)
+        snapshot = try self.storage.iterable(arguments[0], false)
+        function = try values.callback(arguments[1])
+        return self.group(tree, snapshot, function, -1)
+
+    def bucket(mut self, object: int64, key: str) -> int64:
+        position = self.storage.objects[object].find(key)
+        if position >= 0:
+            match self.storage.objects[object].entries[position].value:
+                case Value.Array(id):
+                    return id
+                case _:
+                    pass
+        id = len(self.storage.arrays)
+        self.storage.arrays.append([])
+        self.storage.objects[object].put(key, Value.Array(id))
+        return id
+
+    def group(
+        mut self,
+        tree: Program,
+        entries: list[Value],
+        function: int64,
+        receiver: int64,
+    ) -> Result[Value, Exit]:
+        object = self.storage.object()
+        for index in range(len(entries)):
+            result = try self.visit(tree, function, entries[index], index, receiver)
+            name = self.storage.text(result)
+            id = self.bucket(object, name)
+            self.storage.arrays[id].append(values.duplicate(entries[index]))
+        return Result.Ok(Value.Object(object))
+
+    def compare(
+        mut self,
+        tree: Program,
+        function: int64,
+        left: Value,
+        right: Value,
+    ) -> Result[int64, Exit]:
+        if function < 0:
+            a = self.storage.text(left)
+            b = self.storage.text(right)
+            return Result.Ok(operators.order(a, b))
+        args = [values.duplicate(left), values.duplicate(right)]
+        result = try self.callback(tree, function, args)
+        return values.numeric(result)
+
+    def merge(
+        mut self,
+        tree: Program,
+        function: int64,
+        entries: list[Value],
+        permutation: list[int64],
+        destination: mut list[int64],
+        start: int64,
+        middle: int64,
+        end: int64,
+    ) -> Result[None, Exit]:
+        mut left = start
+        mut right = middle
+        while left < middle and right < end:
+            a = permutation[left]
+            b = permutation[right]
+            order = try self.compare(tree, function, entries[a], entries[b])
+            if order <= 0:
+                # Prefer the left half for equal elements to preserve
+                # their input order across all levels of the merge.
+                destination.append(a)
+                left += 1
+            else:
+                destination.append(b)
+                right += 1
+        while left < middle:
+            destination.append(permutation[left])
+            left += 1
+        while right < end:
+            destination.append(permutation[right])
+            right += 1
+        return Result.Ok(None)
+
+    def sorted_indices(
+        mut self,
+        tree: Program,
+        function: int64,
+        entries: list[Value],
+    ) -> Result[list[int64], Exit]:
+        """Sort a permutation, keeping all callback arguments stable
+        and the original array intact in case the comparator throws."""
+        size = len(entries)
+        mut permutation = [index for index in range(size)]
+        mut width = 1
+        while width < size:
+            mut merged: list[int64] = []
+            mut start = 0
+            while start < size:
+                middle = min(size, start + width)
+                end = min(size, middle + width)
+                try self.merge(
+                    tree,
+                    function,
+                    entries,
+                    permutation,
+                    merged,
+                    start,
+                    middle,
+                    end,
+                )
+                start = end
+            permutation = merged
+            width *= 2
+        return Result.Ok(permutation)
+
+    def sort_array(
+        mut self,
+        tree: Program,
+        id: int64,
+        args: list[Value],
+        copy_result: bool,
+    ) -> Result[Value, Exit]:
+        try values.arity(args, 0, 1)
+        mut function = -1
+        if len(args) == 1:
+            function = try values.callback(args[0])
+        snapshot = values.copied(self.storage.arrays[id])
+        order = try self.sorted_indices(tree, function, snapshot)
+        mut sorted: list[Value] = []
+        for i in order:
+            sorted.append(values.duplicate(snapshot[i]))
+        if copy_result:
+            return Result.Ok(self.storage.array(sorted))
+        self.storage.arrays[id] = sorted
+        return Result.Ok(Value.Array(id))
+
+    def run(mut self, tree: Program):
+        match own self.sequence(tree, 0, tree.root):
+            case Result.Ok(_):
+                pass
+            case Result.Err(reason):
+                self.output.append(unwind.report(self.storage, reason))
+
+
+public def run(tree: Program, round: int64, seed: int64) -> list[str]:
+    mut machine = Machine(
+        environment=scopes.globals(round, seed),
+        storage=heap.empty(),
+        output=[],
+        depth=0,
+    )
+    machine.run(tree)
+    return machine.output

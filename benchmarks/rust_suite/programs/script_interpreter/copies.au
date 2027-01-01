@@ -1,0 +1,96 @@
+# Construct array transforms without modifying the source. All copies
+# are shallow. Nested objects continue to share their identity.
+import values
+from heap import Heap
+from values import Exit, Value
+
+
+def replaced(
+    storage: mut Heap,
+    id: int64,
+    args: list[Value],
+) -> Result[Value, Exit]:
+    try values.arity(args, 2, 2)
+    length = len(storage.arrays[id])
+    raw = try values.numeric(args[0])
+    index = values.optional_index(raw, length)
+    if index < 0:
+        return Result.Err(Exit.Fault("range"))
+    mut output = values.copied(storage.arrays[id])
+    output[index] = values.duplicate(args[1])
+    return Result.Ok(storage.array(output))
+
+
+def append_range(
+    output: mut list[Value],
+    source: list[Value],
+    start: int64,
+    end: int64,
+):
+    for i in range(start, end):
+        output.append(values.duplicate(source[i]))
+
+
+def spliced(
+    storage: mut Heap,
+    id: int64,
+    args: list[Value],
+) -> Result[Value, Exit]:
+    try values.arity(args, 2, -1)
+    length = len(storage.arrays[id])
+    first = try values.index_argument(args, 0, length, 0)
+    count = try values.numeric(args[1])
+    removed = min(max(count, 0), length - first)
+    if length - removed + len(args) - 2 > 100000:
+        return Result.Err(Exit.Fault("range"))
+
+    mut output: list[Value] = []
+    append_range(output, storage.arrays[id], 0, first)
+    append_range(output, args, 2, len(args))
+    append_range(output, storage.arrays[id], first + removed, length)
+    return Result.Ok(storage.array(output))
+
+
+def reversed_copy(
+    storage: mut Heap,
+    id: int64,
+    args: list[Value],
+) -> Result[Value, Exit]:
+    try values.arity(args, 0, 0)
+    mut output: list[Value] = []
+    length = len(storage.arrays[id])
+    for offset in range(length):
+        index = length - offset - 1
+        output.append(values.duplicate(storage.arrays[id][index]))
+    return Result.Ok(storage.array(output))
+
+
+def last_index(entries: list[Value], args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 1, 2)
+    last = len(entries) - 1
+    mut start = try values.numeric_argument(args, 1, last)
+    if start < 0:
+        start += len(entries)
+    mut index = min(start, last)
+    while index >= 0:
+        if values.strict(entries[index], args[0]):
+            return Result.Ok(Value.Number(index))
+        index -= 1
+    return Result.Ok(Value.Number(-1))
+
+
+public def method(
+    storage: mut Heap,
+    id: int64,
+    name: str,
+    args: list[Value],
+) -> Result[Value, Exit]:
+    if name == "with":
+        return replaced(storage, id, args)
+    if name == "toSpliced":
+        return spliced(storage, id, args)
+    if name == "toReversed":
+        return reversed_copy(storage, id, args)
+    if name == "lastIndexOf":
+        return last_index(storage.arrays[id], args)
+    return Result.Err(Exit.Fault("type"))

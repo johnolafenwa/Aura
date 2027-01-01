@@ -1,0 +1,244 @@
+# String methods work on ASCII positions. Empty matches and negative
+# offsets follow the DeskScript rules instead of the host slice rules.
+import values
+import operators
+from heap import Heap
+from values import Exit, Value
+
+
+def at(text: str, name: str, args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 1, 1)
+    mut index = try values.numeric(args[0])
+    if name == "at" and index < 0:
+        index += len(text)
+    if index < 0 or index >= len(text):
+        if name == "at":
+            return Result.Ok(Value.Undefined)
+        if name == "charAt":
+            return Result.Ok(Value.Text(""))
+        return Result.Ok(Value.Number(-1))
+    if name == "charCodeAt":
+        return Result.Ok(Value.Number(ord(text[index])))
+    return Result.Ok(Value.Text(text[index:index + 1]))
+
+
+def substring(text: str, args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 0, 2)
+    left = try values.numeric_argument(args, 0, 0)
+    right = try values.numeric_argument(args, 1, len(text))
+    start = values.clamped(min(left, right), len(text))
+    end = values.clamped(max(left, right), len(text))
+    return Result.Ok(Value.Text(text[start:end]))
+
+
+def slice_text(text: str, args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 0, 2)
+    start = try values.index_argument(args, 0, len(text), 0)
+    end = try values.index_argument(args, 1, len(text), len(text))
+    if end <= start:
+        return Result.Ok(Value.Text(""))
+    return Result.Ok(Value.Text(text[start:end]))
+
+
+public def occurrence(text: str, needle: str, start: int64) -> int64:
+    if len(needle) == 0:
+        return start
+    last = len(text) - len(needle)
+    for i in range(start, last + 1):
+        if text[i:i + len(needle)] == needle:
+            return i
+    return -1
+
+
+def last_index(heap: Heap, text: str, args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 1, 2)
+    needle = heap.text(args[0])
+    offset = try values.numeric_argument(args, 1, len(text))
+    start = values.clamped(offset, len(text))
+    if len(needle) == 0:
+        return Result.Ok(Value.Number(start))
+    mut index = min(start, len(text) - len(needle))
+    while index >= 0:
+        if text[index:index + len(needle)] == needle:
+            return Result.Ok(Value.Number(index))
+        index -= 1
+    return Result.Ok(Value.Number(-1))
+
+
+def find(
+    heap: Heap,
+    text: str,
+    name: str,
+    args: list[Value],
+) -> Result[Value, Exit]:
+    if name == "endsWith":
+        try values.arity(args, 1, 1)
+        needle = heap.text(args[0])
+        return Result.Ok(Value.Flag(text.ends_with(needle)))
+    try values.arity(args, 1, 2)
+    needle = heap.text(args[0])
+    offset = try values.numeric_argument(args, 1, 0)
+    start = values.clamped(offset, len(text))
+    index = occurrence(text, needle, start)
+    if name == "indexOf":
+        return Result.Ok(Value.Number(index))
+    if name == "startsWith":
+        return Result.Ok(Value.Flag(index == start))
+    return Result.Ok(Value.Flag(index >= 0))
+
+
+def split(heap: mut Heap, text: str, args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 1, 1)
+    separator = heap.text(args[0])
+    mut parts: list[Value] = []
+    if len(separator) == 0:
+        for i in range(len(text)):
+            parts.append(Value.Text(text[i:i + 1]))
+    else:
+        mut start = 0
+        while start <= len(text):
+            found = occurrence(text, separator, start)
+            if found < 0:
+                parts.append(Value.Text(text[start:]))
+                break
+            parts.append(Value.Text(text[start:found]))
+            start = found + len(separator)
+    return Result.Ok(heap.array(parts))
+
+
+def replace(
+    heap: Heap,
+    text: str,
+    args: list[Value],
+    all: bool,
+) -> Result[Value, Exit]:
+    try values.arity(args, 2, 2)
+    search = heap.text(args[0])
+    replacement = heap.text(args[1])
+    if len(search) == 0:
+        return Result.Err(Exit.Fault("range"))
+
+    mut chunks: list[str] = []
+    mut start = 0
+    while start < len(text):
+        index = occurrence(text, search, start)
+        if index < 0:
+            break
+        chunks.append(text[start:index])
+        chunks.append(replacement.clone())
+        start = index + len(search)
+        if not all:
+            break
+    chunks.append(text[start:])
+    return Result.Ok(Value.Text("".join(chunks)))
+
+
+def change(text: str, name: str, args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 0, 0)
+    if name == "trim":
+        return Result.Ok(Value.Text(text.trim()))
+    if name == "trimStart":
+        return Result.Ok(Value.Text(text.trim_start()))
+    if name == "trimEnd":
+        return Result.Ok(Value.Text(text.trim_end()))
+    if name == "toUpperCase":
+        return Result.Ok(Value.Text(text.to_upper()))
+    return Result.Ok(Value.Text(text.to_lower()))
+
+
+def width(value: Value) -> Result[int64, Exit]:
+    number = try values.numeric(value)
+    if number < 0 or number > 100000:
+        return Result.Err(Exit.Fault("range"))
+    return Result.Ok(number)
+
+
+def repeat(text: str, args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 1, 1)
+    count = try width(args[0])
+    mut pieces: list[str] = []
+    for _ in range(count):
+        pieces.append(text.clone())
+    return Result.Ok(Value.Text("".join(pieces)))
+
+
+def padding(pad: str, missing: int64) -> str:
+    mut chunks: list[str] = []
+    mut remaining = missing
+    while remaining >= len(pad):
+        chunks.append(pad.clone())
+        remaining -= len(pad)
+    if remaining > 0:
+        chunks.append(pad[:remaining])
+    return "".join(chunks)
+
+
+def pad(
+    heap: Heap,
+    text: str,
+    args: list[Value],
+    before: bool,
+) -> Result[Value, Exit]:
+    try values.arity(args, 1, 2)
+    target = try width(args[0])
+    filler = heap.text_arg(args, 1, " ")
+    if target <= len(text) or len(filler) == 0:
+        return Result.Ok(Value.Text(text.clone()))
+    extra = padding(filler, target - len(text))
+    if before:
+        return Result.Ok(Value.Text(extra + text))
+    return Result.Ok(Value.Text(text + extra))
+
+
+def concat(heap: Heap, text: str, args: list[Value]) -> Value:
+    mut pieces = [text.clone()]
+    for arg in args:
+        pieces.append(heap.text(arg))
+    return Value.Text("".join(pieces))
+
+
+public def characters(args: list[Value]) -> Result[Value, Exit]:
+    mut letters: list[str] = []
+    for arg in args:
+        code = try values.numeric(arg)
+        if code < 0 or code > 127:
+            return Result.Err(Exit.Fault("range"))
+        letters.append(chr(code))
+    return Result.Ok(Value.Text("".join(letters)))
+
+
+public def method(
+    heap: mut Heap,
+    text: str,
+    name: str,
+    args: list[Value],
+) -> Result[Value, Exit]:
+    if name == "charAt" or name == "charCodeAt" or name == "at":
+        return at(text, name, args)
+    if name == "localeCompare":
+        try values.arity(args, 1, 1)
+        other = heap.text(args[0])
+        return Result.Ok(Value.Number(operators.order(text, other)))
+    if name == "lastIndexOf":
+        return last_index(heap, text, args)
+    if name == "slice":
+        return slice_text(text, args)
+    if name == "substring":
+        return substring(text, args)
+    if name == "includes" or name == "indexOf" or name == "startsWith" or name == "endsWith":
+        return find(heap, text, name, args)
+    if name == "split":
+        return split(heap, text, args)
+    if name == "replace" or name == "replaceAll":
+        return replace(heap, text, args, name == "replaceAll")
+    if name == "trim" or name == "trimStart" or name == "trimEnd":
+        return change(text, name, args)
+    if name == "toUpperCase" or name == "toLowerCase":
+        return change(text, name, args)
+    if name == "repeat":
+        return repeat(text, args)
+    if name == "padStart" or name == "padEnd":
+        return pad(heap, text, args, name == "padStart")
+    if name == "concat":
+        return Result.Ok(concat(heap, text, args))
+    return Result.Err(Exit.Fault("type"))

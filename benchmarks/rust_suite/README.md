@@ -215,6 +215,7 @@ nearest one that builds, say so in a comment, and report the defect.
 | `positional_search` | text | Written here from SPEC.md, cached posting scores, sorted merges and candidate filtering |
 | `document_layout` | text | Written here from SPEC.md, short-line layout and streaming display checksums |
 | `revision_store` | storage | Written here from SPEC.md, sorted copy-on-write snapshots and a first-parent delta pack |
+| `script_interpreter` | interpreters | Written here from SPEC.md, contiguous binding arenas, resolved slots and direct property access |
 
 ## First results
 

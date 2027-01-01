@@ -1,0 +1,100 @@
+# Parse once, then run the same policy with fresh state and new input.
+# Only numbers returned by the interpreted program enter the summary.
+import embedded
+import interpreter
+import parser
+
+
+class Dispatch:
+    fees: int64
+    tips: int64
+    minutes: int64
+    rush: int64
+    trace: int64
+
+
+def number(text: str) -> Result[int64, str]:
+    match parse_int64(text):
+        case Result.Ok(value):
+            if value < 0:
+                return Result.Err("negative dispatch result")
+            return Result.Ok(value)
+        case Result.Err(_):
+            return Result.Err("nonnumeric dispatch result")
+
+
+def delivery(output: list[str]) -> Result[Dispatch, str]:
+    if len(output) != 1:
+        return Result.Err("expected one dispatch report")
+    fields = output[0].split_whitespace()
+    if len(fields) != 5:
+        return Result.Err(output[0].clone())
+    fees = try number(fields[0])
+    tips = try number(fields[1])
+    minutes = try number(fields[2])
+    rush = try number(fields[3])
+    trace = try number(fields[4])
+    return Result.Ok(
+        Dispatch(
+            fees=fees,
+            tips=tips,
+            minutes=minutes,
+            rush=rush,
+            trace=trace,
+        )
+    )
+
+
+def append_checksum(code: int64, item: int64) -> int64:
+    ensures 0 <= result < 1000000007
+    return (code * 65599 + item) % 1000000007
+
+
+def next_seed(seed: int64) -> int64:
+    ensures 0 <= result < 2147483647
+    return seed * 48271 % 2147483647
+
+
+class Totals:
+    rounds: int64
+    fees: int64
+    tips: int64
+    minutes: int64
+    rush: int64
+    checksum: int64
+
+    def add(mut self, report: Dispatch):
+        self.rounds += 1
+        self.fees += report.fees
+        self.tips += report.tips
+        self.minutes += report.minutes
+        self.rush += report.rush
+        self.checksum = append_checksum(self.checksum, report.fees)
+        self.checksum = append_checksum(self.checksum, report.tips)
+        self.checksum = append_checksum(self.checksum, report.minutes)
+        self.checksum = append_checksum(self.checksum, report.rush)
+        self.checksum = append_checksum(self.checksum, report.trace)
+
+    def summary(self) -> str:
+        income = f"fees={self.fees} tips={self.tips}"
+        trips = f"minutes={self.minutes} rush={self.rush}"
+        return f"script_interpreter rounds={self.rounds} {income} {trips} checksum={self.checksum}"
+
+
+public def run(count: int64) -> Result[str, str]:
+    program = try parser.parse(embedded.source())
+    mut seed = 73
+    mut totals = Totals(
+        rounds=0,
+        fees=0,
+        tips=0,
+        minutes=0,
+        rush=0,
+        checksum=17,
+    )
+    for round in range(1, count + 1):
+        seed = next_seed(seed)
+        output = interpreter.run(program, round, seed)
+        report = try delivery(output)
+        totals.add(report)
+    return Result.Ok(totals.summary())

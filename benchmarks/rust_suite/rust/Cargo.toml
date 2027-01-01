@@ -847,5 +847,13 @@ path = "../programs/revision_store/ordinary.rs"
 name = "revision_store_expert"
 path = "../programs/revision_store/expert.rs"
 
+[[bin]]
+name = "script_interpreter_ordinary"
+path = "../programs/script_interpreter/ordinary.rs"
+
+[[bin]]
+name = "script_interpreter_expert"
+path = "../programs/script_interpreter/expert.rs"
+
 # Not a member of the Aura workspace.
 [workspace]

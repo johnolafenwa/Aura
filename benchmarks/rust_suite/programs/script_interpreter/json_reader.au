@@ -1,0 +1,171 @@
+# DeskScript JSON is the ASCII, integral subset of JSON. Parse directly
+# into heap objects and arrays. The scanner is deliberately separate
+# from the source scanner, since JSON forbids comments and hex numbers.
+import ascii
+from heap import Heap
+from values import Exit, Value
+
+
+QUOTE: int64 = 34
+SLASH: int64 = 92
+MINUS: int64 = 45
+ZERO: int64 = 48
+OPEN_BRACE: int64 = 123
+CLOSE_BRACE: int64 = 125
+OPEN_BRACKET: int64 = 91
+CLOSE_BRACKET: int64 = 93
+COMMA: int64 = 44
+COLON: int64 = 58
+
+
+class Reader:
+    text: str
+    position: int64
+
+    def peek(self) -> int64:
+        if self.position >= len(self.text):
+            return -1
+        return ord(self.text[self.position])
+
+    def accept(mut self, code: int64) -> bool:
+        if self.peek() != code:
+            return false
+        self.position += 1
+        return true
+
+    def skip(mut self):
+        while ascii.space(self.peek()):
+            self.position += 1
+
+    def expect(mut self, delimiter: int64) -> Result[None, Exit]:
+        self.skip()
+        if not self.accept(delimiter):
+            return Result.Err(Exit.Fault("json"))
+        self.skip()
+        return Result.Ok(None)
+
+    def literal(mut self, expected: str, value: own Value) -> Result[Value, Exit]:
+        end = self.position + len(expected)
+        if end > len(self.text):
+            return Result.Err(Exit.Fault("json"))
+        if self.text[self.position:end] != expected:
+            return Result.Err(Exit.Fault("json"))
+        self.position = end
+        return Result.Ok(value)
+
+    def integer(mut self) -> Result[Value, Exit]:
+        negative = self.accept(MINUS)
+        if self.accept(ZERO):
+            if ascii.digit(self.peek()):
+                return Result.Err(Exit.Fault("json"))
+            return Result.Ok(Value.Number(0))
+        if not ascii.digit(self.peek()):
+            return Result.Err(Exit.Fault("json"))
+
+        mut number = 0
+        while ascii.digit(self.peek()):
+            number = number * 10 + self.peek() - ZERO
+            if number >= 1000000000000000:
+                return Result.Err(Exit.Fault("json"))
+            self.position += 1
+        if negative:
+            return Result.Ok(Value.Number(-number))
+        return Result.Ok(Value.Number(number))
+
+    def escaped(mut self) -> Result[str, Exit]:
+        if self.accept(117):
+            code = ascii.hex(self.text, self.position, 4)
+            if code < 0:
+                return Result.Err(Exit.Fault("json"))
+            self.position += 4
+            return Result.Ok(chr(code))
+        letter = ascii.escape(self.peek())
+        if letter < 0:
+            return Result.Err(Exit.Fault("json"))
+        self.position += 1
+        return Result.Ok(chr(letter))
+
+    def quoted(mut self) -> Result[str, Exit]:
+        if not self.accept(QUOTE):
+            return Result.Err(Exit.Fault("json"))
+        mut pieces: list[str] = []
+        mut start = self.position
+        while self.position < len(self.text):
+            code = self.peek()
+            if code < 32 or code > 127:
+                return Result.Err(Exit.Fault("json"))
+            if code == QUOTE:
+                pieces.append(self.text[start:self.position])
+                self.position += 1
+                return Result.Ok("".join(pieces))
+            if code == SLASH:
+                pieces.append(self.text[start:self.position])
+                self.position += 1
+                character = try self.escaped()
+                pieces.append(character)
+                start = self.position
+            else:
+                self.position += 1
+        return Result.Err(Exit.Fault("json"))
+
+    def array(mut self, storage: mut Heap) -> Result[Value, Exit]:
+        try self.expect(OPEN_BRACKET)
+        mut items: list[Value] = []
+        if self.accept(CLOSE_BRACKET):
+            return Result.Ok(storage.array(items))
+        while true:
+            item = try self.read(storage)
+            items.append(item)
+            self.skip()
+            if self.accept(CLOSE_BRACKET):
+                break
+            try self.expect(COMMA)
+        return Result.Ok(storage.array(items))
+
+    def object(mut self, storage: mut Heap) -> Result[Value, Exit]:
+        try self.expect(OPEN_BRACE)
+        id = storage.object()
+        if self.accept(CLOSE_BRACE):
+            return Result.Ok(Value.Object(id))
+        while true:
+            key = try self.quoted()
+            try self.expect(COLON)
+            value = try self.read(storage)
+            storage.objects[id].put(key, value)
+            self.skip()
+            if self.accept(CLOSE_BRACE):
+                break
+            try self.expect(COMMA)
+        return Result.Ok(Value.Object(id))
+
+    def read(mut self, storage: mut Heap) -> Result[Value, Exit]:
+        self.skip()
+        code = self.peek()
+        if code == QUOTE:
+            text = try self.quoted()
+            return Result.Ok(Value.Text(text))
+        if code == OPEN_BRACKET:
+            return self.array(storage)
+        if code == OPEN_BRACE:
+            return self.object(storage)
+        if code == MINUS or ascii.digit(code):
+            return self.integer()
+        if code == 110:
+            return self.literal("null", Value.Null)
+        if code == 116:
+            return self.literal("true", Value.Flag(true))
+        if code == 102:
+            return self.literal("false", Value.Flag(false))
+        return Result.Err(Exit.Fault("json"))
+
+    def document(mut self, storage: mut Heap) -> Result[Value, Exit]:
+        value = try self.read(storage)
+        self.skip()
+        if self.position < len(self.text):
+            return Result.Err(Exit.Fault("json"))
+        return Result.Ok(value)
+
+
+public def parse(storage: mut Heap, text: str) -> Result[Value, Exit]:
+    mut reader = Reader(text=text.clone(), position=0)
+    return reader.document(storage)

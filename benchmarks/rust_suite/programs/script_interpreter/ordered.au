@@ -1,0 +1,96 @@
+# Both Map and Set keep insertion order. Keys compare by DeskScript
+# strict equality, which includes reference identity. Updating an entry
+# changes the value without changing the original position.
+import values
+from values import Value
+
+
+public class Pair:
+    public key: Value
+    public value: Value
+
+
+public class Collection:
+    public is_map: bool
+    public entries: list[Pair]
+
+    public def size(self) -> int64:
+        return len(self.entries)
+
+    public def display(self) -> str:
+        if self.is_map:
+            return "[object Map]"
+        return "[object Set]"
+
+    def position(self, key: Value) -> int64:
+        for i in range(len(self.entries)):
+            if values.strict(self.entries[i].key, key):
+                return i
+        return -1
+
+    public def has(self, key: Value) -> bool:
+        return self.position(key) >= 0
+
+    public def get(self, key: Value) -> Value:
+        position = self.position(key)
+        if position < 0:
+            return Value.Undefined
+        return values.duplicate(self.entries[position].value)
+
+    public def put(mut self, key: Value, value: Value):
+        position = self.position(key)
+        if position < 0:
+            entry = Pair(
+                key=values.duplicate(key),
+                value=values.duplicate(value),
+            )
+            self.entries.append(entry)
+        else:
+            self.entries[position].value = values.duplicate(value)
+
+    public def add(mut self, value: Value):
+        if not self.has(value):
+            self.entries.append(
+                Pair(
+                    key=values.duplicate(value),
+                    value=values.duplicate(value),
+                )
+            )
+
+    public def delete(mut self, key: Value) -> bool:
+        position = self.position(key)
+        if position < 0:
+            return false
+        _ = self.entries.pop(position)
+        return true
+
+    public def clear(mut self):
+        self.entries.clear()
+
+    public def keys(self) -> list[Value]:
+        mut out: list[Value] = []
+        for pair in self.entries:
+            out.append(values.duplicate(pair.key))
+        return out
+
+    public def contents(self) -> list[Value]:
+        mut out: list[Value] = []
+        for pair in self.entries:
+            out.append(values.duplicate(pair.value))
+        return out
+
+    public def snapshot(self) -> list[Pair]:
+        """A callback may mutate or clear the collection it is visiting."""
+        mut pairs: list[Pair] = []
+        for entry in self.entries:
+            pairs.append(
+                Pair(
+                    key=values.duplicate(entry.key),
+                    value=values.duplicate(entry.value),
+                )
+            )
+        return pairs
+
+
+public def empty(is_map: bool) -> Collection:
+    return Collection(is_map=is_map, entries=[])

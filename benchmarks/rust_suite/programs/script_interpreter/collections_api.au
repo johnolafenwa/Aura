@@ -1,0 +1,115 @@
+# Construct and query ordered collections. Snapshot iterators return
+# arrays, so callers can consume a result more than once.
+import algebra
+import ordered
+import values
+from heap import Heap
+from values import Exit, Value
+
+
+def insert_pair(
+    collection: mut ordered.Collection,
+    storage: Heap,
+    value: Value,
+) -> Result[None, Exit]:
+    match value:
+        case Value.Array(id):
+            view pair = storage.arrays[id]
+            if len(pair) != 2:
+                return Result.Err(Exit.Fault("type"))
+            collection.put(pair[0], pair[1])
+            return Result.Ok(None)
+        case _:
+            return Result.Err(Exit.Fault("type"))
+
+
+def from_pairs(
+    storage: Heap,
+    collection: mut ordered.Collection,
+    source: Value,
+) -> Result[None, Exit]:
+    match source:
+        case Value.Array(id):
+            for pair in storage.arrays[id]:
+                try insert_pair(collection, storage, pair)
+            return Result.Ok(None)
+        case _:
+            return Result.Err(Exit.Fault("type"))
+
+
+public def construct(
+    storage: mut Heap,
+    is_map: bool,
+    args: list[Value],
+) -> Result[Value, Exit]:
+    try values.arity(args, 0, 1)
+    mut entries = ordered.empty(is_map)
+    if len(args) == 1:
+        if is_map:
+            try from_pairs(storage, entries, args[0])
+        else:
+            items = try storage.iterable(args[0], false)
+            for item in items:
+                entries.add(item)
+    return Result.Ok(storage.collection(entries))
+
+
+def inspect(
+    storage: mut Heap,
+    id: int64,
+    name: str,
+    args: list[Value],
+) -> Result[Value, Exit]:
+    try values.arity(args, 0, 0)
+    if name == "keys":
+        keys = storage.collections[id].keys()
+        return Result.Ok(storage.array(keys))
+    if name == "values":
+        items = storage.collections[id].contents()
+        return Result.Ok(storage.array(items))
+    entries = storage.pairs(id)
+    return Result.Ok(storage.array(entries))
+
+
+def map_method(
+    storage: mut Heap,
+    id: int64,
+    name: str,
+    args: list[Value],
+) -> Result[Value, Exit]:
+    if name == "get":
+        try values.arity(args, 1, 1)
+        return Result.Ok(storage.collections[id].get(args[0]))
+    if name == "set":
+        try values.arity(args, 2, 2)
+        storage.collections[id].put(args[0], args[1])
+        return Result.Ok(Value.Collection(id))
+    return Result.Err(Exit.Fault("type"))
+
+
+public def method(
+    storage: mut Heap,
+    id: int64,
+    name: str,
+    args: list[Value],
+) -> Result[Value, Exit]:
+    if name == "keys" or name == "values" or name == "entries":
+        return inspect(storage, id, name, args)
+    if name == "has":
+        try values.arity(args, 1, 1)
+        return Result.Ok(Value.Flag(storage.collections[id].has(args[0])))
+    if name == "delete":
+        try values.arity(args, 1, 1)
+        removed = storage.collections[id].delete(args[0])
+        return Result.Ok(Value.Flag(removed))
+    if name == "clear":
+        try values.arity(args, 0, 0)
+        storage.collections[id].clear()
+        return Result.Ok(Value.Undefined)
+    if storage.collections[id].is_map:
+        return map_method(storage, id, name, args)
+    if name == "add":
+        try values.arity(args, 1, 1)
+        storage.collections[id].add(args[0])
+        return Result.Ok(Value.Collection(id))
+    return algebra.method(storage, id, name, args)

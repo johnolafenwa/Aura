@@ -1,0 +1,128 @@
+# Compact JSON preserves insertion order. The path stack tracks
+# ancestors, so a diamond of shared references is valid.
+import values
+from heap import Heap
+from values import Exit, Value
+
+
+HEX_DIGITS = "0123456789abcdef"
+
+
+def control(code: int64) -> str:
+    if code == 8:
+        return "\\b"
+    if code == 9:
+        return "\\t"
+    if code == 10:
+        return "\\n"
+    if code == 12:
+        return "\\f"
+    if code == 13:
+        return "\\r"
+    high = code // 16
+    low = code % 16
+    return "\\u00" + HEX_DIGITS[high:high + 1] + HEX_DIGITS[low:low + 1]
+
+
+def quote(text: str) -> str:
+    mut parts = ["\""]
+    mut start = 0
+    for i in range(len(text)):
+        code = ord(text[i])
+        if code == 34 or code == 92 or code < 32:
+            parts.append(text[start:i])
+            if code == 34:
+                parts.append("\\\"")
+            elif code == 92:
+                parts.append("\\\\")
+            else:
+                parts.append(control(code))
+            start = i + 1
+    parts.append(text[start:])
+    parts.append("\"")
+    return "".join(parts)
+
+
+def omitted(value: Value) -> bool:
+    match value:
+        case Value.Undefined:
+            return true
+        case Value.Function(_):
+            return true
+        case Value.Native(_):
+            return true
+        case _:
+            return false
+
+
+class Writer:
+    path: list[Value]
+    fragments: list[str]
+
+    def enter(mut self, value: Value) -> Result[None, Exit]:
+        for ancestor in self.path:
+            if values.strict(ancestor, value):
+                return Result.Err(Exit.Fault("cycle"))
+        self.path.append(values.duplicate(value))
+        return Result.Ok(None)
+
+    def leave(mut self):
+        _ = self.path.pop()
+
+    def array(mut self, storage: Heap, id: int64) -> Result[None, Exit]:
+        try self.enter(Value.Array(id))
+        self.fragments.append("[")
+        for i in range(len(storage.arrays[id])):
+            if i > 0:
+                self.fragments.append(",")
+            view item = storage.arrays[id][i]
+            if omitted(item):
+                self.fragments.append("null")
+            else:
+                try self.write(storage, item)
+        self.fragments.append("]")
+        self.leave()
+        return Result.Ok(None)
+
+    def object(mut self, storage: Heap, id: int64) -> Result[None, Exit]:
+        try self.enter(Value.Object(id))
+        self.fragments.append("{")
+        mut first = true
+        for entry in storage.objects[id].entries:
+            if omitted(entry.value):
+                continue
+            if not first:
+                self.fragments.append(",")
+            first = false
+            self.fragments.append(quote(entry.key))
+            self.fragments.append(":")
+            try self.write(storage, entry.value)
+        self.fragments.append("}")
+        self.leave()
+        return Result.Ok(None)
+
+    def write(mut self, storage: Heap, value: Value) -> Result[None, Exit]:
+        match value:
+            case Value.Array(id):
+                return self.array(storage, id)
+            case Value.Object(id):
+                return self.object(storage, id)
+            case Value.Text(text):
+                self.fragments.append(quote(text))
+            case Value.Pattern(_):
+                self.fragments.append("{}")
+            case Value.Collection(_):
+                self.fragments.append("{}")
+            case Value.Namespace(_):
+                self.fragments.append("{}")
+            case _:
+                self.fragments.append(storage.text(value))
+        return Result.Ok(None)
+
+
+public def stringify(storage: Heap, value: Value) -> Result[Value, Exit]:
+    if omitted(value):
+        return Result.Ok(Value.Undefined)
+    mut writer = Writer(path=[], fragments=[])
+    try writer.write(storage, value)
+    return Result.Ok(Value.Text("".join(writer.fragments)))

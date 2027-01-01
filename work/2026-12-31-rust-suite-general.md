@@ -662,3 +662,95 @@ The Python model matched the medium result for 2,000 rounds.
 | Program | Category | Aura | Ordinary Rust | Expert Rust | Runs | Check |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | `revision_store` | storage | 15883.8 | 199.2 | 83.3 | 3 | Pass |
+
+### DeskScript Interpreter
+
+The 5,176 Aura lines implement an integer JavaScript dialect and run a
+courier dispatch script with fresh state for each evaluation. A plain
+build proved 19 of 19 contract checks. The test driver covers script
+cases, syntax and runtime errors, the embedded dispatch program and
+three generated counts. Aura also matched the Python model at 211
+rounds. The code, workload and fixtures are original MIT work.
+
+#### Locked receiver
+
+A method call in a loop bound kept the receiver locked. Aura reported
+AU2999 when the body mutated it. The expected list below is [1].
+The interpreter reads the size into a local before the loop.
+
+```text
+class Bucket:
+    entries: list[int64]
+    def size(self) -> int64:
+        return len(self.entries)
+
+class Store:
+    buckets: list[Bucket]
+    arrays: list[list[int64]]
+
+    def save(mut self, values: own list[int64]) -> int64:
+        self.arrays.append(values)
+        return len(self.arrays)
+
+    def pairs(mut self, index: int64) -> list[int64]:
+        mut result: list[int64] = []
+        for i in range(self.buckets[index].size()):
+            value = self.buckets[index].entries[i]
+            result.append(self.save([i, value]))
+        return result
+
+def main():
+    mut store = Store(buckets=[Bucket(entries=[10])], arrays=[])
+    print(store.pairs(0))
+```
+
+#### Local shadowing the parser module
+
+With a module-level list and a local named parser, checking main.au
+triggered AU1101 during MIR lowering. The source should print 6.
+The application names the variable reader.
+
+```text
+# parser.au
+DATA = ["let"]
+
+class Parser:
+    n: int64
+
+    def parse(self) -> int64:
+        return self.n
+
+public def parse(source: int64) -> int64:
+    parser = Parser(n=source + len(DATA))
+    return parser.parse()
+
+# main.au
+import parser
+
+def main():
+    print(parser.parse(5))
+```
+
+Ordinary Rust also parses once, interprets the tree with lexical
+environments, stores mutable objects by identity, preserves property
+order and uses a stable comparison sort. Expert Rust uses contiguous
+binding arenas, resolves integer slots and reclaims call frames when
+no closure was created.
+
+The Python model matched the medium result for 384 rounds.
+
+## Final Checks
+
+All 30 suite checks and eight application test drivers passed on the
+three implementations. All 17 suite script tests passed. The revision
+store and interpreter timings used a restored workspace and rebuilt
+Rust release binaries. The other timings preceded the interruption.
+Peak memory was unavailable because the machine lacked /usr/bin/time.
+Document layout is the only missing medium Aura result. No changes to
+the runner, bar or draw rules are included.
+
+### Interpreter Times
+
+| Program | Category | Aura | Ordinary Rust | Expert Rust | Runs | Check |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| `script_interpreter` | interpreters | 111999.4 | 199.3 | 136.5 | 3 | Pass |

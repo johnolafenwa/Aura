@@ -1,0 +1,63 @@
+# Resolve references before evaluating the right-hand side. A property
+# reference owns its receiver handle and computed key. It survives array
+# growth, object deletion, and arbitrary calls in the right-hand side.
+import values
+from heap import Heap
+from scopes import Address, Environment
+from values import Exit, Value
+
+
+public enum Reference:
+    Local(address: Address)
+    Property(target: Value, key: str)
+
+
+public def read(
+    environment: Environment,
+    storage: Heap,
+    place: Reference,
+) -> Result[Value, Exit]:
+    match place:
+        case Reference.Local(address):
+            return Result.Ok(environment.read(address))
+        case Reference.Property(receiver, key):
+            return storage.get(receiver, key)
+
+
+public def write(
+    environment: mut Environment,
+    storage: mut Heap,
+    place: Reference,
+    value: Value,
+) -> Result[None, Exit]:
+    match place:
+        case Reference.Local(address):
+            return environment.write(address, values.duplicate(value))
+        case Reference.Property(receiver, key):
+            return storage.set(receiver, key, values.duplicate(value))
+
+
+public def update(
+    environment: mut Environment,
+    storage: mut Heap,
+    place: Reference,
+    increment: bool,
+    prefix: bool,
+) -> Result[Value, Exit]:
+    value = try read(environment, storage, place)
+    old = try values.numeric(value)
+    delta = 1 if increment else -1
+    new = Value.Number(old + delta)
+    try write(environment, storage, place, new)
+    if prefix:
+        return Result.Ok(new)
+    return Result.Ok(Value.Number(old))
+
+
+public def delete(storage: mut Heap, place: Reference) -> Result[Value, Exit]:
+    match place:
+        case Reference.Local(_):
+            return Result.Err(Exit.Fault("type"))
+        case Reference.Property(receiver, key):
+            try storage.remove(receiver, key)
+            return Result.Ok(Value.Flag(true))

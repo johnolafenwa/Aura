@@ -1,0 +1,115 @@
+# Object built-ins enumerate only the receiver's own properties. Reads
+# and the 'in' operator use the prototype chain in heap.au.
+import values
+from heap import Heap
+from values import Exit, Value
+
+
+def ordinary(value: Value) -> Result[int64, Exit]:
+    match value:
+        case Value.Object(id):
+            return Result.Ok(id)
+        case _:
+            return Result.Err(Exit.Fault("type"))
+
+
+def create(heap: mut Heap, args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 1, 1)
+    match args[0]:
+        case Value.Null:
+            return Result.Ok(Value.Object(heap.object()))
+        case Value.Object(index):
+            return Result.Ok(Value.Object(heap.object(index)))
+        case _:
+            return Result.Err(Exit.Fault("type"))
+
+
+def prototype(heap: Heap, args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 1, 1)
+    id = try ordinary(args[0])
+    parent = heap.objects[id].prototype
+    if parent < 0:
+        return Result.Ok(Value.Null)
+    return Result.Ok(Value.Object(parent))
+
+
+def has_own(heap: Heap, args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 2, 2)
+    key = heap.text(args[1])
+    has = try heap.contains(args[0], key, true)
+    return Result.Ok(Value.Flag(has))
+
+
+def enumerate_keys(
+    heap: mut Heap,
+    name: str,
+    args: list[Value],
+) -> Result[Value, Exit]:
+    try values.arity(args, 1, 1)
+    names = try heap.keys(args[0])
+    mut output: list[Value] = []
+    for key in names:
+        if name == "Object.keys":
+            output.append(Value.Text(key.clone()))
+        else:
+            value = try heap.get(args[0], key)
+            if name == "Object.values":
+                output.append(value)
+            else:
+                pair = [Value.Text(key.clone()), value]
+                output.append(heap.array(pair))
+    return Result.Ok(heap.array(output))
+
+
+public def copy_into(heap: mut Heap, id: int64, source: Value) -> Result[None, Exit]:
+    names = try heap.keys(source)
+    for key in names:
+        member = try heap.get(source, key)
+        heap.objects[id].put(key, member)
+    return Result.Ok(None)
+
+
+def assign(heap: mut Heap, args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 1, -1)
+    id = try ordinary(args[0])
+    for i in range(1, len(args)):
+        try copy_into(heap, id, args[i])
+    return Result.Ok(Value.Object(id))
+
+
+def pair_index(value: Value) -> Result[int64, Exit]:
+    match value:
+        case Value.Array(id):
+            return Result.Ok(id)
+        case _:
+            return Result.Err(Exit.Fault("type"))
+
+
+def from_entries(heap: mut Heap, args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 1, 1)
+    entries = try pair_index(args[0])
+    id = heap.object()
+    for i in range(len(heap.arrays[entries])):
+        pair = try pair_index(heap.arrays[entries][i])
+        if len(heap.arrays[pair]) != 2:
+            return Result.Err(Exit.Fault("type"))
+        key = heap.text(heap.arrays[pair][0])
+        value = values.duplicate(heap.arrays[pair][1])
+        heap.objects[id].put(key, value)
+    return Result.Ok(Value.Object(id))
+
+
+public def method(heap: mut Heap, name: str, args: list[Value]) -> Result[Value, Exit]:
+    if name == "Object.keys" or name == "Object.values" or name == "Object.entries":
+        return enumerate_keys(heap, name, args)
+    if name == "Object.create":
+        return create(heap, args)
+    if name == "Object.getPrototypeOf":
+        return prototype(heap, args)
+    if name == "Object.hasOwn":
+        return has_own(heap, args)
+    if name == "Object.assign":
+        return assign(heap, args)
+    if name == "Object.fromEntries":
+        return from_entries(heap, args)
+    return Result.Err(Exit.Fault("type"))
