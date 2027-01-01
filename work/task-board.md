@@ -33,6 +33,14 @@ Last updated: 2027-01-01
   The report records the scheduling effect and the remaining work
   needed for a portable dictionary implementation.
 
+## Faster `float32` matrix products (complete)
+
+- Target: `Array[float32].matmul` level with the CPU library PyTorch uses,
+  for the 0.20 inference engine.
+- Done: kernels, threads, ADR-0370, ADR-0371, checkpoint 113, manual and
+  changelog. [Work note](2026-12-31-float32-products.md)
+- Merged in #475.
+
 ## Programs that check but do not build (complete)
 
 - Target: `aura build` accepts every program `aura check` accepts.
