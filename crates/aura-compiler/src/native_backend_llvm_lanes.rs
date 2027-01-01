@@ -58,10 +58,7 @@ fn operand<'ctx>(instruction: InstructionValue<'ctx>, index: u32) -> Option<Basi
 
 /// The constant a lane number is.
 fn lane_number(value: BasicValueEnum<'_>) -> Option<usize> {
-    let BasicValueEnum::IntValue(value) = value else {
-        return None;
-    };
-    usize::try_from(value.get_zero_extended_constant()?).ok()
+    usize::try_from(value.into_int_value().get_zero_extended_constant()?).ok()
 }
 
 fn is_lane_count(lanes: usize) -> bool {
@@ -120,10 +117,8 @@ fn join_result<'ctx>(module: &Module<'ctx>, function: FunctionValue<'ctx>) -> Op
         if insert.get_opcode() != InstructionOpcode::InsertValue {
             return None;
         }
-        let [index] = insert.get_indices()[..] else {
-            return None;
-        };
-        fields[index as usize].get_or_insert(operand(insert, 1)?);
+        // Each field is a double, so one index names it.
+        fields[insert.get_indices()[0] as usize].get_or_insert(operand(insert, 1)?);
         inserts.push(insert);
         chain = operand(insert, 0)?;
     }
@@ -256,7 +251,7 @@ impl<'ctx> Tree<'ctx> {
         builder: &Builder<'ctx>,
         narrow: bool,
     ) -> Option<VectorValue<'ctx>> {
-        use InstructionOpcode::{Call, FAdd, FCmp, FMul, FNeg, FPExt, FPTrunc, FSub, Select};
+        use InstructionOpcode::{FAdd, FCmp, FMul, FNeg, FPExt, FPTrunc, FSub, Select};
         let (operation, operands) = match self {
             Tree::Values(lanes) => {
                 // A `float32` argument is a double that holds a `float`.
@@ -304,13 +299,13 @@ impl<'ctx> Tree<'ctx> {
                         .into_vector_value(),
                 )
             }
-            Call => {
+            // `operation` takes nothing else but a call.
+            _ => {
                 let intrinsic = Intrinsic::find(lane_intrinsic(operation)?)?;
                 let function = intrinsic.get_declaration(module, &[first.get_type().into()])?;
                 let call = builder.build_call(function, &[first.into()], "").ok()?;
                 return Some(call.try_as_basic_value().basic()?.into_vector_value());
             }
-            _ => return None,
         }
         .ok()
     }
@@ -333,9 +328,7 @@ fn gather<'ctx>(
     builder: &Builder<'ctx>,
     lanes: &[BasicValueEnum<'ctx>],
 ) -> Option<VectorValue<'ctx>> {
-    let BasicTypeEnum::FloatType(element) = lanes[0].get_type() else {
-        return None;
-    };
+    let element = lanes[0].into_float_value().get_type();
     if let Some(vector) = taken_from(lanes) {
         return Some(vector);
     }
@@ -381,9 +374,7 @@ fn taken_from<'ctx>(lanes: &[BasicValueEnum<'ctx>]) -> Option<VectorValue<'ctx>>
         {
             return None;
         }
-        let BasicValueEnum::VectorValue(vector) = operand(extract, 0)? else {
-            return None;
-        };
+        let vector = operand(extract, 0)?.into_vector_value();
         if *from.get_or_insert(vector) != vector {
             return None;
         }
@@ -439,10 +430,7 @@ fn holds_vectors(function: FunctionValue<'_>) -> bool {
 /// The lanes that a chain of insertions ending with `last` puts in a
 /// vector that held nothing.
 fn gathered_lanes<'ctx>(last: InstructionValue<'ctx>) -> Option<Vec<BasicValueEnum<'ctx>>> {
-    let BasicTypeEnum::VectorType(ty) = BasicTypeEnum::try_from(last.get_type()).ok()? else {
-        return None;
-    };
-    let count = ty.get_size() as usize;
+    let count = last.get_type().into_vector_type().get_size() as usize;
     if !is_lane_count(count) {
         return None;
     }
@@ -525,16 +513,7 @@ impl<'ctx> Joiner<'ctx> {
             return Some(*joined);
         }
         let block = phis[0].as_instruction().get_parent()?;
-        let from_all = |block: BasicBlock<'ctx>| {
-            phis.iter()
-                .all(|phi| phi.get_incomings().any(|(_, from)| from == block))
-        };
-        if !phis[0].get_incomings().all(|(_, block)| from_all(block)) {
-            return None;
-        }
-        let BasicTypeEnum::FloatType(wide) = phis[0].as_basic_value().get_type() else {
-            return None;
-        };
+        let wide = phis[0].as_basic_value().into_float_value().get_type();
         let context = wide.get_context();
         let element = if narrow { context.f32_type() } else { wide };
         self.builder
