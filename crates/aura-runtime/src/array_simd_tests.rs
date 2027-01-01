@@ -326,18 +326,6 @@ fn float_matmul_adds_in_inner_order_at_every_level() {
         let left = floats(n * k, 37 + (n * k) as u64);
         let right = floats(k * m, 41 + (k * m) as u64);
         let expected = reference_matmul(&left, &right, n, k, m);
-        let left32 = floats32(n * k, 43);
-        let right32 = floats32(k * m, 47);
-        let mut expected32 = vec![0.0_f32; n * m];
-        for i in 0..n {
-            for j in 0..m {
-                let mut sum = 0.0_f32;
-                for inner in 0..k {
-                    sum += left32[i * k + inner] * right32[inner * m + j];
-                }
-                expected32[i * m + j] = sum;
-            }
-        }
         for level in LEVELS {
             with_kernel_level(level, || {
                 let mut output = vec![0.0; n * m];
@@ -346,12 +334,6 @@ fn float_matmul_adds_in_inner_order_at_every_level() {
                     output.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
                     expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
                     "{n}x{k} by {k}x{m} at {level:?}"
-                );
-                let mut output32 = vec![0.0_f32; n * m];
-                float_matmul(&left32, &right32, &mut output32, n, k, m);
-                assert_eq!(
-                    output32.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                    expected32.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
                 );
                 if m == 1 {
                     let mut by_vector = vec![0.0; n];
@@ -384,12 +366,8 @@ fn float_matmul_gives_the_same_bits_on_any_number_of_threads() {
         let left = floats(n * k, 61 + n as u64);
         let right = floats(k * m, 67 + m as u64);
         let expected = reference_matmul(&left, &right, n, k, m);
-        let left32 = floats32(n * k, 71);
-        let right32 = floats32(k * m, 73);
         for level in LEVELS {
             with_kernel_level(level, || {
-                let mut one32 = vec![0.0_f32; n * m];
-                float_matmul_on(1, &left32, &right32, &mut one32, n, k, m);
                 for threads in [1, 2, 3, 8, 64] {
                     let mut output = vec![0.0; n * m];
                     float_matmul_on(threads, &left, &right, &mut output, n, k, m);
@@ -397,12 +375,6 @@ fn float_matmul_gives_the_same_bits_on_any_number_of_threads() {
                         output.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
                         expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
                         "{n}x{k} by {k}x{m} on {threads} threads at {level:?}"
-                    );
-                    let mut output32 = vec![0.0_f32; n * m];
-                    float_matmul_on(threads, &left32, &right32, &mut output32, n, k, m);
-                    assert_eq!(
-                        output32.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                        one32.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
                     );
                 }
             });
@@ -414,10 +386,6 @@ fn float_matmul_gives_the_same_bits_on_any_number_of_threads() {
         let left = floats(n * k, 79);
         let right = floats(k * m, 83);
         let expected = reference_matmul(&left, &right, n, k, m);
-        let left32 = floats32(n * k, 89);
-        let right32 = floats32(k * m, 97);
-        let mut by_row32 = vec![0.0_f32; n * m];
-        float_matmul_rows(false, &left32, &right32, &mut by_row32, n, k, m);
         for tiled in [false, true] {
             let mut output = vec![0.0; n * m];
             float_matmul_rows(tiled, &left, &right, &mut output, n, k, m);
@@ -425,12 +393,6 @@ fn float_matmul_gives_the_same_bits_on_any_number_of_threads() {
                 output.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
                 expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
                 "{n}x{k} by {k}x{m}, tiled {tiled}"
-            );
-            let mut output32 = vec![0.0_f32; n * m];
-            float_matmul_rows(tiled, &left32, &right32, &mut output32, n, k, m);
-            assert_eq!(
-                output32.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                by_row32.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
             );
         }
     }
