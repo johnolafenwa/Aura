@@ -384,7 +384,9 @@ fn main() {
                 (false, false) => lower_path_to_mir(Path::new(&input.path)),
                 (false, true) => lower_path_to_mir_with_source_locations(Path::new(&input.path)),
             };
-            let result = if let Some(options) = proved_checks.options(verified.is_some(), debug) {
+            let result = if let Some(mut options) = proved_checks.options(verified.is_some(), debug)
+            {
+                options.notices = diagnostic_format == DiagnosticFormat::Human;
                 match aura_compiler::lower_path_to_mir_with_proved_checks(
                     Path::new(&input.path),
                     input.from_stdin.then_some(input.source.as_str()),
@@ -1224,6 +1226,7 @@ fn handle_test_command(args: Vec<String>) {
     let verification = verify.then(|| {
         let options = aura_compiler::verify::Options {
             cache_dir: verify_cache_root(),
+            notices: matches!(format, TestReportFormat::Human),
             ..aura_compiler::verify::Options::default()
         };
         let package = verify_package(&[], &options);
@@ -4955,6 +4958,7 @@ fn handle_verify_command(args: Vec<String>) {
     };
     let mut options = aura_compiler::verify::Options {
         cache_dir: verify_cache_root(),
+        notices: diagnostic_format == DiagnosticFormat::Human,
         ..aura_compiler::verify::Options::default()
     };
     let mut deny = aura_compiler::verify::Deny::default();
@@ -5378,6 +5382,36 @@ fn write_package_spec(format: DiagnosticFormat, package: &aura_compiler::verify:
     ));
 }
 
+/// The functions with a check the solver gave up on, most checks first, as
+/// one line of the summary.
+fn out_of_time(report: &aura_compiler::verify::Report) -> String {
+    let mut checks: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for (index, obligation) in report.obligations.iter().enumerate() {
+        // The solvers answered a check they disagree about.
+        let disputed = report
+            .disputes
+            .iter()
+            .any(|dispute| dispute.obligation == index);
+        if obligation.status == aura_compiler::verify::Status::Unknown && !disputed {
+            *checks.entry(&obligation.function).or_default() += 1;
+        }
+    }
+    if checks.is_empty() {
+        return String::new();
+    }
+    let mut checks: Vec<(&str, usize)> = checks.into_iter().collect();
+    checks.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    let functions = checks
+        .iter()
+        .map(|(function, count)| {
+            let noun = if *count == 1 { "check" } else { "checks" };
+            format!("`{function}` ({count} {noun})")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("the solver gave up within its limit in {functions}\n")
+}
+
 /// The summary of one verified file: its counts, and the open checks by
 /// outcome when there are any.
 fn verify_summary(path: &str, report: &aura_compiler::verify::Report) -> String {
@@ -5421,6 +5455,7 @@ fn verify_summary(path: &str, report: &aura_compiler::verify::Report) -> String 
             report.not_modeled(),
             report.undecided()
         ));
+        summary.push_str(&out_of_time(report));
         if !report.disputes.is_empty() {
             summary.push_str(&format!(
                 "the solvers disagree about {} of the undecided checks\n",
@@ -6175,7 +6210,8 @@ fn build_freestanding(args: Vec<String>, diagnostics: source_diagnostics::Option
     let program = checked_freestanding_program(&input, diagnostic_format);
     // No verification runs before a freestanding build, so it keeps every
     // check unless asked.
-    let lowered = if let Some(options) = proved_checks.options(false, false) {
+    let lowered = if let Some(mut options) = proved_checks.options(false, false) {
+        options.notices = diagnostic_format == DiagnosticFormat::Human;
         aura_compiler::lower_program_to_mir_with_proved_checks(&program, false, &options).map(
             |(mir, removed)| {
                 proved_checks.report(removed, diagnostic_format);

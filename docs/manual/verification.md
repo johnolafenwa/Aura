@@ -365,8 +365,9 @@ not proved: 1 failed, 0 not modeled, 0 undecided
 ```
 
 The second line counts the functions by [status](#function-statuses). When
-a check is open, the last line counts the open checks by outcome: failed,
-not modeled, and undecided, and the `todo` stubs when there are any.
+a check is open, the next line counts the open checks by outcome: failed,
+not modeled, and undecided, and the `todo` stubs when there are any. When a
+check is undecided, one more line names each function the solver gave up in.
 
 | Code | Meaning |
 | --- | --- |
@@ -910,6 +911,17 @@ still open after that second is asked again in two fresh solver
 processes, one with the problem on its own and one like the first, both
 with the full limit. The first answer that decides the check wins, and the
 other process stops.
+
+Some functions hold facts the solver cannot work with, so that nearly every
+check runs into the limit. After three undecided checks in a function, its
+other implicit checks (overflow, division, indexes and keys) get one second
+for the second attempt as well. A check the program wrote always gets the
+full limit, and a `--timeout` above 10000 gives the full limit to every check.
+
+When a function takes longer than 10 seconds, `aura verify`, `aura build` and
+the other commands that verify name it on standard error, such as ``aura:
+still proving `ordered` (sort.au:5) after 10 s``, and again each time the wait
+has doubled. With `--format json` they print no such line.
 
 A watchdog guards every answer. A solver that has not answered a little
 over two seconds past its wall-clock limit is stopped, the check is reported as

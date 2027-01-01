@@ -43,6 +43,8 @@ mod lints;
 pub use lints::{Lint, LintKind, SpecLints};
 #[path = "verify_members.rs"]
 mod members;
+#[path = "verify_notices.rs"]
+mod notices;
 #[path = "verify_private.rs"]
 mod private;
 #[path = "verify_proof_steps.rs"]
@@ -673,6 +675,9 @@ pub struct Options {
     pub timeout_ms: u64,
     /// Only functions whose name contains this text.
     pub function_filter: Option<String>,
+    /// Say on standard error which function is being proved when one takes
+    /// long (see `verify_notices`).
+    pub notices: bool,
     /// Print each query's SMT text to standard error. The default is
     /// whether `AURA_VERIFY_TRACE` is set.
     pub trace: bool,
@@ -762,6 +767,7 @@ impl Default for Options {
             solver: None,
             timeout_ms: 10_000,
             function_filter: None,
+            notices: false,
             trace: std::env::var_os("AURA_VERIFY_TRACE").is_some(),
             cache_dir: None,
             prove_sites: false,
@@ -2055,6 +2061,7 @@ pub fn verify_module(
     let mut stability_solvers: stability::Slots = Default::default();
     let mut unstable_keys: BTreeMap<_, BTreeSet<&'static str>> = BTreeMap::new();
     let trace = options.trace;
+    let notices = options.notices.then(notices::Notices::start);
     let raw_effects = raw_memory::affected_functions(module);
     // The module body is verified like a function. A build that removes
     // proved checks runs it only for erased contract obligations.
@@ -2158,6 +2165,9 @@ pub fn verify_module(
         } else {
             function.module_name.clone()
         };
+        if let Some(notices) = &notices {
+            notices.working_on(&public, function);
+        }
         let mut exec = exec::Exec::new(&cx, function);
         exec.prove_sites = options.prove_sites && !is_erased_only;
         if raw_effects.contains(function.name.as_str()) {
@@ -2301,8 +2311,8 @@ pub fn verify_module(
                 } else {
                     options.timeout_ms
                 };
-                let full_start = || match &command {
-                    Some(command) => smt::Solver::start(command, full_ms),
+                let full_start = |limit_ms: u64| match &command {
+                    Some(command) => smt::Solver::start(command, limit_ms),
                     None => Err(NO_SOLVER.to_string()),
                 };
                 // Only Z3 takes a new limit between queries.
@@ -2314,6 +2324,9 @@ pub fn verify_module(
                         quick_ms: options.timeout_ms.min(QUICK_TIMEOUT_MS),
                         full_ms,
                         erased_only,
+                        // A limit above the usual one asks for the time.
+                        undecided_limit: (full_ms <= Options::default().timeout_ms)
+                            .then_some(UNDECIDED_LIMIT),
                         start: &full_start,
                     });
                 let solved = solve(
@@ -2571,6 +2584,9 @@ pub fn verify_module(
             Ok(solved.statuses)
         };
         for (function, public) in &lint_targets {
+            if let Some(notices) = &notices {
+                notices.working_on(public, function);
+            }
             let Some(decl) = cx.entry_decl(&function.name) else {
                 continue;
             };
@@ -3047,8 +3063,14 @@ struct Retry<'a> {
     full_ms: u64,
     /// Whether only an erased check gets the second attempt.
     erased_only: bool,
-    /// Starts a fresh solver with the full limit.
-    start: &'a dyn Fn() -> std::result::Result<smt::Solver, String>,
+    /// After how many undecided checks of a function the others get only
+    /// `quick_ms` for the second attempt too. Each check that runs into the
+    /// limit takes seconds, and a function whose facts the solver cannot
+    /// work with runs into it with nearly every check. A check the program
+    /// wrote, and an erased one, always gets the full limit.
+    undecided_limit: Option<usize>,
+    /// Starts a fresh solver with a limit in milliseconds.
+    start: &'a dyn Fn(u64) -> std::result::Result<smt::Solver, String>,
 }
 
 impl Retry<'_> {
@@ -3061,7 +3083,12 @@ impl Retry<'_> {
         exec: &exec::Exec<'_>,
         obligation: &exec::Obligation,
         query: &str,
+        undecided: usize,
     ) -> Status {
+        let hurry = self.undecided_limit.is_some_and(|limit| undecided >= limit)
+            && !obligation.erased
+            && !obligation.is_written();
+        let limit_ms = if hurry { self.quick_ms } else { self.full_ms };
         let mut problem = String::new();
         for decl in &exec.decls {
             problem.push_str(decl);
@@ -3073,7 +3100,7 @@ impl Retry<'_> {
         let mut racers: Vec<smt::Solver> = [problem, scoped]
             .iter()
             .filter_map(|text| {
-                let mut solver = (self.start)().ok()?;
+                let mut solver = (self.start)(limit_ms).ok()?;
                 solver.send(text).ok()?;
                 solver.start_check().ok()?;
                 Some(solver)
@@ -3097,6 +3124,9 @@ impl Retry<'_> {
         Status::Unknown
     }
 }
+
+/// See [`Retry::undecided_limit`].
+const UNDECIDED_LIMIT: usize = 3;
 
 /// How long a race of solvers waits on one before it looks at the other.
 const RACE_POLL: std::time::Duration = std::time::Duration::from_millis(10);
@@ -3562,7 +3592,7 @@ fn solve(
                                 retry.quick_ms
                             );
                         }
-                        retry.again(&solver.base, exec, obligation, &query)
+                        retry.again(&solver.base, exec, obligation, &query, undecided)
                     }
                     status => status,
                 }
