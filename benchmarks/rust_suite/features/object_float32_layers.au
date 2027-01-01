@@ -1,0 +1,46 @@
+# Runs small neural network layers, each an object with float32 weights.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Layer:
+    weights: list[float32]
+    bias: list[float32]
+    inputs: int64
+
+    def forward(self, values: list[float32]) -> list[float32]:
+        mut out: list[float32] = []
+        for row in range(len(self.bias)):
+            mut total = self.bias[row]
+            start = row * self.inputs
+            for k in range(self.inputs):
+                total += self.weights[start + k] * values[k]
+            out.append(max(total, 0.0))
+        return out
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    size = 64
+    mut seed = 41
+    mut layers: list[Layer] = []
+    for number in range(4):
+        mut weights: list[float32] = []
+        for _ in range(size * size):
+            seed = step(seed)
+            weights.append((seed % 2001 - 1000) as float32 / 8000.0)
+        layers.append(Layer(weights=weights, bias=[0.01] * size, inputs=size))
+    mut total = 0.0
+    for i in range(n):
+        mut values: list[float32] = [
+            ((i + k) % 10) as float32 / 10.0 for k in range(size)
+        ]
+        for layer in layers:
+            values = layer.forward(values)
+        for value in values:
+            total += value as float64
+    print(f"object_float32_layers n={n} total={total:.4f}")

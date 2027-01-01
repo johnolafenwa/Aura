@@ -1,0 +1,109 @@
+# Trains gradient boosted one-split trees on 8 features.
+import sys
+
+FEATURES = 8
+ROUNDS = 20
+RATE = 0.3
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    def unit(mut self) -> float64:
+        return (self.next() % 1000000).to_float() / 1000000.0
+
+
+class Stump:
+    feature: int64
+    threshold: float64
+    left: float64
+    right: float64
+
+    def predict(self, value: float64) -> float64:
+        return self.left if value <= self.threshold else self.right
+
+
+class Data:
+    columns: list[list[float64]]
+    target: list[float64]
+
+
+def make_data(rng: mut Rng, rows: int64) -> Data:
+    mut columns: list[list[float64]] = [[] for _ in range(FEATURES)]
+    mut target: list[float64] = []
+    for _ in range(rows):
+        for f in range(FEATURES):
+            columns[f].append(rng.unit())
+        mut y = 3.0 * columns[0][-1] + 2.0 * columns[1][-1] * columns[2][-1]
+        if columns[3][-1] > 0.6:
+            y += 1.5
+        target.append(y + 0.2 * rng.unit())
+    return Data(columns=columns, target=target)
+
+
+def best_split(data: Data, orders: list[list[int64]], residuals: list[float64]) -> Stump:
+    rows = residuals.len()
+    mut total = 0.0
+    for residual in residuals:
+        total += residual
+    mut best = Stump(feature=0, threshold=0.0, left=0.0, right=0.0)
+    mut best_gain = -1.0
+    for f in range(FEATURES):
+        view column = data.columns[f]
+        view order = orders[f]
+        mut left = 0.0
+        for i in range(rows - 1):
+            row = order[i]
+            left += residuals[row]
+            value = column[row]
+            following = column[order[i + 1]]
+            if value == following:
+                continue
+            left_count = (i + 1).to_float()
+            right_count = (rows - i - 1).to_float()
+            right = total - left
+            gain = left * left / left_count + right * right / right_count
+            if gain > best_gain:
+                best_gain = gain
+                best = Stump(
+                    feature=f,
+                    threshold=(value + following) / 2.0,
+                    left=left / left_count,
+                    right=right / right_count,
+                )
+    return best
+
+
+def mean_square(residuals: list[float64]) -> float64:
+    mut total = 0.0
+    for residual in residuals:
+        total += residual * residual
+    return total / residuals.len().to_float()
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    rows = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut rng = Rng(state=37)
+    data = make_data(rng, rows)
+    mut orders: list[list[int64]] = []
+    for column in data.columns:
+        keys = column.copy()
+        orders.append(sorted(range(rows), key=lambda row: keys[row]))
+    mut residuals = data.target.copy()
+    first = mean_square(residuals)
+    mut stumps: list[Stump] = []
+    for _ in range(ROUNDS):
+        stump = best_split(data, orders, residuals)
+        view column = data.columns[stump.feature]
+        for row in range(rows):
+            residuals[row] -= RATE * stump.predict(column[row])
+        stumps.append(stump)
+    used = {stump.feature for stump in stumps}
+    print(
+        f"gradient_boosted_stumps rows={rows} first={first:.6f} last={mean_square(residuals):.6f} used={used.len()}"
+    )

@@ -1,0 +1,340 @@
+# Reads patches and applies them to the files of a workspace, SPEC.md section 8.
+from faults import Problem
+from faults import problem
+from letters import digits_end
+from letters import split_lines
+from letters import text_of
+from paths import normalized
+from values import Entry
+from values import Value
+from workspace import Workspace
+
+NO_FILE = "/dev/null"
+# How far from its line a hunk is looked for.
+MOST_DISTANCE = 100
+MOST_DIGITS = 9
+
+
+enum Side:
+    Both
+    Old
+    New
+
+
+class HunkLine:
+    side: Side
+    text: str
+
+
+class Hunk:
+    # The line before which its old lines are expected, from 0.
+    expected: int64
+    lines: list[HunkLine]
+
+
+public class FilePatch:
+    """The changes to one file."""
+    public path: str
+    is_new: bool
+    is_gone: bool
+    public hunks: list[Hunk]
+
+
+# Reading.
+
+
+public def read_patch(text: str) -> Result[list[FilePatch], Problem]:
+    mut reader = PatchReader(lines=split_lines(text), at=0)
+    mut files: list[FilePatch] = []
+    mut seen: set[str] = {}
+    try reader.expect_line()
+    while not reader.is_done():
+        invariant 0 <= reader.at
+        files.append(try reader.read_file(seen))
+    return Result.Ok(files)
+
+
+def without(name: str, start: str) -> str:
+    return name[start.len():] if name.starts_with(start) else name.clone()
+
+
+class PatchReader:
+    lines: list[str]
+    at: int64
+    invariant 0 <= self.at
+
+    public def is_done(self) -> bool:
+        return self.at >= len(self.lines)
+
+    public def fault(self) -> Problem:
+        return problem("patch", f"line {self.at + 1}")
+
+    public def expect_line(self) -> Result[None, Problem]:
+        if self.is_done():
+            return Result.Err(self.fault())
+        return Result.Ok(None)
+
+    public def starts(self, mark: str) -> bool:
+        return not self.is_done() and self.lines[self.at].starts_with(mark)
+
+    public def after(self, mark: str) -> Result[str, Problem]:
+        """The rest of a line that has to start with a mark. It is not taken."""
+        if not self.starts(mark):
+            return Result.Err(self.fault())
+        return Result.Ok(self.lines[self.at][mark.len():])
+
+    public def read_file(mut self, seen: mut set[str]) -> Result[FilePatch, Problem]:
+        mut old = try self.after("--- ")
+        self.at += 1
+        mut new = try self.after("+++ ")
+        is_new = old == NO_FILE
+        is_gone = new == NO_FILE
+        if not is_new:
+            old = without(old, "a/")
+        if not is_gone:
+            new = without(new, "b/")
+        if (is_new and is_gone) or (not is_new and not is_gone and old != new):
+            return Result.Err(self.fault())
+        path = try normalized(new if is_new else old)
+        if path in seen:
+            return Result.Err(self.fault())
+        seen.add(path.clone())
+        self.at += 1
+        mut hunks = [try self.read_hunk()]
+        while not self.is_done() and not self.starts("--- "):
+            invariant 0 <= self.at
+            hunks.append(try self.read_hunk())
+        return Result.Ok(
+            FilePatch(path=path, is_new=is_new, is_gone=is_gone, hunks=hunks)
+        )
+
+    public def read_hunk(mut self) -> Result[Hunk, Problem]:
+        try self.expect_line()
+        mut head = HeadReader(data=self.lines[self.at].to_bytes(), at=0)
+        ranges = head.read()
+        if ranges is None:
+            return Result.Err(self.fault())
+        mut old = ranges.old_count
+        mut new = ranges.new_count
+        if old == 0 and new == 0:
+            return Result.Err(self.fault())
+        expected = ranges.old_start if old == 0 else ranges.old_start - 1
+        self.at += 1
+        mut lines: list[HunkLine] = []
+        while old > 0 or new > 0:
+            invariant 0 <= self.at
+            try self.expect_line()
+            if self.starts("\\"):
+                self.at += 1
+                continue
+            mut side = Side.Both
+            if self.starts(" ") and old > 0 and new > 0:
+                old -= 1
+                new -= 1
+            elif self.starts("-") and old > 0:
+                side = Side.Old
+                old -= 1
+            elif self.starts("+") and new > 0:
+                side = Side.New
+                new -= 1
+            else:
+                return Result.Err(self.fault())
+            lines.append(HunkLine(side=side, text=self.lines[self.at][1:]))
+            self.at += 1
+        while self.starts("\\"):
+            invariant 0 <= self.at
+            self.at += 1
+        return Result.Ok(Hunk(expected=expected, lines=lines))
+
+
+class HunkRanges:
+    old_start: int64
+    old_count: int64
+    new_count: int64
+
+
+class HeadReader:
+    """Reads `@@ -A,B +C,D @@`."""
+    data: list[uint8]
+    at: int64
+    invariant 0 <= self.at and self.at <= len(self.data)
+
+    public def accept(mut self, mark: str) -> bool:
+        """Takes some bytes if they come next."""
+        wanted = mark.to_bytes()
+        end = self.at + len(wanted)
+        if end > len(self.data) or self.data[self.at:end] != wanted:
+            return false
+        self.at = end
+        return true
+
+    public def number(mut self) -> int64 | None:
+        end = digits_end(self.data, self.at)
+        if end == self.at or end - self.at > MOST_DIGITS:
+            return None
+        number = parse_int64(text_of(self.data[self.at:end])).unwrap_or(0)
+        self.at = end
+        return number
+
+    public def range(mut self) -> (int64, int64) | None:
+        """A line and a count, which is 1 when it is left out."""
+        start = self.number()
+        if start is None:
+            return None
+        if not self.accept(","):
+            return (start, 1)
+        count = self.number()
+        if count is None:
+            return None
+        return (start, count)
+
+    public def read(mut self) -> HunkRanges | None:
+        if not self.accept("@@ -"):
+            return None
+        old = self.range()
+        if old is None or not self.accept(" +"):
+            return None
+        new = self.range()
+        if new is None or not self.accept(" @@"):
+            return None
+        return HunkRanges(old_start=old[0], old_count=old[1], new_count=new[1])
+
+
+# Applying.
+
+
+class Outcome:
+    """What a file is going to be."""
+    path: str
+    is_gone: bool
+    text: str
+    added: int64
+    removed: int64
+    # How far its hunks were from their lines, all together.
+    moved: int64
+
+
+public def apply_patch(
+    files: list[FilePatch],
+    workspace: Workspace,
+) -> Result[Value, Problem]:
+    """Changes all files of a patch, or none if a hunk does not fit."""
+    mut outcomes: list[Outcome] = []
+    for file in files:
+        outcomes.append(try work_out(file, workspace))
+    mut shown: list[Value] = []
+    mut moved = 0
+    for outcome in outcomes:
+        if outcome.is_gone:
+            try workspace.remove(outcome.path)
+        else:
+            try workspace.write(outcome.path, outcome.text)
+        moved += outcome.moved
+        shown.append(
+            Value.Object(
+                [
+                    Entry(name="added", value=Value.Int(outcome.added)),
+                    Entry(name="path", value=Value.Text(outcome.path.clone())),
+                    Entry(name="removed", value=Value.Int(outcome.removed)),
+                ]
+            )
+        )
+    return Result.Ok(
+        Value.Object(
+            [
+                Entry(name="files", value=Value.List(shown)),
+                Entry(name="moved", value=Value.Int(moved)),
+            ]
+        )
+    )
+
+
+def work_out(file: FilePatch, workspace: Workspace) -> Result[Outcome, Problem]:
+    mut lines: list[str] = []
+    mut ends_line = true
+    if file.is_new:
+        if workspace.exists(file.path):
+            return Result.Err(problem("exists", file.path))
+    else:
+        text = try workspace.read(file.path)
+        lines = split_lines(text)
+        ends_line = text == "" or text.ends_with("\n")
+    mut outcome = Outcome(
+        path=file.path.clone(),
+        is_gone=file.is_gone,
+        text="",
+        added=0,
+        removed=0,
+        moved=0,
+    )
+    changed = try apply_hunks(file, lines, outcome)
+    if file.is_gone and len(changed) > 0:
+        return Result.Err(problem("conflict", file.path))
+    if file.is_new:
+        try workspace.check_place(file.path)
+    outcome.text = "\n".join(changed)
+    if len(changed) > 0 and ends_line:
+        outcome.text += "\n"
+    return Result.Ok(outcome)
+
+
+def apply_hunks(
+    file: FilePatch,
+    lines: list[str],
+    outcome: mut Outcome,
+) -> Result[list[str], Problem]:
+    """The lines of a file after its hunks. Counts them in the outcome."""
+    mut changed: list[str] = []
+    mut end = 0
+    mut drift = 0
+    for i in range(len(file.hunks)):
+        invariant 0 <= end and end <= len(lines)
+        view hunk = file.hunks[i]
+        old = [line.text.clone() for line in hunk.lines if line.side != Side.New]
+        expected = hunk.expected + drift
+        found = find_lines(lines, old, expected, end)
+        if found is None:
+            return Result.Err(problem("conflict", f"{file.path} hunk {i + 1}"))
+        outcome.moved += abs(found - expected)
+        drift += found - expected
+        changed.extend(lines[end:found])
+        for line in hunk.lines:
+            if line.side != Side.Old:
+                changed.append(line.text.clone())
+            if line.side == Side.New:
+                outcome.added += 1
+            elif line.side == Side.Old:
+                outcome.removed += 1
+        end = found + len(old)
+    changed.extend(lines[end:])
+    return Result.Ok(changed)
+
+
+def find_lines(
+    lines: list[str],
+    wanted: list[str],
+    expected: int64,
+    least: int64,
+) -> int64 | None:
+    """The place of some lines that is nearest to the expected one."""
+    requires 0 <= least
+    ensures result is None or (least <= result and result + len(wanted) <= len(lines))
+    for distance in range(MOST_DISTANCE + 1):
+        before = expected - distance
+        if before >= least and has_lines(lines, wanted, before):
+            return before
+        after = expected + distance
+        if after >= least and has_lines(lines, wanted, after):
+            return after
+    return None
+
+
+def has_lines(lines: list[str], wanted: list[str], place: int64) -> bool:
+    requires 0 <= place
+    ensures not result or place + len(wanted) <= len(lines)
+    if place + len(wanted) > len(lines):
+        return false
+    for i in range(len(wanted)):
+        if lines[place + i] != wanted[i]:
+            return false
+    return true

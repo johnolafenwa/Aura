@@ -1,0 +1,29 @@
+# Trims lists with a function that returns part of its input.
+import sys
+
+
+def trimmed(values: list[int64]) -> view Span[int64] from values:
+    mut start = 0
+    mut end = len(values)
+    while start < end and values[start] == 0:
+        start += 1
+    while end > start and values[end - 1] == 0:
+        end -= 1
+    return view values[start:end]
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut rows: list[list[int64]] = []
+    for i in range(n // 20 + 1):
+        rows.append([0 if k < i % 7 or k > 15 else k * i % 9 for k in range(20)])
+    mut kept = 0
+    mut total = 0
+    for round in range(4):
+        for row in rows:
+            view part = trimmed(row)
+            kept += len(part)
+            for value in part:
+                total += value
+    print(f"span_returned_view n={n} kept={kept} total={total}")

@@ -1,0 +1,8 @@
+# The scales of the reference are not checked (section 12).
+stats "order/good.safetensors" against "order/bad_scale.gguf"
+# A number above 32 bits names the GGUF key (section 8): embedding_length.
+plan "order/good.safetensors" to "x.gguf" config "order/wide.json"
+# The type of a tensor comes before its offset, which the file does not have (section 5).
+list "order/cut.gguf"
+# Only spaces, tabs and carriage returns are removed (section 11), so this starts with byte 11.
+list "order/good.safetensors"

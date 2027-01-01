@@ -1,0 +1,53 @@
+# Calls a trait method on a list that mixes two classes.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+trait Priced:
+    def price(self) -> int64
+
+
+class Book:
+    pages: int64
+    title: str
+
+
+class Coffee:
+    shots: int64
+
+
+impl Priced for Book:
+    def price(self) -> int64:
+        return 500 + self.pages * 2 + self.title.byte_len()
+
+
+impl Priced for Coffee:
+    def price(self) -> int64:
+        return 300 + self.shots * 75
+
+
+def total[T: Priced](items: list[T]) -> int64:
+    mut sum_all = 0
+    for item in items:
+        sum_all += item.price()
+    return sum_all
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut items: list[Book | Coffee] = []
+    mut seed = 19
+    for _ in range(n):
+        seed = step(seed)
+        if seed % 2 == 0:
+            items.append(Book(pages=seed % 400, title=f"t{seed % 50}"))
+        else:
+            items.append(Coffee(shots=seed % 4))
+    mut sum_all = 0
+    for _ in range(5):
+        sum_all += total(items)
+    print(f"union_of_objects n={n} total={sum_all}")

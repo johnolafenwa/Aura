@@ -1,0 +1,79 @@
+> apply "drift.features"
+entity k new
+source s new
+view v@1 new
+service all new
+service less new
+> ingest s "drift-events.csv"
+rows=151 stored=151 rejected=0 duplicate=0 late=0 watermark=2024-01-01T01:00:00
+> compute v to closed
+rows=150 entities=150 files=1 from=- to=2024-01-01T01:00:00
+> materialize v
+rows=150 updated=150 expired=0
+> training all "drift-train.csv" to "train"
+rows=150 hits=150 stale=0 missing=0 ahead=150 bytes=2001
+> drift all "train"
+error: empty
+> serve all "drift-near.csv" to "a.csv" batch 7
+requests=75 batches=11 lookups=75 hits=75 stale=0 missing=0
+> drift all "train"
+v__n train=128 served=64 null_train=0.146667 null_served=0.146667 mean_train=22.546875 mean_served=20.156250 psi=0.403406 ks=0.140625 status=drift
+v__d train=150 served=75 null_train=0.000000 null_served=0.000000 mean_train=6.008667 mean_served=5.978667 psi=0.024698 ks=0.020000 status=ok
+v__t train=120 served=60 null_train=0.200000 null_served=0.200000 mean_train=- mean_served=- psi=1.302654 ks=- status=drift
+v__b train=113 served=38 null_train=0.246667 null_served=0.493333 mean_train=- mean_served=- psi=1.193253 ks=- status=drift
+v__m train=150 served=75 null_train=0.000000 null_served=0.000000 mean_train=6.008667 mean_served=5.978667 psi=0.024698 ks=0.020000 status=ok
+v__none train=128 served=64 null_train=0.146667 null_served=0.146667 mean_train=22.546875 mean_served=20.156250 psi=0.403406 ks=0.140625 status=drift
+v__never train=0 served=0 null_train=1.000000 null_served=1.000000 mean_train=- mean_served=- psi=- ks=- status=empty
+> serve all "drift-far.csv" to "b.csv" batch 7
+requests=7 batches=1 lookups=4 hits=6 stale=0 missing=1
+> drift all "train"
+v__n train=128 served=70 null_train=0.146667 null_served=0.146341 mean_train=22.546875 mean_served=19.142857 psi=0.407629 ks=0.167857 status=drift
+v__d train=150 served=81 null_train=0.000000 null_served=0.012195 mean_train=6.008667 mean_served=5.775309 psi=0.028039 ks=0.057531 status=ok
+v__t train=120 served=66 null_train=0.200000 null_served=0.195122 mean_train=- mean_served=- psi=1.100031 ks=- status=drift
+v__b train=113 served=44 null_train=0.246667 null_served=0.463415 mean_train=- mean_served=- psi=0.365777 ks=- status=drift
+v__m train=150 served=81 null_train=0.000000 null_served=0.012195 mean_train=6.008667 mean_served=5.775309 psi=0.028039 ks=0.057531 status=ok
+v__none train=128 served=70 null_train=0.146667 null_served=0.146341 mean_train=22.546875 mean_served=19.142857 psi=0.407629 ks=0.167857 status=drift
+v__never train=0 served=0 null_train=1.000000 null_served=1.000000 mean_train=- mean_served=- psi=- ks=- status=empty
+> drift less "train"
+error: empty
+> serve less "drift-gone.csv" to "c.csv" batch 1
+requests=2 batches=2 lookups=2 hits=0 stale=0 missing=2
+> drift less "train"
+error: unknown
+> training less "drift-far.csv" to "less"
+rows=7 hits=6 stale=0 missing=1 ahead=7 bytes=132
+> drift less "less"
+v__n train=6 served=0 null_train=0.142857 null_served=1.000000 mean_train=8.333333 mean_served=- psi=- ks=- status=empty
+twice train=6 served=0 null_train=0.142857 null_served=1.000000 mean_train=16.666667 mean_served=- psi=- ks=- status=empty
+> training less "drift-gone.csv" to "gone"
+rows=2 hits=0 stale=0 missing=2 ahead=2 bytes=111
+> drift less "gone"
+v__n train=0 served=0 null_train=1.000000 null_served=1.000000 mean_train=- mean_served=- psi=- ks=- status=empty
+twice train=0 served=0 null_train=1.000000 null_served=1.000000 mean_train=- mean_served=- psi=- ks=- status=empty
+> serve less "drift-far.csv" to "d.csv" batch 100
+requests=7 batches=1 lookups=4 hits=6 stale=0 missing=1
+> drift less "less"
+v__n train=6 served=6 null_train=0.142857 null_served=0.333333 mean_train=8.333333 mean_served=8.333333 psi=0.000000 ks=0.000000 status=ok
+twice train=6 served=6 null_train=0.142857 null_served=0.333333 mean_train=16.666667 mean_served=16.666667 psi=0.000000 ks=0.000000 status=ok
+> drift less "gone"
+v__n train=0 served=6 null_train=1.000000 null_served=0.333333 mean_train=- mean_served=8.333333 psi=- ks=- status=empty
+twice train=0 served=6 null_train=1.000000 null_served=0.333333 mean_train=- mean_served=16.666667 psi=- ks=- status=empty
+> apply "drift-less.features"
+service less changed
+> drift less "less"
+error: empty
+> serve less "drift-far.csv" to "e.csv" batch 3
+requests=7 batches=3 lookups=4 hits=6 stale=0 missing=1
+> drift less "less"
+error: unknown
+> training less "drift-far.csv" to "less"
+rows=7 hits=6 stale=0 missing=1 ahead=7 bytes=135
+> drift less "less"
+v__n train=6 served=6 null_train=0.142857 null_served=0.142857 mean_train=8.333333 mean_served=8.333333 psi=0.000000 ks=0.000000 status=ok
+v__t train=6 served=6 null_train=0.142857 null_served=0.142857 mean_train=- mean_served=- psi=0.000000 ks=- status=ok
+> list
+entity k str
+source s batches=1 events=151 late=0 watermark=2024-01-01T01:00:00 closed=2024-01-01T01:00:00
+view v@1 boundary=2024-01-01T01:00:00 epoch=0 files=1 rows=150 online=150
+service all outputs=7 served=82
+service less outputs=2 served=16

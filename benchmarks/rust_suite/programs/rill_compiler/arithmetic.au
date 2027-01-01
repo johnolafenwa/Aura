@@ -1,0 +1,115 @@
+from syntax import Binary
+from syntax import Type
+from syntax import Unary
+
+
+public def flag(value: bool) -> int64:
+    ensures result == 0 or result == 1
+    return 1 if value else 0
+
+
+public def render(kind: Type, value: int64) -> str:
+    if kind == Type.Boolean:
+        return "false" if value == 0 else "true"
+    return f"{value}"
+
+
+public def unary_type(op: Unary) -> Type:
+    if op == Unary.Invert:
+        return Type.Boolean
+    return Type.Integer
+
+
+public def binary_type(op: Binary, left: Type, right: Type) -> Result[Type, str]:
+    if left != right:
+        return Result.Err("type")
+    if op == Binary.Same or op == Binary.Different:
+        return Result.Ok(Type.Boolean)
+    if op == Binary.Both or op == Binary.Either:
+        if left != Type.Boolean:
+            return Result.Err("type")
+        return Result.Ok(Type.Boolean)
+    if left != Type.Integer:
+        return Result.Err("type")
+    match op:
+        case Binary.Less:
+            return Result.Ok(Type.Boolean)
+        case Binary.Greater:
+            return Result.Ok(Type.Boolean)
+        case Binary.AtMost:
+            return Result.Ok(Type.Boolean)
+        case Binary.AtLeast:
+            return Result.Ok(Type.Boolean)
+        case _:
+            return Result.Ok(Type.Integer)
+
+
+public def apply_prefix(op: Unary, value: int64) -> int64:
+    return match op:
+        case Unary.Negate: -value
+        case Unary.Positive: value
+        case Unary.Invert: flag(value == 0)
+
+
+def truncate(left: int64, right: int64) -> int64:
+    """Rill truncates division toward zero, including for opposite signs."""
+    requires right != 0
+    x = left as int128
+    y = right as int128
+    magnitude = abs(x) // abs(y)
+    if (left < 0) != (right < 0):
+        return (-magnitude) as int64
+    return magnitude as int64
+
+
+public def evaluate(op: Binary, left: int64, right: int64) -> Result[int64, str]:
+    match op:
+        case Binary.Plus:
+            return Result.Ok(left + right)
+        case Binary.Minus:
+            return Result.Ok(left - right)
+        case Binary.Times:
+            return Result.Ok(left * right)
+        case Binary.Divide:
+            if right == 0:
+                return Result.Err("zero")
+            return Result.Ok(truncate(left, right))
+        case Binary.Remainder:
+            if right == 0:
+                return Result.Err("zero")
+            return Result.Ok(left - truncate(left, right) * right)
+        case Binary.Same:
+            return Result.Ok(flag(left == right))
+        case Binary.Different:
+            return Result.Ok(flag(left != right))
+        case Binary.Less:
+            return Result.Ok(flag(left < right))
+        case Binary.Greater:
+            return Result.Ok(flag(left > right))
+        case Binary.AtMost:
+            return Result.Ok(flag(left <= right))
+        case Binary.AtLeast:
+            return Result.Ok(flag(left >= right))
+        case Binary.Both:
+            return Result.Ok(flag(left != 0 and right != 0))
+        case Binary.Either:
+            return Result.Ok(flag(left != 0 or right != 0))
+
+
+public def inverse(op: Binary) -> Binary | None:
+    """Complement of an integer or Boolean comparison."""
+    match op:
+        case Binary.Same:
+            return Binary.Different
+        case Binary.Different:
+            return Binary.Same
+        case Binary.Less:
+            return Binary.AtLeast
+        case Binary.Greater:
+            return Binary.AtMost
+        case Binary.AtMost:
+            return Binary.Greater
+        case Binary.AtLeast:
+            return Binary.Less
+        case _:
+            return None

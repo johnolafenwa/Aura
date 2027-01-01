@@ -1,0 +1,132 @@
+# One header block of a tar file, read and written, SPEC.md sections 4 and 14.
+
+public BLOCK: int64 = 512
+
+# Where the fields of a header are.
+NAME_SIZE: int64 = 100
+SIZE_AT = 124
+SUM_AT = 148
+KIND_AT = 156
+MAGIC_AT = 257
+PREFIX_AT = 345
+PREFIX_SIZE = 155
+
+SPACE: uint8 = 32
+MAGIC: list[uint8] = [117, 115, 116, 97, 114, 0]
+
+# The types of entries that matter.
+public FILE: uint8 = 48
+public OLD_FILE: uint8 = 0
+public LONG_NAME: uint8 = 76
+public RECORDS: uint8 = 120
+
+
+public class Header:
+    public name: list[uint8]
+    public size: int64
+    public kind: uint8
+
+
+public def padding_after(size: int64) -> int64:
+    """The zeros that follow data of this size, up to the next block."""
+    requires size >= 0
+    ensures 0 <= result and result < 512 and (size % 512 + result) % 512 == 0
+    return (512 - size % 512) % 512
+
+
+public def is_zero(data: list[uint8], at: int64) -> bool:
+    """Whether a whole block of zeros starts here."""
+    requires 0 <= at and at + 512 <= len(data)
+    for i in range(BLOCK):
+        if data[at + i] != 0:
+            return false
+    return true
+
+
+public def text_until_zero(data: list[uint8], at: int64, size: int64) -> list[uint8]:
+    """The bytes of a field up to its first zero byte."""
+    requires 0 <= at and 0 <= size and at + size <= len(data)
+    ensures len(result) <= size
+    mut end = 0
+    while end < size and data[at + end] != 0:
+        invariant 0 <= end and end <= size
+        end += 1
+    return data[at:at + end]
+
+
+def octal_at(data: list[uint8], at: int64, size: int64) -> int64:
+    """The number in a field of octal digits, or -1."""
+    requires 0 <= at and 0 <= size and size <= 12 and at + size <= len(data)
+    ensures -1 <= result
+    mut next = at
+    end = at + size
+    while next < end and data[next] == SPACE:
+        invariant at <= next and next <= end
+        next += 1
+    first = next
+    mut number = 0
+    while next < end and data[next] >= 48 and data[next] <= 55:
+        invariant first <= next and next <= end
+        invariant number >= 0
+        number = number * 8 + (data[next] as int64 - 48)
+        next += 1
+    if next == first:
+        return -1
+    if next < end and data[next] != SPACE and data[next] != 0:
+        return -1
+    return number
+
+
+def sum_of(data: list[uint8], at: int64) -> int64:
+    """The sum of a header's bytes, with its own field as spaces."""
+    requires 0 <= at and at + 512 <= len(data)
+    mut total = 8 * 32
+    for i in range(BLOCK):
+        if i < SUM_AT or i >= SUM_AT + 8:
+            total += data[at + i] as int64
+    return total
+
+
+public def read_header(data: list[uint8], at: int64) -> Result[Header, None]:
+    """Reads the header at a place. It gives no reason when a number is wrong."""
+    requires 0 <= at and at + 512 <= len(data)
+    ensures match result:
+        case Result.Ok(header): header.size >= 0
+        case Result.Err(_): true
+    size = octal_at(data, at + SIZE_AT, 12)
+    if size < 0:
+        return Result.Err(None)
+    if octal_at(data, at + SUM_AT, 8) != sum_of(data, at):
+        return Result.Err(None)
+    mut name = text_until_zero(data, at, NAME_SIZE)
+    if data[at + MAGIC_AT:at + MAGIC_AT + 6] == MAGIC and data[at + PREFIX_AT] != 0:
+        mut full = text_until_zero(data, at + PREFIX_AT, PREFIX_SIZE)
+        full.append(47)
+        full.extend(name)
+        name = full
+    return Result.Ok(Header(name=name, size=size, kind=data[at + KIND_AT]))
+
+
+def digits(number: int64, count: int64) -> str:
+    """An octal number with leading zeros."""
+    text = f"{number:o}"
+    return "0".repeat(max(count - text.byte_len(), 0)) + text
+
+
+public def header_block(name: list[uint8], size: int64, kind: uint8) -> list[uint8]:
+    """The header of an entry. Only the first 100 bytes of a name fit."""
+    requires size >= 0
+    mut block: list[uint8] = []
+    for i in range(NAME_SIZE):
+        block.append(name[i] if i < len(name) else 0)
+    block.extend("0000644\00000000\00000000\0".to_bytes())
+    block.extend(f"{digits(size, 11)}\0{digits(0, 11)}\0".to_bytes())
+    block.extend("        ".to_bytes())
+    block.append(kind)
+    block.extend([0 for _ in range(MAGIC_AT - KIND_AT - 1)])
+    block.extend("ustar\000".to_bytes())
+    block.extend([0 for _ in range(BLOCK - MAGIC_AT - 8)])
+    total = sum([byte as int64 for byte in block])
+    for i, byte in enumerate(f"{digits(total, 6)}\0 ".to_bytes()):
+        block[SUM_AT + i] = byte
+    return block

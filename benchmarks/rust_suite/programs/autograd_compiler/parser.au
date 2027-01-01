@@ -1,0 +1,283 @@
+# Tokens to a program, SPEC.md section 3. Each method reads one rule of the
+# grammar and leaves the reader at the token after it.
+from faults import Fault
+from reader import Reader
+from reader import new_reader
+from syntax import Call
+from syntax import Expr
+from syntax import Function
+from syntax import Item
+from syntax import Loop
+from syntax import Name
+from syntax import Number
+from syntax import Operation
+from syntax import Operator
+from syntax import Parameter
+from syntax import Selection
+from syntax import Statement
+from syntax import Whole
+from syntax import WholeOperation
+from words import Kind
+from words import Token
+
+
+class Parser:
+    input: Reader
+
+    # Items.
+
+    def program(mut self) -> Result[list[Item], Fault]:
+        mut items: list[Item] = []
+        while self.input.peek() != Kind.End:
+            if self.input.accept("dim"):
+                try self.dimensions(items)
+            elif self.input.accept("const"):
+                items.append(try self.constant())
+            elif self.input.accept("fn"):
+                items.append(Item.Function(try self.function()))
+            else:
+                return self.input.fail_at("`dim`, `const` or `fn`")
+        return Result.Ok(items)
+
+    def dimensions(mut self, items: mut list[Item]) -> Result[None, Fault]:
+        while true:
+            name = try self.input.name()
+            try self.input.expect("=")
+            items.append(Item.Dimension(name, try self.whole()))
+            if not self.input.accept(","):
+                break
+        return self.input.expect(";")
+
+    def constant(mut self) -> Result[Item, Fault]:
+        name = try self.input.name()
+        try self.input.expect("=")
+        negative = self.input.accept("-")
+        if self.input.peek() != Kind.Number:
+            return self.input.fail_at("a number")
+        mut value = self.input.take().value
+        if negative:
+            value = -value
+        try self.input.expect(";")
+        return Result.Ok(Item.Constant(name, value))
+
+    def function(mut self) -> Result[Function, Fault]:
+        name = try self.input.name()
+        try self.input.expect("(")
+        mut parameters: list[Parameter] = []
+        if not self.input.is_next(")"):
+            while true:
+                parameter = try self.input.name()
+                try self.input.expect(":")
+                dims = try self.dims()
+                parameters.append(Parameter(name=parameter, dims=dims))
+                if not self.input.accept(","):
+                    break
+        try self.input.expect(")")
+        try self.input.expect("->")
+        result = try self.dims()
+        body = try self.block()
+        return Result.Ok(
+            Function(name=name, parameters=parameters, result=result, body=body)
+        )
+
+    def dims(mut self) -> Result[list[Name], Fault]:
+        """`[name, ...]`."""
+        try self.input.expect("[")
+        mut names: list[Name] = []
+        if not self.input.is_next("]"):
+            while true:
+                names.append(try self.input.name())
+                if not self.input.accept(","):
+                    break
+        try self.input.expect("]")
+        return Result.Ok(names)
+
+    # Statements.
+
+    def block(mut self) -> Result[list[Statement], Fault]:
+        try self.input.expect("{")
+        mut body: list[Statement] = []
+        while not self.input.accept("}"):
+            body.append(try self.statement())
+        return Result.Ok(body)
+
+    def statement(mut self) -> Result[Statement, Fault]:
+        place = self.input.place()
+        if self.input.accept("for"):
+            name = try self.input.name()
+            try self.input.expect("in")
+            low = try self.whole()
+            try self.input.expect("..")
+            high = try self.whole()
+            body = try self.block()
+            return Result.Ok(
+                Statement.For(
+                    Loop(name=name, low=low, high=high, body=body, place=place)
+                )
+            )
+        if self.input.accept("return"):
+            value = try self.expression()
+            try self.input.expect(";")
+            return Result.Ok(Statement.Return(value, place))
+        if self.input.accept("let"):
+            name = try self.input.name()
+            return Result.Ok(Statement.Let(name, try self.assigned(), place))
+        if self.input.accept("var"):
+            name = try self.input.name()
+            return Result.Ok(Statement.Var(name, try self.assigned(), place))
+        if self.input.peek() == Kind.Name:
+            name = try self.input.name()
+            return Result.Ok(Statement.Assign(name, try self.assigned()))
+        return self.input.fail_at("a statement")
+
+    def assigned(mut self) -> Result[Expr, Fault]:
+        """`= expr ;`."""
+        try self.input.expect("=")
+        value = try self.expression()
+        try self.input.expect(";")
+        return Result.Ok(value)
+
+    # Expressions, from the loosest operator to the tightest.
+
+    def expression(mut self) -> Result[Expr, Fault]:
+        mut left = try self.term()
+        while true:
+            place = self.input.place()
+            mut operator = Operator.Add
+            if self.input.accept("-"):
+                operator = Operator.Subtract
+            elif not self.input.accept("+"):
+                return Result.Ok(left)
+            right = try self.term()
+            left = Expr.Operation(
+                Operation(operator=operator, left=left, right=right, place=place)
+            )
+
+    def term(mut self) -> Result[Expr, Fault]:
+        mut left = try self.unary()
+        while true:
+            place = self.input.place()
+            mut operator = Operator.Multiply
+            if self.input.accept("/"):
+                operator = Operator.Divide
+            elif self.input.accept("@"):
+                operator = Operator.Product
+            elif not self.input.accept("*"):
+                return Result.Ok(left)
+            right = try self.unary()
+            left = Expr.Operation(
+                Operation(operator=operator, left=left, right=right, place=place)
+            )
+
+    def unary(mut self) -> Result[Expr, Fault]:
+        place = self.input.place()
+        if self.input.accept("-"):
+            return Result.Ok(Expr.Negate(try self.unary(), place))
+        mut value = try self.primary()
+        while true:
+            bracket = self.input.place()
+            if not self.input.accept("["):
+                return Result.Ok(value)
+            dimension = try self.input.name()
+            try self.input.expect("=")
+            position = try self.whole()
+            try self.input.expect("]")
+            value = Expr.Select(
+                Selection(
+                    operand=value,
+                    dimension=dimension,
+                    position=position,
+                    place=bracket,
+                )
+            )
+
+    def primary(mut self) -> Result[Expr, Fault]:
+        match self.input.peek():
+            case Kind.Number:
+                return Result.Ok(Expr.Number(number_of(self.input.take())))
+            case Kind.Name:
+                name = try self.input.name()
+                if not self.input.accept("("):
+                    return Result.Ok(Expr.Name(name))
+                arguments = try self.arguments()
+                return Result.Ok(Expr.Call(Call(name=name, arguments=arguments)))
+            case _:
+                if not self.input.accept("("):
+                    return self.input.fail_at("an expression")
+                value = try self.expression()
+                try self.input.expect(")")
+                return Result.Ok(value)
+
+    def arguments(mut self) -> Result[list[Expr], Fault]:
+        """The arguments of a call, from after its opening parenthesis."""
+        mut found: list[Expr] = []
+        if self.input.accept(")"):
+            return Result.Ok(found)
+        while true:
+            place = self.input.place()
+            if self.input.is_next("["):
+                found.append(Expr.Dims(try self.dims(), place))
+            else:
+                found.append(try self.expression())
+            if not self.input.accept(","):
+                break
+        try self.input.expect(")")
+        return Result.Ok(found)
+
+    # Whole expressions.
+
+    def whole(mut self) -> Result[Whole, Fault]:
+        mut left = try self.whole_term()
+        while true:
+            place = self.input.place()
+            mut operator = Operator.Add
+            if self.input.accept("-"):
+                operator = Operator.Subtract
+            elif not self.input.accept("+"):
+                return Result.Ok(left)
+            right = try self.whole_term()
+            left = Whole.Operation(
+                WholeOperation(operator=operator, left=left, right=right, place=place)
+            )
+
+    def whole_term(mut self) -> Result[Whole, Fault]:
+        mut left = try self.whole_factor()
+        while true:
+            place = self.input.place()
+            mut operator = Operator.Multiply
+            if self.input.accept("/"):
+                operator = Operator.Divide
+            elif not self.input.accept("*"):
+                return Result.Ok(left)
+            right = try self.whole_factor()
+            left = Whole.Operation(
+                WholeOperation(operator=operator, left=left, right=right, place=place)
+            )
+
+    def whole_factor(mut self) -> Result[Whole, Fault]:
+        if self.input.peek() == Kind.Name:
+            return Result.Ok(Whole.Name(try self.input.name()))
+        if self.input.accept("("):
+            value = try self.whole()
+            try self.input.expect(")")
+            return Result.Ok(value)
+        if self.input.next_whole() < 0:
+            return self.input.fail_at("a whole number")
+        return Result.Ok(Whole.Number(self.input.take().whole))
+
+
+def number_of(token: own Token) -> Number:
+    return Number(
+        text=token.text,
+        value=token.value,
+        whole=token.whole,
+        place=token.place,
+    )
+
+
+public def parse(tokens: own list[Token]) -> Result[list[Item], Fault]:
+    """The items of a program."""
+    if tokens.is_empty():
+        return Result.Ok([])
+    mut parser = Parser(input=new_reader(tokens))
+    return parser.program()

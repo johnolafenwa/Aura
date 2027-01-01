@@ -1,0 +1,247 @@
+# Parses a buffer of pipelined HTTP/1.x requests.
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+enum Method:
+    Get
+    Post
+    Put
+    Delete
+
+
+class Header:
+    name: str
+    value: str
+
+
+class Request:
+    method: Method
+    path: str
+    query: list[(str, str)]
+    minor: int64
+    headers: list[Header]
+    body: int64
+    next: int64
+
+    def header(self, name: str) -> str | None:
+        for header in self.headers:
+            if header.name == name:
+                return header.value.clone()
+        return None
+
+    def keep_alive(self) -> bool:
+        connection = self.header("connection")
+        if connection is None:
+            return self.minor == 1
+        return connection.to_lower() != "close"
+
+
+def build(rng: mut Rng, count: int64) -> list[uint8]:
+    methods = ["GET", "GET", "POST", "PUT", "DELETE"]
+    paths = ["/v1/chat%20rooms", "/", "/static/app.js", "/users/42/orders", "/caf%C3%A9/menu"]
+    names = ["Accept", "User-Agent", "X-Request-Id", "Cookie", "Accept-Encoding", "Referer", "X-Trace"]
+    mut out: list[uint8] = []
+    for i in range(count):
+        method = methods[rng.next() % 5].clone()
+        mut text = f"{method} {paths[rng.next() % 5]}"
+        pairs = rng.next() % 4
+        for p in range(pairs):
+            text += "?" if p == 0 else "&"
+            text += f"key{p}=value+{rng.next() % 1000}%21"
+        text += f" HTTP/1.{1 if rng.next() % 8 > 0 else 0}\r\nHost: example{i % 7}.com\r\n"
+        for h in range(3 + rng.next() % 5):
+            text += f"{names[h]}: item-{rng.next()}; level={h}\r\n"
+        if rng.next() % 5 == 0:
+            text += "CONNECTION: Close\r\n"
+        mut body = 0
+        if method == "POST" or method == "PUT":
+            body = rng.next() % 200
+            text += f"Content-Length: {body}\r\n"
+        text += "\r\n"
+        out.extend(text.to_bytes())
+        for b in range(body):
+            out.append((97 + b % 26) as uint8)
+    return out
+
+
+def to_text(data: own list[uint8]) -> Result[str, str]:
+    match own str.from_bytes(data):
+        case Result.Ok(text):
+            return Result.Ok(text)
+        case Result.Err(_):
+            return Result.Err("text is not UTF-8")
+
+
+def find(data: list[uint8], start: int64, wanted: uint8) -> Result[int64, str]:
+    mut i = start
+    while i < data.len():
+        if data[i] == wanted:
+            return Result.Ok(i)
+        i += 1
+    return Result.Err("the request is cut short")
+
+
+def hex_value(c: uint8) -> Result[uint8, str]:
+    if c >= 48 and c <= 57:
+        return Result.Ok(c - 48)
+    if c >= 65 and c <= 70:
+        return Result.Ok(c - 55)
+    if c >= 97 and c <= 102:
+        return Result.Ok(c - 87)
+    return Result.Err("bad percent escape")
+
+
+def decode(data: list[uint8], start: int64, end: int64) -> Result[str, str]:
+    mut out: list[uint8] = []
+    mut i = start
+    while i < end:
+        c = data[i]
+        if c == 37:
+            if i + 2 >= end:
+                return Result.Err("bad percent escape")
+            high = try hex_value(data[i + 1])
+            low = try hex_value(data[i + 2])
+            out.append(high * 16 + low)
+            i += 3
+        else:
+            out.append(32 if c == 43 else c)
+            i += 1
+    return to_text(out)
+
+
+def parse_method(name: str) -> Result[Method, str]:
+    if name == "GET":
+        return Result.Ok(Method.Get)
+    if name == "POST":
+        return Result.Ok(Method.Post)
+    if name == "PUT":
+        return Result.Ok(Method.Put)
+    if name == "DELETE":
+        return Result.Ok(Method.Delete)
+    return Result.Err(f"unknown method {name}")
+
+
+def parse_query(data: list[uint8], start: int64, end: int64) -> Result[list[(str, str)], str]:
+    mut pairs: list[(str, str)] = []
+    mut i = start
+    while i < end:
+        mut stop = i
+        mut equals = -1
+        while stop < end and data[stop] != 38:
+            if data[stop] == 61 and equals < 0:
+                equals = stop
+            stop += 1
+        if equals < 0:
+            equals = stop
+        key = try decode(data, i, equals)
+        value = try decode(data, min(equals + 1, stop), stop)
+        pairs.append((key, value))
+        i = stop + 1
+    return Result.Ok(pairs)
+
+
+def parse_headers(data: list[uint8], start: int64) -> Result[(list[Header], int64), str]:
+    mut headers: list[Header] = []
+    mut i = start
+    while true:
+        end = try find(data, i, 13)
+        if end == i:
+            return Result.Ok((headers, end + 2))
+        colon = try find(data, i, 58)
+        if colon > end:
+            return Result.Err("header without a colon")
+        mut name: list[uint8] = []
+        for c in data[i:colon]:
+            name.append(c + 32 if c >= 65 and c <= 90 else c)
+        mut from = colon + 1
+        while from < end and data[from] == 32:
+            from += 1
+        headers.append(Header(name=try to_text(name), value=try to_text(data[from:end])))
+        i = end + 2
+
+
+def parse_request(data: list[uint8], start: int64) -> Result[Request, str]:
+    space = try find(data, start, 32)
+    method = try parse_method(try to_text(data[start:space]))
+    target = space + 1
+    target_end = try find(data, target, 32)
+    mut path_end = target
+    while path_end < target_end and data[path_end] != 63:
+        path_end += 1
+    path = try decode(data, target, path_end)
+    query = try parse_query(data, path_end + 1, target_end)
+    line_end = try find(data, target_end, 13)
+    minor = (data[line_end - 1] - 48) as int64
+    headers, body_start = try parse_headers(data, line_end + 2)
+    mut request = Request(
+        method=method, path=path, query=query, minor=minor, headers=headers, body=0, next=body_start
+    )
+    length = request.header("content-length")
+    if length is not None:
+        match parse_int64(length):
+            case Result.Ok(body):
+                request.body = body
+                request.next = body_start + body
+            case Result.Err(_):
+                return Result.Err("bad content length")
+    return Result.Ok(request)
+
+
+class Summary:
+    requests: int64 = 0
+    headers: int64 = 0
+    pairs: int64 = 0
+    body: int64 = 0
+    closes: int64 = 0
+    check: int64 = 0
+
+
+def parse_all(data: list[uint8], summary: mut Summary) -> Result[None, str]:
+    mut position = 0
+    while position < data.len():
+        request = try parse_request(data, position)
+        summary.requests += 1
+        summary.headers += request.headers.len()
+        summary.pairs += request.query.len()
+        summary.body += request.body
+        if not request.keep_alive():
+            summary.closes += 1
+        weight = match request.method:
+            case Method.Get: 1
+            case Method.Post: 2
+            case Method.Put: 3
+            case Method.Delete: 4
+        mut length = request.path.byte_len() * weight
+        for key, value in request.query:
+            length += key.byte_len() + value.byte_len()
+        for header in request.headers:
+            length += header.name.byte_len() * header.value.byte_len()
+        summary.check = (summary.check * 31 + length) % 1000000007
+        position = request.next
+    return Result.Ok(None)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    rounds = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut rng = Rng(state=61)
+    data = build(rng, 500)
+    mut summary = Summary()
+    for _ in range(rounds):
+        match parse_all(data, summary):
+            case Result.Ok(_):
+                pass
+            case Result.Err(message):
+                print(message)
+                return
+    print(
+        f"http_request_head_parser rounds={rounds} requests={summary.requests} headers={summary.headers} pairs={summary.pairs} body={summary.body} closes={summary.closes} check={summary.check}"
+    )

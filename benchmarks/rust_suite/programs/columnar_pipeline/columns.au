@@ -1,0 +1,344 @@
+# Columns and tables in memory. A column holds its values in one list, and
+# beside it which rows have a value at all.
+import amounts
+import dates
+
+
+public enum Type:
+    Int
+    Dec
+    Date
+    Bool
+    Str
+    Float
+
+
+public def type_name(type: Type) -> str:
+    return match type:
+        case Type.Int: "int"
+        case Type.Dec: "dec"
+        case Type.Date: "date"
+        case Type.Bool: "bool"
+        case Type.Str: "str"
+        case Type.Float: "float"
+
+
+public enum Cells:
+    """The values of a column. Integers, hundredths and dates are all whole
+    numbers. A row without a value still has a place here, and what
+    it holds means nothing."""
+    Whole(values: list[int64])
+    Real(values: list[float64])
+    Flags(values: list[bool])
+    Texts(values: list[str])
+
+
+public enum Cell:
+    """One value."""
+    Null
+    Whole(value: int64)
+    Real(value: float64)
+    Flag(value: bool)
+    Text(value: str)
+
+
+public def copied_cell(cell: Cell) -> Cell:
+    return match cell:
+        case Cell.Null: Cell.Null
+        case Cell.Whole(value): Cell.Whole(value)
+        case Cell.Real(value): Cell.Real(value)
+        case Cell.Flag(value): Cell.Flag(value)
+        case Cell.Text(value): Cell.Text(value.clone())
+
+
+public class Column:
+    public type: Type
+    public present: list[bool]
+    public cells: Cells
+
+    public def size(self) -> int64:
+        ensures result == len(self.present)
+        return len(self.present)
+
+    public def null_count(self) -> int64:
+        mut count = 0
+        for is_present in self.present:
+            invariant count >= 0
+            if not is_present:
+                count += 1
+        return count
+
+    public def copied(self) -> Column:
+        cells = match self.cells:
+            case Cells.Whole(values): Cells.Whole(values.copy())
+            case Cells.Real(values): Cells.Real(values.copy())
+            case Cells.Flags(values): Cells.Flags(values.copy())
+            case Cells.Texts(values): Cells.Texts(values.copy())
+        return Column(type=self.type, present=self.present.copy(), cells=cells)
+
+    public def take(self, rows: list[int64]) -> Column:
+        """The values of the given rows, in that order. Row -1 is null."""
+        mut present = list[bool].with_capacity(len(rows))
+        for row in rows:
+            present.append(row >= 0 and self.present[row])
+        cells = match self.cells:
+            case Cells.Whole(values): Cells.Whole(taken_whole(values, rows))
+            case Cells.Real(values): Cells.Real(taken_real(values, rows))
+            case Cells.Flags(values): Cells.Flags(taken_flags(values, rows))
+            case Cells.Texts(values): Cells.Texts(taken_texts(values, rows))
+        return Column(type=self.type, present=present, cells=cells)
+
+    public def append(mut self, more: Column):
+        """Adds the rows of another column of the same type."""
+        self.present.extend(more.present.copy())
+        match mut self.cells:
+            case Cells.Whole(values):
+                match more.cells:
+                    case Cells.Whole(others):
+                        values.extend(others.copy())
+                    case _:
+                        pass
+            case Cells.Real(values):
+                match more.cells:
+                    case Cells.Real(others):
+                        values.extend(others.copy())
+                    case _:
+                        pass
+            case Cells.Flags(values):
+                match more.cells:
+                    case Cells.Flags(others):
+                        values.extend(others.copy())
+                    case _:
+                        pass
+            case Cells.Texts(values):
+                match more.cells:
+                    case Cells.Texts(others):
+                        values.extend(others.copy())
+                    case _:
+                        pass
+
+    public def cell(self, row: int64) -> Cell:
+        """One value. Loops over a whole column match its cells once instead."""
+        if not self.present[row]:
+            return Cell.Null
+        return match self.cells:
+            case Cells.Whole(values): Cell.Whole(values[row])
+            case Cells.Real(values): Cell.Real(values[row])
+            case Cells.Flags(values): Cell.Flag(values[row])
+            case Cells.Texts(values): Cell.Text(values[row].clone())
+
+
+public class Builder:
+    """A column that grows by one value at a time. Only the list for its type
+    is used. In 0.19.0, adding to a list inside `Cells` copies the list."""
+    type: Type
+    present: list[bool]
+    wholes: list[int64]
+    reals: list[float64]
+    flags: list[bool]
+    texts: list[str]
+
+    public def add(mut self, cell: own Cell):
+        """Adds a row with a value of this column's type, or a null."""
+        match own cell:
+            case Cell.Whole(value):
+                self.present.append(true)
+                self.wholes.append(value)
+            case Cell.Real(value):
+                self.present.append(true)
+                self.reals.append(value)
+            case Cell.Flag(value):
+                self.present.append(true)
+                self.flags.append(value)
+            case Cell.Text(value):
+                self.present.append(true)
+                self.texts.append(value)
+            case Cell.Null:
+                self.add_null()
+
+    def add_null(mut self):
+        self.present.append(false)
+        match self.type:
+            case Type.Int | Type.Dec | Type.Date:
+                self.wholes.append(0)
+            case Type.Float:
+                self.reals.append(0.0)
+            case Type.Bool:
+                self.flags.append(false)
+            case Type.Str:
+                self.texts.append("")
+
+
+public def new_builder(type: Type) -> Builder:
+    return Builder(type=type, present=[], wholes=[], reals=[], flags=[], texts=[])
+
+
+public def finished(builder: own Builder) -> Column:
+    """The column with the values that were added."""
+    type = builder.type
+    cells = match type:
+        case Type.Int | Type.Dec | Type.Date: Cells.Whole(builder.wholes)
+        case Type.Float: Cells.Real(builder.reals)
+        case Type.Bool: Cells.Flags(builder.flags)
+        case Type.Str: Cells.Texts(builder.texts)
+    return Column(type=type, present=builder.present, cells=cells)
+
+
+def taken_whole(values: list[int64], rows: list[int64]) -> list[int64]:
+    mut found = list[int64].with_capacity(len(rows))
+    for row in rows:
+        if row >= 0:
+            found.append(values[row])
+        else:
+            found.append(0)
+    return found
+
+
+def taken_real(values: list[float64], rows: list[int64]) -> list[float64]:
+    mut found = list[float64].with_capacity(len(rows))
+    for row in rows:
+        if row >= 0:
+            found.append(values[row])
+        else:
+            found.append(0.0)
+    return found
+
+
+def taken_flags(values: list[bool], rows: list[int64]) -> list[bool]:
+    mut found = list[bool].with_capacity(len(rows))
+    for row in rows:
+        found.append(row >= 0 and values[row])
+    return found
+
+
+def taken_texts(values: list[str], rows: list[int64]) -> list[str]:
+    mut found = list[str].with_capacity(len(rows))
+    for row in rows:
+        if row >= 0:
+            found.append(values[row].clone())
+        else:
+            found.append("")
+    return found
+
+
+public class Table:
+    """Named columns of one length."""
+    public names: list[str]
+    public columns: list[Column]
+    public rows: int64
+
+    public def column_named(self, name: str) -> int64:
+        """The position of a column, or -1."""
+        ensures -1 <= result and result < len(self.names)
+        for i in range(len(self.names)):
+            if self.names[i] == name:
+                return i
+        return -1
+
+    public def take(self, rows: list[int64]) -> Table:
+        """The given rows of every column. A column that no stage needs was
+        not read, and stays without rows."""
+        mut columns: list[Column] = []
+        for column in self.columns:
+            if column.size() == 0:
+                columns.append(empty_column(column.type))
+            else:
+                columns.append(column.take(rows))
+        return Table(names=self.names.copy(), columns=columns, rows=len(rows))
+
+    public def copied(self) -> Table:
+        return Table(
+            names=self.names.copy(),
+            columns=[column.copied() for column in self.columns],
+            rows=self.rows,
+        )
+
+
+public def empty_column(type: Type) -> Column:
+    return Column(type=type, present=[], cells=empty_cells(type))
+
+
+public def empty_cells(type: Type) -> Cells:
+    return match type:
+        case Type.Int | Type.Dec | Type.Date: Cells.Whole([])
+        case Type.Float: Cells.Real([])
+        case Type.Bool: Cells.Flags([])
+        case Type.Str: Cells.Texts([])
+
+
+public def repeated(type: Type, cell: Cell, count: int64) -> Column:
+    """A column with one value in every row."""
+    mut present = [true] * count
+    cells = match cell:
+        case Cell.Whole(value): Cells.Whole([value] * count)
+        case Cell.Real(value): Cells.Real([value] * count)
+        case Cell.Flag(value): Cells.Flags([value] * count)
+        case Cell.Text(value): Cells.Texts([value.clone() for _ in range(count)])
+        case Cell.Null: blank_cells(type, count)
+    match cell:
+        case Cell.Null:
+            present = [false] * count
+        case _:
+            pass
+    return Column(type=type, present=present, cells=cells)
+
+
+public def blank_cells(type: Type, count: int64) -> Cells:
+    """The cells of a column whose rows are all null."""
+    return match type:
+        case Type.Int | Type.Dec | Type.Date: Cells.Whole([0] * count)
+        case Type.Float: Cells.Real([0.0] * count)
+        case Type.Bool: Cells.Flags([false] * count)
+        case Type.Str: Cells.Texts(["" for _ in range(count)])
+
+
+# Printing.
+
+
+public def whole_text(value: int64, type: Type) -> str:
+    """The text form of a whole number of a column's type."""
+    return match type:
+        case Type.Dec: amounts.decimal_text(value)
+        case Type.Date: dates.text(value)
+        case _: value.to_string()
+
+
+public def flag_text(value: bool) -> str:
+    if value:
+        return "true"
+    return "false"
+
+
+public def real_text(value: float64) -> str:
+    return f"{value:.6f}"
+
+
+public def texts_of(column: Column) -> list[str]:
+    """The text form of every row. A null gives an empty text."""
+    mut found = list[str].with_capacity(column.size())
+    match column.cells:
+        case Cells.Whole(values):
+            for i in range(len(values)):
+                if column.present[i]:
+                    found.append(whole_text(values[i], column.type))
+                else:
+                    found.append("")
+        case Cells.Real(values):
+            for i in range(len(values)):
+                if column.present[i]:
+                    found.append(real_text(values[i]))
+                else:
+                    found.append("")
+        case Cells.Flags(values):
+            for i in range(len(values)):
+                if column.present[i]:
+                    found.append(flag_text(values[i]))
+                else:
+                    found.append("")
+        case Cells.Texts(values):
+            for i in range(len(values)):
+                if column.present[i]:
+                    found.append(values[i].clone())
+                else:
+                    found.append("")
+    return found

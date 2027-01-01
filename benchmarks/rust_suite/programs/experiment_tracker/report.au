@@ -1,0 +1,78 @@
+# A project as an HTML page, SPEC.md section 10.
+from drawing import draw
+from drawing import escaped
+from exporting import export_table
+from faults import Fault
+from importance import importance
+from measures import Measure
+from names import metric_names
+from parser import plain_chart
+from runs import state_name
+from store import Store
+from tables import Table
+
+MOST_ROWS: int64 = 100
+MOST_LINES: int64 = 20
+CELLS: str = "td,th{border:1px solid #ccc;padding:2px 6px;text-align:left}"
+STYLE: str = "body{font-family:sans-serif;margin:2em}table{border-collapse:collapse}"
+
+
+public def page(
+    store: Store,
+    project: int64,
+    title: str,
+    measure: Measure | None,
+) -> Result[str, Fault]:
+    """The runs of a project, what matters for a measure, and a chart of each
+    metric."""
+    runs = store.tracker.runs_of(project)
+    mut parts: list[str] = []
+    add_head(parts, title)
+    parts.append(f"<p>{len(runs)} runs: {state_counts(store, runs)}</p>\n")
+    parts.append("<h2>Runs</h2>\n")
+    add_table(parts, export_table(store, runs, MOST_ROWS))
+    if measure is not None:
+        parts.append(f"<h2>What matters for {measure.text()}</h2>\n")
+        add_table(parts, try importance(store, runs, measure))
+    first = runs[:min(MOST_LINES, len(runs))]
+    for metric in metric_names(store.tracker, runs):
+        match draw(store, first, metric, plain_chart()):
+            case Result.Ok(chart):
+                parts.append(f"<h2>{metric}</h2>\n")
+                parts.append(chart.svg.clone())
+            case Result.Err(Fault.Empty):
+                pass
+            case Result.Err(fault):
+                return Result.Err(fault)
+    parts.append("</body>\n</html>\n")
+    return Result.Ok("".join(parts))
+
+
+def add_head(parts: mut list[str], title: str):
+    name = escaped(title)
+    parts.append(
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
+    )
+    parts.append(f"<title>{name}</title>\n<style>{STYLE}{CELLS}</style>\n")
+    parts.append(f"</head>\n<body>\n<h1>{name}</h1>\n")
+
+
+def state_counts(store: Store, runs: list[int64]) -> str:
+    """How many runs have each state."""
+    mut counts = [0, 0, 0, 0]
+    for run in runs:
+        counts[store.tracker.runs[run].state] += 1
+    return ", ".join([f"{count} {state_name(i)}" for i, count in enumerate(counts)])
+
+
+def add_table(parts: mut list[str], table: Table):
+    parts.append("<table>\n<tr>")
+    for name in table.names:
+        parts.append(f"<th>{escaped(name)}</th>")
+    parts.append("</tr>\n")
+    for row in table.rows:
+        parts.append("<tr>")
+        for cell in row:
+            parts.append(f"<td>{"" if cell is None else escaped(cell)}</td>")
+        parts.append("</tr>\n")
+    parts.append("</table>\n")

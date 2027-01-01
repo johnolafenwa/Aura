@@ -1,0 +1,30 @@
+# The errors that a command can report, SPEC.md section 11.
+
+
+public enum Fault:
+    Syntax
+    Option
+    State
+    Io
+    Format
+    Unsupported
+    Corrupt
+    Mismatch
+    Id
+    Task
+
+
+public def code(fault: Fault) -> str:
+    """The word after `error `."""
+    ensures len(result) > 0
+    return match fault:
+        case Fault.Syntax: "syntax"
+        case Fault.Option: "option"
+        case Fault.State: "state"
+        case Fault.Io: "io"
+        case Fault.Format: "format"
+        case Fault.Unsupported: "unsupported"
+        case Fault.Corrupt: "corrupt"
+        case Fault.Mismatch: "mismatch"
+        case Fault.Id: "id"
+        case Fault.Task: "task"

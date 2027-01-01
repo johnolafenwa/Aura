@@ -1,0 +1,45 @@
+# Counts words in four tasks and merges their dictionaries.
+import sys
+
+
+class Counted:
+    words: dict[str, int64]
+    letters: int64
+
+
+def count(lines: own list[str]) -> Counted:
+    mut counted = Counted(words={}, letters=0)
+    for line in lines:
+        for word in line.split(" "):
+            if word in counted.words:
+                counted.words[word] += 1
+            else:
+                counted.words[word.clone()] = 1
+            counted.letters += word.byte_len()
+    return counted
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut merged: dict[str, int64] = {}
+    mut letters = 0
+    with group = TaskGroup():
+        mut tasks: list[Task[Counted]] = []
+        for part in range(4):
+            lines = [f"w{i % 97} v{(i + part) % 31} end" for i in range(n // 4)]
+            tasks.append(group.start(count, lines))
+        match wait_all(tasks):
+            case WaitAll.Ready(parts):
+                for part in parts:
+                    letters += part.letters
+                    for word, times in part.words.items():
+                        if word in merged:
+                            merged[word] += times
+                        else:
+                            merged[word.clone()] = times
+            case _:
+                letters = -1
+    print(
+        f"task_return_objects n={n} words={len(merged)} letters={letters} end={merged['end']}"
+    )

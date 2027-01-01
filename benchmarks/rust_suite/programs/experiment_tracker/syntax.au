@@ -1,0 +1,233 @@
+# The statements of a script and their expressions, SPEC.md section 4.
+from measures import Measure
+from values import Parameter
+from values import Value
+
+
+public enum Operator:
+    Or
+    And
+    Equal
+    Unequal
+    Less
+    LessEqual
+    Greater
+    GreaterEqual
+    Add
+    Subtract
+    Multiply
+    Divide
+
+
+public enum Field:
+    """What a plain name stands for."""
+    Id
+    Name
+    State
+    Parent
+    Depth
+    Created
+    Ended
+    Duration
+    Artefacts
+    Unknown
+
+
+public enum Function:
+    Abs
+    Root
+    Log10
+    Lower
+    Length
+    Coalesce
+    If
+    # Aggregates.
+    Count
+    Total
+    Mean
+    Low
+    High
+    Median
+    Deviation
+    Unknown
+
+
+public enum Expr:
+    Constant(value: Value)
+    Field(field: Field, name: str)
+    Param(name: str)
+    Tag(name: str)
+    Metric(measure: Measure)
+    Not(operand: indirect Expr)
+    Negative(operand: indirect Expr)
+    IsMissing(operand: indirect Expr)
+    Fits(operand: indirect Expr, pattern: str)
+    In(operand: indirect Expr, choices: list[Value])
+    Binary(operator: Operator, sides: indirect Pair)
+    Call(function: Function, arguments: indirect list[Expr])
+
+
+public class Pair:
+    public left: Expr
+    public right: Expr
+
+
+public class Item:
+    """A column or a key, and the name after `as`."""
+    public expr: Expr
+    public alias: str | None
+
+
+public class Sorting:
+    public expr: Expr
+    public descending: bool
+
+
+public class Query:
+    """`runs`. The lists are empty for parts that are left out."""
+    public project: str
+    public condition: Expr | None
+    public keys: list[Item]
+    public items: list[Item]
+    public order: list[Sorting]
+    public limit: int64 | None
+    public offset: int64
+
+
+public class NamedParameter:
+    public name: str
+    public value: Parameter
+
+
+public class NamedText:
+    public name: str
+    public text: str
+
+
+public class NamedUnits:
+    public name: str
+    public units: int64
+
+
+public class NewRun:
+    public project: str
+    public name: str
+    public parent: int64 | None
+    public time: int64 | None
+
+
+public class NewArtefact:
+    """`text` is the contents, or the name of the file with them."""
+    public run: int64
+    public name: str
+    public is_file: bool
+    public text: str
+
+
+public class Wanted:
+    """The artefact of `fetch`."""
+    public run: int64
+    public name: str
+    public version: int64 | None
+    public file: str
+
+
+public enum Smoothing:
+    Nothing
+    Exponential(weight: float64)
+    Mean(width: int64)
+    Median(width: int64)
+
+
+public class ChartOptions:
+    public condition: Expr | None
+    public band: Expr | None
+    public smoothing: Smoothing
+    public points: int64
+    public is_log: bool
+    public width: int64
+    public height: int64
+    public title: str | None
+
+
+public class ChartRequest:
+    public project: str
+    public metric: str
+    public file: str
+    public options: ChartOptions
+
+
+public class ReportRequest:
+    public project: str
+    public file: str
+    public title: str | None
+    public measure: Measure | None
+
+
+public enum Spread:
+    """The values of a sweep's axis."""
+    Choice(values: list[Parameter])
+    Plain(low: int64, high: int64)
+    Whole(low: int64, high: int64)
+    Log(low: int64, high: int64)
+
+
+public class Axis:
+    public name: str
+    public spread: Spread
+
+
+public class Halving:
+    """How `halving` goes on from one rung to the next."""
+    public rounds: int64
+    public keep: int64
+    public measure: Measure
+    public highest: bool
+
+
+public enum Method:
+    Grid
+    Random(count: int64, seed: int64)
+    Halving(count: int64, seed: int64, halving: Halving)
+
+
+public class SweepPlan:
+    public name: str
+    public project: str
+    public method: Method
+    public axes: list[Axis]
+
+
+public enum Statement:
+    Project(name: str)
+    Start(run: NewRun)
+    SetParameters(run: int64, values: list[NamedParameter])
+    SetTags(run: int64, values: list[NamedText])
+    Log(run: int64, step: int64, values: list[NamedUnits])
+    Finish(run: int64, state: int64, time: int64 | None)
+    Delete(run: int64)
+    Artefact(artefact: NewArtefact)
+    Fetch(wanted: Wanted)
+    Artefacts(run: int64)
+    Show(run: int64)
+    Tree(project: str)
+    Status
+    Runs(query: Query)
+    Count(project: str, condition: Expr | None)
+    Compare(runs: list[int64], metrics: list[str] | None)
+    Importance(project: str, measure: Measure, condition: Expr | None)
+    Series(run: int64, metric: str, smoothing: Smoothing, points: int64 | None)
+    Chart(request: ChartRequest)
+    Report(request: ReportRequest)
+    Export(project: str, file: str, condition: Expr | None)
+    Import(file: str, project: str)
+    Sweep(plan: SweepPlan)
+    Trial(sweep: str, time: int64 | None)
+    Advance(sweep: str)
+    Trials(sweep: str)
+    Checkpoint
+    Compact
+    Collect
+    Reopen
+    Tear(bytes: int64)
+    Damage(file: str, at: int64)

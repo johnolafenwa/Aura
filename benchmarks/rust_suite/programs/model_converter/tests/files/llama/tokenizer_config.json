@@ -1,0 +1,1 @@
+{"add_bos_token": true, "add_eos_token": false, "bos_token": "<s>", "unk_token": null, "eos_token": {"content": "</s>", "lstrip": false}, "chat_template": "{% if x %}\n{{ \"\u00e9\" }}{% endif %}"}

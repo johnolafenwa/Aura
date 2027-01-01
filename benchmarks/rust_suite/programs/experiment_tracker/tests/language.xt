@@ -1,0 +1,56 @@
+# Tokens, statements and the changes of runs.
+project p; project q; project p;
+project where;
+start p "first" at 100;
+start p "se\"co\\nd\t," in 1 at 105;
+start q "other" in 1;
+start p "early" at 50;
+start nope "x"; start p "x" in 99;
+start p first;
+start p "open;
+start p "third" in 2;
+set 1 param lr = 3e-4, layers = 12, opt = "adam", warm = true, bias = -0.5;
+set 1 param lr = 0.0003, extra = 1.50e1;
+set 1 param lr = 0.0003, layers = 13;
+set 1 param a = 1, a = 2;
+set 1 param a = 1e-10; set 1 param a = 1000000001; set 1 param a = 12345678901234567890;
+set 1 param a = 1e10; set 1 param a = 5e00001; set 1 param a = 1e9; set 1 param b = 1000000000.0;
+set 1 param c = 0.0000000010; set 1 param d = 100e-2; set 1 param e = -0; set 1 param f = 1.5E+2;
+set 1 param train/loss = 1, x/2 = 3;
+set 1 tag team = "red", note = "a, \"b\"";
+set 1 tag team = "blue"; set 1 tag team = 5; set 1 tag "x" = "y";
+set 99 tag a = "b"; set 1 other a = "b";
+log 1 step 0 loss = 1.5, acc = 0.25;
+log 1 step 1 loss = nan; log 1 step 1 loss = 1; log 1 step 5 loss = 1.25, acc = 0.5;
+log 1 step 5 acc = 1; log 1 step 6 loss = -1, loss = 2;
+log 1 step 1000000000000000000 loss = 0.75;
+log 1 step 10000000000000000000 loss = 1; log 1 step 1000000000000000001 loss = 1; delete 9223372036854775807;
+set 1 param big = 9999999999999999999.5; set 1 param big = 0.99999999999999999990; set 1 param big = 123456789.1234567890e0;
+log 1 step 1000000000000000001 loss = 0.75;
+log 1 step 1.0 loss = 1; log 2 step 3 only/nan = nan;
+artefact 1 "weights" text "some weights"; artefact 1 "weights" text "some weights";
+artefact 1 "weights" text "other weights"; artefact 1 "" text "x"; artefact 1 "a" from "missing";
+artefact 1 "copy" text "some weights"; artefact 9 "a" text "b";
+artefacts 1; artefacts 3; artefacts 77;
+fetch 1 "weights" version 1 to "w1.txt"; fetch 1 "weights" to "w2.txt"; fetch 1 "weights" version 3 to "w3.txt";
+fetch 1 "weights" version 0 to "w3.txt"; fetch 1 "nope" to "w3.txt";
+artefact 2 "again" from "w2.txt";
+show 1; show 2; show 99; tree p; tree q; tree nope;
+finish 2; finish 1; finish 3 failed at 200; finish 3; finish 2 killed at 199; finish 2 killed at 200; finish 1 at 200;
+log 1 step 2000000000000000000 loss = 1; log 1 step 7 acc = 1; set 1 tag a = "b";
+start p "late" in 1;
+start p "four"; start p "five" in 4; delete 4; finish 5; delete 4; finish 4; tree p; delete 4; delete 4;
+tree p; status;
+start p "six"; show 6;
+finish 6 at 5; finish 6 failed at 1700000000;
+# An unknown statement, bad tokens, and what comes after them.
+frobnicate; ; project; project r r; project r, s; project "r"; project 5;
+project a$b; project c # d; project e;
+; project f"g;"; project h&i"j; k"; project ok_name;
+project "bad \x escape"; project after; project "unclosed
+; project last;
+project aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;
+start p "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn";
+start p "é ünïcode 漢字 😀"; tree p; runs p select length(name) as n, lower(name) as l order id;
+count where; count where where id > 0;
+status

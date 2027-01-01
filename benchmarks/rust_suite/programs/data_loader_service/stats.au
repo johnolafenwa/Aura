@@ -1,0 +1,93 @@
+# What a rank has done so far, SPEC.md section 12.
+import json
+from json_input import object_text
+from json_input import text_value
+from json_input import whole_value
+from plan import Plan
+from states import Position
+
+
+public def fill_text(used: int64, places: int64) -> str:
+    """The share of places that are used, with four decimals."""
+    units = share_units(used, places)
+    return f"{units // 10000}.{units % 10000:04}"
+
+
+def share_units(used: int64, places: int64) -> int64:
+    """A share in units of 1/10000, rounded to the nearest."""
+    ensures places > 0 or result == 0
+    if places <= 0:
+        return 0
+    return (10000 * used + places // 2) // places
+
+
+class Counts:
+    """The counts of one dataset over the lanes of a rank."""
+    epoch: int64
+    samples: int64
+    tokens: int64
+    shards: int64
+    short: int64
+    long: int64
+    damaged: list[str]
+
+    def value(self, name: str) -> json.Value:
+        values: dict[str, json.Value] = {
+            "name": text_value(name),
+            "epoch": whole_value(self.epoch),
+            "samples": whole_value(self.samples),
+            "tokens": whole_value(self.tokens),
+            "shards": whole_value(self.shards),
+            "short": whole_value(self.short),
+            "long": whole_value(self.long),
+            "damaged": json.Value.Array([text_value(line) for line in self.damaged]),
+        }
+        return json.Value.Object(values)
+
+
+def counts_of(plan: Plan, position: Position, dataset: int64) -> Counts:
+    mut counts = Counts(
+        epoch=0,
+        samples=0,
+        tokens=0,
+        shards=0,
+        short=0,
+        long=0,
+        damaged=[],
+    )
+    for lane in position.lanes:
+        view source = lane.sources[dataset]
+        counts.epoch = max(counts.epoch, source.epoch)
+        counts.samples += source.samples
+        counts.tokens += source.tokens
+        counts.shards += source.shards
+        counts.short += source.short
+        counts.long += source.long
+        for bad in source.bad:
+            file = plan.manifests[dataset].shards[bad.shard].file.clone()
+            counts.damaged.append(f"{file} {bad.reason}")
+    return counts
+
+
+public def stats_text(plan: Plan, position: Position) -> str:
+    """The statistics of a rank as JSON output."""
+    mut rows = 0
+    mut padding = 0
+    mut truncated = 0
+    for lane in position.lanes:
+        rows += lane.rows
+        padding += lane.padding
+        truncated += lane.truncated
+    mut datasets: list[json.Value] = []
+    for i, manifest in enumerate(plan.manifests):
+        datasets.append(counts_of(plan, position, i).value(manifest.name))
+    places = rows * plan.settings.sequence
+    values: dict[str, json.Value] = {
+        "batches": whole_value(position.batch),
+        "rows": whole_value(rows),
+        "padding": whole_value(padding),
+        "truncated": whole_value(truncated),
+        "fill": text_value(fill_text(places - padding, places)),
+        "datasets": json.Value.Array(datasets),
+    }
+    return object_text(values)

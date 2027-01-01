@@ -1,0 +1,117 @@
+# Plans: order, parallel steps, retries, budgets, approvals, sub-runs.
+model echo { latency 10; rate 1; chunk 3; seed 9; otherwise reply prompt; };
+model scripted {
+  latency 20; rate 2; chunk 5; seed 4; overload 5;
+  when contains(prompt, "tools") and turn == 1 reply <<R
+Lét me look.   
+<call name="read_file" id="1">{"path": "docs/a.md"}</call> and
+<call name="calc">{"expression": "1 + ]"}</call>
+<call name="table_set">  {"key": "}\"]", "value": [1, {"a": "</call>"}]}  </call>
+<call name="nothing">{}</call><call name="write_file">{"path": "docs/a.md", "text": "x"}</call>
+R;
+  when contains(prompt, "bad") and turn == 1 reply <<R
+<call >{}</call><call name="">{}</call><call name="calc"id="a">{}</call><call name="calc" id="">{}</call><call name="a<b">{}</call>
+<call name="calc">[1]</call><call name="calc">{"expression": "1"}}</call><call name="calc">{"expression": 1,}</call>
+<call name="calc">{]</call> <call name="calc" id="x y">{"expression": "2"}</call> < call <callname="x"> <call name="calc">x {"a": 1}</call>
+<call name="calc">{"expression": "\"</call>"} </call> end <call name="calc">{"expression": "3"
+R;
+  when contains(prompt, "headless") and turn == 1 reply "x <call name=\"calc";
+  when contains(prompt, "unended") and turn == 1 reply "x <call name=calc> and no end";
+  when contains(prompt, "partial") reply "text <cal";
+  when contains(prompt, "forever") reply "again <call name=\"calc\">{\"expression\": \"{{turn}}\"}</call>";
+  when contains(prompt, "approve") and turn == 1 reply "<call name=\"write_file\">{\"path\": \"out/x.txt\", \"text\": \"hi\"}</call><call name=\"slow\">{}</call>";
+  when contains(prompt, "delegate") and turn == 1 reply "<call name=\"delegate\">{\"plan\": \"small\", \"args\": {\"x\": 5}}</call><call name=\"delegate\">{\"plan\": \"small\", \"args\": {\"y\": 5}}</call><call name=\"delegate\">{\"plan\": \"other\"}</call><call name=\"delegate\">{\"plan\": \"breaks\"}</call>";
+  when contains(prompt, "broken") reply 1 / 0;
+  when contains(prompt, "number") reply {n: calls};
+  when contains(prompt, "notbool") reply if(1, 2, 3);
+  when prompt == "silent" and last.role == "user" and last.ok and last.name == "" reply "";
+  otherwise reply "Last: {{last.role}} {{last.name}} {{last.ok}} {{clip(last.text, 30)}}";
+};
+model strict { when 5 reply "x"; };
+tool slow { latency 500; result {calls: calls}; };
+tool flaky { latency 30; fail 3; error timeout; result {after: calls, args: args}; };
+tool hard { latency 7; fail 100; error broken; };
+tool bug { result args.a + 1; };
+file "docs/a.md" "alpha beta. gamma delta! alpha again? yes\nsecond line of alpha\n\n  third one  \n";
+agent w { model scripted; system "Be brief."; tools slow, flaky, hard, bug, calc, read_file, write_file, table_set, table_get; allow read "**"; allow write "out/**"; allow table "**"; approve write_file; turns 3; clip 40; };
+agent e { model echo; tools slow; };
+agent s { model strict; };
+plan order() agent w parallel 2 {
+  step last: set [a, b, c, d] after d;
+  step a: call slow {};
+  step b: call calc {expression: "1"};
+  step c: call calc {expression: "2"};
+  step d: call calc {expression: str(b.value + c.value)};
+  return last;
+};
+run order {} as o1; show log o1; show state o1;
+plan lanes(n: int) agent w parallel 3 {
+  step x each i in range(n) lanes 2: call slow {i: i};
+  step y each i in range(n): call calc {expression: "{{i}} + {{index}}"};
+  step z each i in range(3): set [i, index, len(x)] after y;
+  step none each i in []: call slow {};
+  return [x, y, z, none];
+};
+run lanes {n: 5} as n1; run lanes {n: 3} as n2; run lanes {n: 0} as n3; show log n2 tool;
+plan conditions(a: any) agent w {
+  step t: set 1 when a;
+  step u: set [t, 2] after t;
+  step v: set 3 when u[0] == null;
+  return {t: t, u: u, v: v};
+};
+run conditions {a: true} as i1; run conditions {a: false} as i2; run conditions {a: 1} as i3; run conditions {a: null} as i4; show state i2;
+plan retries() agent w { step s: call flaky {q: 1} retry 3 backoff 100 factor 2 max 10000 timeout 1000; return s; };
+plan retries2() agent w { step s: call flaky {q: 1} retry 2; return s; };
+plan retries3() agent w { step s: call flaky {q: 1} retry 3 factor 10 max 350; return s; };
+plan retries4() agent w { step s: call flaky {q: 1} retry 5 backoff 0 max 0; return s; };
+plan times() agent w { step s: call slow {} timeout 499 retry 1 error [error.kind, error.detail]; step q: call slow {} timeout 500; step h: call hard {} retry 3 error error; step b: call bug {a: "x"} error error; step b2: call bug {a: 2}; return [s, q, h, b, b2]; };
+run retries {} as t1; run retries2 {} as t2; run retries3 {} as t3 seed 77; run retries4 {} as t4; run times {} as t5; show log t1; show log t3 retry; show state t3; show log t5;
+plan fails(k: int) agent w {
+  step a: call slow {};
+  step b: call hard {} when k == 0;
+  step c: set 1 / k;
+  step d: set [1] error 1 / 0;
+  step e each i in k: set 1;
+  return missing.x;
+};
+plan fails(k: int) agent w { step a: call slow {}; step b: call hard {} when k == 0; step c: set 1 / (k - 1); step d: set 1 / (k - 2) error 1 + "x"; step e each i in if(k == 3, 3, [1]): set i; return 1 / (k - 4); };
+run fails {k: 0} as f0; run fails {k: 1} as f1; run fails {k: 2} as f2; run fails {k: 3} as f3; run fails {k: 4} as f4; run fails {k: 5} as f5; show log f0; show state f0; show log f3;
+plan notobject() agent w { step a: call slow [1]; return 1; }; run notobject {} as f6;
+plan ask(p: str) agent w { step q: ask p retry 1; return q; };
+run ask {p: "tools"} as q1; show messages q1 q; show table q1; show log q1; show state q1;
+run ask {p: "bad"} as q2; show messages q2 q; show log q2 refuse;
+run ask {p: "headless"} as q3; run ask {p: "unended"} as q4; show messages q3 q; show messages q4 q; run ask {p: "partial"} as q5; run ask {p: "forever"} as q6; run ask {p: "broken"} as q7; run ask {p: "number"} as q8; run ask {p: "notbool"} as q9; run ask {p: "silent"} as q10; run ask {p: "plain"} as q11;
+show log q6; show log q7; show messages q10 q; show messages q10 q 1; show messages q10 nope;
+run ask {p: "approve"} as v1 answer yes to write_file after 40; run ask {p: "approve"} as v2 answer no to all, ;
+run ask {p: "approve"} as v2 answer no to all; run ask {p: "approve"} as v3 answer yes to slow; show messages v2 q; show log v1; resume v3 answer 2 yes; resume v3 answer 2 yes answer 1 no answer 1 yes; show log v3 answer;
+plan strictly() agent s { step q: ask "x"; return q; }; run strictly {} as s1;
+plan talk() agent e { step one: ask "first question"; step two: ask {a: 1} continue one; step three: ask "3" continue two agent w; step skip: ask "x" when false; step four: ask "4" continue skip; return [one, two.text, three, four.text]; };
+run talk {} as k1; show messages k1 three; show messages k1 four; show messages k1 skip;
+plan everyone() agent e { step q each w in ["a", "bb"] lanes 1: ask "say {{w}}{{index}}" agent e; return q; }; run everyone {} as k2; show messages k2 q; show messages k2 q 1; show messages k2 q 2;
+plan timed() agent e { step q: ask "a b c d e f" timeout 15 retry 1 error error; step r: ask "a b c d e" timeout 15; return [q, r]; }; run timed {} as k3; show log k3 model;
+plan small(x: int) agent w { step a: call calc {expression: "{{x}} * 2"}; return a.value; };
+plan breaks() agent w { step a: call hard {}; return a; };
+plan stuck() agent w { step a: call flaky {}; return a; };
+plan nested(d: int = 0) agent w { step a: run nested {d: d + 1} error [error.kind, error.detail, d]; return a; };
+plan many() agent w parallel 2 { step a each x in [1, 2, 3]: run small {x: x}; step b: run stuck {} retry 3 backoff 10; step c: run small {z: 1} error error; step d: run breaks {} error error; return [a, b, c, d]; };
+run nested {} as r1; show state r1; run many {} as r2; show log r2; show state r2;
+agent boss { model scripted; tools delegate, slow; plans small, breaks; turns 2; };
+plan chief() agent boss { step q: ask "delegate"; return q; }; run chief {} as r3; show messages r3 q; show log r3;
+agent narrow { model scripted; tools slow; allow read "docs/*"; allow table "a*"; };
+agent wide { model scripted; tools read_file, list_files, table_set, table_scan; allow read "**"; allow table "**"; };
+plan inner() agent wide { step a: call list_files {}; step b: call read_file {path: "out/x.txt"} error error; step c: call table_set {key: "b", value: 1} error error; step d: call table_set {key: "ab", value: 1}; step e: call table_scan {} after d, c; return [a, b, c, d, e]; };
+plan outer() agent narrow { step a: run inner {}; step b: run inner {} agent wide after a; return [a, b]; }; run outer {} as p1; run inner {} as p2;
+plan steps() agent w budget steps 3 { step a each i in range(9): call calc {expression: str(i)}; return a; };
+plan clock() agent w budget time 1s { step a: call slow {}; step b: call slow {} after a; step c: call slow {} after b; return c; };
+plan talks() agent w budget tokens 60 { step a: ask "plain"; step b: ask "plain" after a; return b; };
+plan shared() agent w budget steps 4, time 100s { step a: call calc {expression: "1"}; step b: run unlimited {} after a error error; step c: call slow {} after a; return b; };
+plan unlimited() agent w { step a each i in range(5): call calc {expression: str(i)}; return a; };
+plan shared() agent w budget steps 4, time 100s { step a: call calc {expression: "1"}; step b: run unlimited {} after a error error; step c: call slow {} after a; return b; };
+plan caught() agent w { step a: run steps {} retry 2 error error; return a; };
+run steps {} as b1; run clock {} as b2; run talks {} as b3; run shared {} as b4; run caught {} as b5; show state b1; show state b4; show log b4; show log b3;
+agent forgetful { model scripted; system "S."; tools read_file, calc; allow read "**"; memory 60; keep 2; summary 3; turns 6; };
+plan remember() agent forgetful { step a: ask "tools. First of all, alpha is good! Then beta follows alpha? 3.5 is a number. Say alpha beta gamma." ; step b: ask "And alpha. More beta words, alpha again. ok" continue a; step c: ask "tools once more" continue b; return c; };
+run remember {} as m1; show log m1 compact; show messages m1 a; show messages m1 b; show messages m1 c;
+agent tiny { model scripted; tools read_file, calc; allow read "**"; memory 1; keep 1; summary 0; turns 6; };
+plan remember2() agent tiny { step a: ask "tools"; return a; }; run remember2 {} as m2; show messages m2 a; show log m2 compact;
+forget m2; show state m2; show messages m2 a; forget m2; show table m2; totals;

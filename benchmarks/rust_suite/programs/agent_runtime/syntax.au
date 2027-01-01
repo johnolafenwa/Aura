@@ -1,0 +1,55 @@
+# The parsed form of expressions, SPEC.md section 5.
+from values import Value
+
+
+public enum Operator:
+    Add
+    Subtract
+    Multiply
+    Divide
+    Remainder
+
+
+public enum Relation:
+    Equal
+    Unequal
+    Less
+    LessEqual
+    Greater
+    GreaterEqual
+
+
+public enum Place:
+    """Where the value of a name is found when an expression is evaluated."""
+    Unbound
+    # Among the values that a whole run shares.
+    Shared(slot: int64)
+    # Among those that only this expression sees.
+    Local(slot: int64)
+
+
+public enum Expr:
+    Constant(value: Value)
+    Name(name: str, place: Place)
+    # A text with expressions in it.
+    Template(parts: list[Expr])
+    List(items: list[Expr])
+    Object(names: list[str], values: list[Expr])
+    # `.name` and `[key]`.
+    Pick(sides: indirect Pair)
+    Negate(operand: indirect Expr)
+    Not(operand: indirect Expr)
+    And(sides: indirect Pair)
+    Or(sides: indirect Pair)
+    Arithmetic(operator: Operator, sides: indirect Pair)
+    Compare(relation: Relation, sides: indirect Pair)
+    Call(name: str, arguments: list[Expr])
+
+
+public class Pair:
+    public left: Expr
+    public right: Expr
+
+
+public def null_expression() -> Expr:
+    return Expr.Constant(Value.Null)

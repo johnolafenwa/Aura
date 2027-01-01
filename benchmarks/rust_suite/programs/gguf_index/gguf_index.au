@@ -1,0 +1,353 @@
+# Indexes a folder of GGUF model files, the format of llama.cpp, without loading weights.
+#
+# Reads the metadata of each file with its vocabulary, scores and merges, then the table
+# of tensors, and checks that the tensors fit in the file. The files are written first,
+# which is not timed as work.
+import bytes
+import fs
+import io
+import math
+import sys
+import time
+
+ALIGNMENT = 32
+UINT32 = 4
+INT32 = 5
+FLOAT32 = 6
+BOOL = 7
+STRING = 8
+ARRAY = 9
+UINT64 = 10
+FLOAT16_TENSOR = 1
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+# Builds one file in memory.
+class Writer:
+    data: list[uint8]
+
+    def number(mut self, value: int64, size: int64):
+        for i in range(size):
+            self.data.append((value >> 8 * i & 255) as uint8)
+
+    def text(mut self, value: str):
+        self.number(value.byte_len(), 8)
+        self.data.extend(value.to_bytes())
+
+    def key(mut self, name: str, kind: int64):
+        self.text(name)
+        self.number(kind, 4)
+
+    def array(mut self, name: str, kind: int64, count: int64):
+        self.key(name, ARRAY)
+        self.number(kind, 4)
+        self.number(count, 8)
+
+    def align(mut self):
+        while self.data.len() % ALIGNMENT != 0:
+            self.data.append(0)
+
+
+def make_word(rng: mut Rng) -> str:
+    mut word = "▁" if rng.next() % 3 == 0 else ""
+    for _ in range(1 + rng.next() % 9):
+        word += chr(97 + rng.next() % 26)
+    return word
+
+
+def write_file(
+    path: str,
+    vocabulary: int64,
+    blocks: int64,
+    rng: mut Rng,
+) -> Result[None, io.Error]:
+    mut out = Writer(data=b"GGUF")
+    names = [
+        "attn_q",
+        "attn_k",
+        "attn_v",
+        "attn_output",
+        "ffn_up",
+        "ffn_down",
+        "attn_norm",
+        "ffn_norm",
+    ]
+    out.number(3, 4)
+    out.number(blocks * names.len(), 8)
+    out.number(11, 8)
+    out.key("general.architecture", STRING)
+    out.text("llama")
+    out.key("general.name", STRING)
+    out.text(make_word(rng))
+    out.key("general.alignment", UINT32)
+    out.number(ALIGNMENT, 4)
+    out.key("general.parameter_count", UINT64)
+    out.number(rng.next() * 8, 8)
+    out.key("llama.block_count", UINT32)
+    out.number(blocks, 4)
+    out.key("tokenizer.ggml.model", STRING)
+    out.text("llama")
+    out.array("tokenizer.ggml.tokens", STRING, vocabulary)
+    for _ in range(vocabulary):
+        out.text(make_word(rng))
+    out.array("tokenizer.ggml.scores", FLOAT32, vocabulary)
+    for _ in range(vocabulary):
+        # The bits of a number between -32 and -0.25.
+        out.number(1 << 31 | (125 + rng.next() % 7) << 23 | (rng.next() & 8388607), 4)
+    out.array("tokenizer.ggml.token_type", INT32, vocabulary)
+    for _ in range(vocabulary):
+        out.number(1 + rng.next() % 6, 4)
+    out.array("tokenizer.ggml.merges", STRING, vocabulary)
+    for _ in range(vocabulary):
+        out.text(make_word(rng) + " " + make_word(rng))
+    out.key("tokenizer.ggml.add_bos_token", BOOL)
+    out.number(1, 1)
+    mut offset = 0
+    for block in range(blocks):
+        for name in names:
+            rows = 1 if name.ends_with("norm") else 1 + rng.next() % 4
+            out.text(f"blk.{block}.{name}.weight")
+            out.number(2, 4)
+            out.number(16, 8)
+            out.number(rows, 8)
+            kind = 0 if rows == 1 else FLOAT16_TENSOR
+            out.number(kind, 4)
+            out.number(offset, 8)
+            offset += (
+                16 * rows * (4 if kind == 0 else 2) + ALIGNMENT - 1
+            ) // ALIGNMENT * ALIGNMENT
+    out.align()
+    for _ in range(offset):
+        out.data.append(0)
+    return fs.write_bytes(path, out.data)
+
+
+class IndexError:
+    message: str
+
+
+impl From[io.Error] for IndexError:
+    def from(value: own io.Error) -> IndexError:
+        return IndexError(message=f"cannot use the file: {value}")
+
+
+impl From[bytes.Error] for IndexError:
+    def from(value: own bytes.Error) -> IndexError:
+        return IndexError(message=f"a name is not text: {value}")
+
+
+enum Value:
+    Number(int64)
+    Real(float64)
+    Flag(bool)
+    Text(str)
+    Items(list[Value])
+
+
+class TensorInfo:
+    name: str
+    shape: list[int64]
+    kind: int64
+    offset: int64
+
+
+class Reader:
+    data: list[uint8]
+    at: int64
+
+    def number(mut self, size: int64) -> int64:
+        mut value = 0
+        for i in range(size):
+            value |= (self.data[self.at + i] as int64) << 8 * i
+        self.at += size
+        return value
+
+    def text(mut self) -> Result[str, IndexError]:
+        size = self.number(8)
+        start = self.at
+        self.at += size
+        return Result.Ok(try str.from_bytes(self.data[start:start + size]))
+
+    # Aura has no cast from bits to a float, so this puts the parts together.
+    def real(mut self) -> float64:
+        bits = self.number(4)
+        exponent = bits >> 23 & 255
+        fraction = (bits & 8388607) + (8388608 if exponent > 0 else 0)
+        size = fraction.to_float() * math.pow(2.0, max(exponent, 1).to_float() - 150.0)
+        return -size if bits >> 31 == 1 else size
+
+    def value(mut self, kind: int64) -> Result[Value, IndexError]:
+        if kind == UINT32:
+            return Result.Ok(Value.Number(self.number(4)))
+        if kind == INT32:
+            bits = self.number(4)
+            return Result.Ok(
+                Value.Number(bits - (1 << 32) if bits >> 31 == 1 else bits)
+            )
+        if kind == UINT64:
+            return Result.Ok(Value.Number(self.number(8)))
+        if kind == FLOAT32:
+            return Result.Ok(Value.Real(self.real()))
+        if kind == BOOL:
+            return Result.Ok(Value.Flag(self.number(1) != 0))
+        if kind == STRING:
+            return Result.Ok(Value.Text(try self.text()))
+        if kind == ARRAY:
+            item_kind = self.number(4)
+            count = self.number(8)
+            mut items = list[Value].with_capacity(count)
+            for _ in range(count):
+                items.append(try self.value(item_kind))
+            return Result.Ok(Value.Items(items))
+        return Result.Err(IndexError(message=f"unknown type {kind}"))
+
+    def tensor(mut self) -> Result[TensorInfo, IndexError]:
+        name = try self.text()
+        dimensions = self.number(4)
+        mut shape: list[int64] = []
+        for _ in range(dimensions):
+            shape.append(self.number(8))
+        kind = self.number(4)
+        return Result.Ok(
+            TensorInfo(name=name, shape=shape, kind=kind, offset=self.number(8))
+        )
+
+
+class Model:
+    metadata: dict[str, Value]
+    tensors: list[TensorInfo]
+    data_size: int64
+
+
+def read_model(path: str) -> Result[Model, IndexError]:
+    mut reader = Reader(data=try fs.read_bytes(path), at=0)
+    if reader.number(4) != 1179993927 or reader.number(4) != 3:
+        return Result.Err(IndexError(message=f"{path} is not a GGUF file"))
+    tensor_count = reader.number(8)
+    key_count = reader.number(8)
+    mut metadata: dict[str, Value] = {}
+    for _ in range(key_count):
+        key = try reader.text()
+        kind = reader.number(4)
+        value = try reader.value(kind)
+        metadata[key] = value
+    mut tensors: list[TensorInfo] = []
+    for _ in range(tensor_count):
+        tensors.append(try reader.tensor())
+    start = (reader.at + ALIGNMENT - 1) // ALIGNMENT * ALIGNMENT
+    size = reader.data.len() - start
+    return Result.Ok(Model(metadata=metadata, tensors=tensors, data_size=size))
+
+
+class Totals:
+    files: int64
+    keys: int64
+    tokens: int64
+    distinct: int64
+    merges: int64
+    score: float64
+    parameters: int64
+    checksum: int64
+
+    def mix(mut self, value: int64):
+        self.checksum = (self.checksum * 31 + value) % 1000000007
+
+    def add(mut self, model: Model) -> Result[None, IndexError]:
+        self.files += 1
+        self.keys += model.metadata.len()
+        mut ids: dict[str, int64] = {}
+        for key, value in own model.metadata.items():
+            match value:
+                case Value.Items(items):
+                    if key.ends_with("tokens"):
+                        self.tokens += items.len()
+                    if key.ends_with("merges"):
+                        self.merges += items.len()
+                    for item in items:
+                        match item:
+                            case Value.Text(text):
+                                if key.ends_with("tokens"):
+                                    id = ids.len()
+                                    ids[text.clone()] = id
+                                self.mix(text.byte_len())
+                            case Value.Real(number):
+                                self.score += number
+                            case Value.Number(number):
+                                self.mix(number)
+                            case _:
+                                pass
+                case Value.Text(text):
+                    self.mix(text.byte_len())
+                case Value.Number(number):
+                    self.mix(number)
+                case _:
+                    self.mix(1)
+        self.distinct += ids.len()
+        for tensor in model.tensors:
+            mut count = 1
+            for size in tensor.shape:
+                count *= size
+            end = tensor.offset + count * (2 if tensor.kind == FLOAT16_TENSOR else 4)
+            if tensor.offset % ALIGNMENT != 0 or end > model.data_size:
+                return Result.Err(
+                    IndexError(message=f"{tensor.name} is not in the file")
+                )
+            self.parameters += count
+            self.mix(tensor.offset + tensor.name.byte_len())
+        return Result.Ok(None)
+
+
+def run(
+    directory: str,
+    files: int64,
+    vocabulary: int64,
+    blocks: int64,
+) -> Result[None, IndexError]:
+    mut rng = Rng(state=315)
+    for number in range(files):
+        try write_file(f"{directory}/model-{number:03d}.gguf", vocabulary, blocks, rng)
+    mut totals = Totals(
+        files=0,
+        keys=0,
+        tokens=0,
+        distinct=0,
+        merges=0,
+        score=0.0,
+        parameters=0,
+        checksum=0,
+    )
+    started = time.monotonic()
+    for name in try fs.read_dir(directory):
+        if name.ends_with(".gguf"):
+            model = try read_model(f"{directory}/{name}")
+            try totals.add(model)
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    print(
+        f"gguf_index files={totals.files} keys={totals.keys} tokens={totals.tokens} distinct={totals.distinct} merges={totals.merges} score={totals.score:.2f} parameters={totals.parameters} checksum={totals.checksum}"
+    )
+    return Result.Ok(None)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    args = sys.args()
+    match run(args[0].clone(), to_int(args[1]), to_int(args[2]), to_int(args[3])):
+        case Result.Ok(_):
+            pass
+        case Result.Err(error):
+            print(error.message)

@@ -1,0 +1,43 @@
+# Writes a tar archive into memory, SPEC.md section 14.
+from tar_header import BLOCK
+from tar_header import FILE
+from tar_header import LONG_NAME
+from tar_header import header_block
+from tar_header import padding_after
+
+LONGEST_NAME = 100
+LONG_ENTRY = "././@LongLink"
+
+
+public class TarWriter:
+    data: list[uint8]
+
+    public def add(mut self, name: str, content: own list[uint8]):
+        """Adds a file. A long name gets an entry of its own first."""
+        mut full = name.to_bytes()
+        if len(full) > LONGEST_NAME:
+            full.append(0)
+            self.add_entry(LONG_ENTRY.to_bytes(), LONG_NAME, full.copy())
+        self.add_entry(full, FILE, content)
+
+    def add_entry(mut self, name: list[uint8], kind: uint8, content: own list[uint8]):
+        self.data.extend(header_block(name, len(content), kind))
+        gap = padding_after(len(content))
+        self.data.extend(content)
+        self.fill(gap)
+
+    def fill(mut self, count: int64):
+        """Adds zeros."""
+        for _ in range(count):
+            self.data.append(0)
+
+    public def finish(own self) -> list[uint8]:
+        """Ends the archive and gives its bytes."""
+        mut data = self.data
+        for _ in range(2 * BLOCK):
+            data.append(0)
+        return data
+
+
+public def new_tar_writer() -> TarWriter:
+    return TarWriter(data=[])

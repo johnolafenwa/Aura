@@ -1,0 +1,178 @@
+# Pagination operates on line counts and indivisible boxes. It does not
+# choose line breaks or measure individual words.
+import geometry
+
+
+public copy class Placement:
+    public page: int64
+    public column: int64
+    public bounds: geometry.Rect
+
+
+public copy class Fragment:
+    public place: Placement
+    public first: int64
+    public count: int64
+
+    public def end(self) -> int64:
+        return self.first + self.count
+
+    public def top(self, index: int64, pitch: int64) -> int64:
+        return self.place.bounds.y + (index - self.first) * pitch
+
+
+def split_count(remaining: int64, fit: int64, minimum: int64, top: bool) -> int64:
+    """Do not force an undersized fragment into a partially used column."""
+    if remaining <= fit:
+        return remaining
+    if fit == 0:
+        return 0
+    allowed = min(fit, remaining - minimum)
+    if allowed >= minimum:
+        return allowed
+    if not top:
+        return 0
+    return fit
+
+
+public class Columns:
+    paper: geometry.Paper
+    public page: int64
+    public column: int64
+    public y: int64
+
+    public def area(self) -> geometry.Rect:
+        return self.paper.column(self.column)
+
+    def top(self) -> bool:
+        ensures result == (self.y == self.paper.margin)
+        return self.y == self.paper.margin
+
+    def available(self) -> int64:
+        return self.paper.height - self.paper.margin - self.y
+
+    public def page_break(mut self):
+        self.page += 1
+        self.column = 1
+        self.y = self.paper.margin
+
+    public def next(mut self):
+        if self.column == self.paper.columns:
+            self.page_break()
+        else:
+            self.column += 1
+            self.y = self.paper.margin
+
+    def consume(mut self, height: int64) -> Placement:
+        region = self.area()
+        bounds = geometry.Rect(
+            x=region.x,
+            y=self.y,
+            width=region.width,
+            height=height,
+        )
+        self.y += height
+        return Placement(page=self.page, column=self.column, bounds=bounds)
+
+    public def reserve(mut self, height: int64) -> Result[Placement, str]:
+        if height <= 0 or height > self.paper.usable_height():
+            return Result.Err("overflow")
+        if self.available() < height:
+            self.next()
+        return Result.Ok(self.consume(height))
+
+    public def figure(
+        mut self,
+        width: int64,
+        height: int64,
+        alignment: geometry.Alignment,
+    ) -> Result[Placement, str]:
+        if width > self.paper.measure():
+            return Result.Err("overflow")
+        region = try self.reserve(height)
+        spare = region.bounds.width - width
+        left = region.bounds.x + geometry.offset(alignment, spare)
+        bounds = geometry.Rect(x=left, y=region.bounds.y, width=width, height=height)
+        return Result.Ok(
+            Placement(
+                page=region.page,
+                column=region.column,
+                bounds=bounds,
+            )
+        )
+
+    def before(self, style: geometry.Style, first: int64) -> int64:
+        if first == 0 and not self.top():
+            return style.before
+        return 0
+
+    def fitting(self, space: int64, pitch: int64) -> int64:
+        available = self.available() - space
+        if available <= 0:
+            return 0
+        return available // pitch
+
+    def take(
+        self,
+        style: geometry.Style,
+        total: int64,
+        first: int64,
+        space: int64,
+    ) -> int64:
+        pitch = style.line_height()
+        fit = self.fitting(space, pitch)
+        remaining = total - first
+        if fit >= remaining:
+            return remaining
+        if style.keep and first == 0:
+            if total * pitch <= self.paper.usable_height():
+                return 0
+        return split_count(remaining, fit, style.minimum, self.top())
+
+    def fragment(
+        mut self,
+        style: geometry.Style,
+        total: int64,
+        first: int64,
+    ) -> Result[Fragment, str]:
+        mut space = self.before(style, first)
+        mut count = self.take(style, total, first, space)
+        if count == 0:
+            # Abandon the tentative before space and recompute both minimum
+            # constraints in a fresh column.
+            self.next()
+            space = 0
+            count = self.take(style, total, first, space)
+        if count < 1 or count > total - first:
+            return Result.Err("overflow")
+        self.y += space
+        region = self.consume(count * style.line_height())
+        return Result.Ok(Fragment(place=region, first=first, count=count))
+
+    public def paragraph(
+        mut self,
+        style: geometry.Style,
+        total: int64,
+    ) -> Result[list[Fragment], str]:
+        if style.line_height() > self.paper.usable_height():
+            return Result.Err("overflow")
+        mut pieces: list[Fragment] = []
+        mut first = 0
+        while first < total:
+            part = try self.fragment(style, total, first)
+            pieces.append(part)
+            first = part.end()
+            if first < total:
+                self.next()
+        tail = min(self.available(), style.after)
+        self.y += tail
+        return Result.Ok(pieces)
+
+
+public def start(paper: geometry.Paper) -> Columns:
+    return Columns(
+        paper=paper,
+        page=1,
+        column=1,
+        y=paper.margin,
+    )

@@ -1,0 +1,39 @@
+# Reads JSON chat messages into objects and writes them back.
+import json
+import sys
+
+
+class Message:
+    role: str
+    tokens: list[int64]
+    weight: float64
+
+
+impl json.Codec for Message
+
+
+class Chat:
+    name: str
+    messages: list[Message]
+
+
+impl json.Codec for Chat
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut messages = 0
+    mut tokens = 0
+    mut size = 0
+    for i in range(n // 4 + 1):
+        text = f"{{\"name\": \"chat{i}\", \"messages\": [{{\"role\": \"user\", \"tokens\": [1, 2, {i}], \"weight\": 0.5}}, {{\"role\": \"model\", \"tokens\": [{i % 7}, 9], \"weight\": 1.25}}]}}"
+        match own json.decode_text[Chat](text):
+            case Result.Ok(chat):
+                for message in chat.messages:
+                    messages += 1
+                    tokens += sum(message.tokens)
+                size += json.dumps(json.encode(chat)).byte_len()
+            case Result.Err(_):
+                size -= 1
+    print(f"json_into_objects n={n} messages={messages} tokens={tokens} size={size}")

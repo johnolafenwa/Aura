@@ -1,0 +1,185 @@
+# All mutations happen on the server task. A command observes either the
+# old state or the fully applied change, never a partially published event.
+import counters
+import events
+import faults
+import filters
+import mailbox
+import policies
+import ranking
+import retention
+from counters import Counters
+from events import Event
+from events import Publication
+from faults import Fault
+from filters import Filters
+from lifecycle import Settings
+from mailbox import Mailbox
+from policies import Producers
+from ranking import LeaseInfo
+from retention import Retained
+
+
+public class Broker:
+    public now: int64
+    public queues: dict[str, Mailbox]
+    public selectors: Filters
+    public producers: Producers
+    public retained: Retained
+    public totals: Counters
+
+    public def stats(self) -> str:
+        return self.totals.show(self.now, self.retained.count())
+
+    public def names(self) -> str:
+        return "QUEUES " + faults.listed(sorted(self.queues.keys()))
+
+    public def require_queue(self, name: str) -> Result[None, Fault]:
+        if not (name in self.queues):
+            return Result.Err(Fault.Missing)
+        return Result.Ok(None)
+
+    public def declare(mut self, name: str, settings: Settings) -> Result[str, Fault]:
+        if name in self.queues:
+            return Result.Err(Fault.Exists)
+        self.queues[name.clone()] = mailbox.open_queue(name, settings)
+        return faults.ok()
+
+    public def remove(mut self, name: str) -> Result[str, Fault]:
+        try self.require_queue(name)
+        if not self.queues[name].entries.is_empty():
+            return Result.Err(Fault.Busy)
+        _ = self.queues.remove(name)
+        return faults.ok()
+
+    public def set_paused(mut self, name: str, paused: bool) -> Result[str, Fault]:
+        try self.require_queue(name)
+        self.queues[name].paused = paused
+        return faults.ok()
+
+    public def remove_filter(mut self, selector: str) -> Result[str, Fault]:
+        for name in self.queues.keys():
+            if self.queues[name].uses(selector):
+                return Result.Err(Fault.Busy)
+        return self.selectors.remove(selector)
+
+    public def bind(
+        mut self,
+        name: str,
+        pattern: str,
+        selector: str,
+    ) -> Result[str, Fault]:
+        try self.require_queue(name)
+        return self.queues[name].routes.add(self.selectors, pattern, selector)
+
+    public def route(self, event: Event) -> str:
+        parts = event.attributes.topic.split(".")
+        mut names: list[str] = []
+        for name in self.queues.keys():
+            if self.queues[name].routes.matches(self.selectors, event, parts, self.now):
+                names.append(name.clone())
+        names.sort()
+        return "ROUTE " + faults.listed(names)
+
+    def send(mut self, event: Event, parts: list[str]) -> str:
+        mut report = counters.fanout()
+        for name in self.queues.keys():
+            if self.queues[name].routes.matches(self.selectors, event, parts, self.now):
+                self.queues[name].offer(event, false, report)
+        self.totals.routed(report.sent, report.skipped)
+        return report.published(event.id)
+
+    public def publish(mut self, request: Publication) -> Result[str, Fault]:
+        view producer = request.attributes.producer
+        duplicate = self.producers.duplicate(producer, request.sequence)
+        if duplicate != "":
+            return Result.Ok(duplicate)
+        parts = request.attributes.topic.split(".")
+        try self.producers.authorize(producer, parts, self.now)
+        id = self.totals.next_id()
+        event = events.accept(request, id, self.now)
+        self.producers.record(producer, request.sequence, id)
+        if request.keep:
+            self.retained.save(event)
+        return Result.Ok(self.send(event, parts))
+
+    public def replay(mut self, name: str) -> Result[str, Fault]:
+        try self.require_queue(name)
+        reply = self.retained.replay(
+            self.queues[name],
+            self.selectors,
+            self.now,
+            self.totals,
+        )
+        return Result.Ok(reply)
+
+    public def tick(mut self, delta: int64) -> str:
+        self.now += delta
+        self.retained.expire(self.now)
+        before_expired = self.totals.expired
+        before_timeouts = self.totals.timed_out
+        names = self.queues.keys()
+        for name in names:
+            self.queues[name].expire(self.now, self.totals)
+        for name in names:
+            self.queues[name].timeouts(self.now, self.totals)
+        lost = self.totals.expired - before_expired
+        released = self.totals.timed_out - before_timeouts
+        return f"TIME {self.now} {lost} {released}"
+
+    public def fetch(
+        mut self,
+        name: str,
+        worker: str,
+        count: int64,
+        lease: int64,
+    ) -> Result[str, Fault]:
+        try self.require_queue(name)
+        reply = self.queues[name].fetch(worker, count, lease, self.now, self.totals)
+        return Result.Ok(reply)
+
+    public def disconnect(mut self, worker: str) -> str:
+        mut count = 0
+        for name in self.queues.keys():
+            count += self.queues[name].release(worker, self.now, self.totals)
+        return f"RELEASED {count}"
+
+    public def leases(self, worker: str) -> str:
+        mut found: list[LeaseInfo] = []
+        for name in self.queues.keys():
+            self.queues[name].collect_leases(worker, found)
+        found.sort(compare=ranking.by_receipt)
+        mut rows: list[str] = []
+        for lease in found:
+            rows.append(lease.describe())
+        return "LEASES " + faults.listed(rows)
+
+    public def transfer(
+        mut self,
+        source: str,
+        target: str,
+        id: int64,
+        moving: bool,
+    ) -> Result[str, Fault]:
+        if source == target:
+            return Result.Err(Fault.Syntax)
+        try self.require_queue(source)
+        try self.require_queue(target)
+        item = try self.queues[source].transfer_copy(id, self.now)
+        # Commit the insertion before removing the old copy. There is no
+        # observable state change if the target is full or has this ID.
+        try self.queues[target].receive(item, self.totals)
+        if moving:
+            self.queues[source].transferred(id, self.totals)
+        return faults.ok()
+
+
+public def fresh() -> Broker:
+    return Broker(
+        now=0,
+        queues={},
+        selectors=filters.empty(),
+        producers=policies.empty(),
+        retained=retention.empty(),
+        totals=counters.empty(),
+    )

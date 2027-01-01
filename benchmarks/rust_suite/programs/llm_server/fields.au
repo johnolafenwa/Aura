@@ -1,0 +1,149 @@
+# Reads the fields of a JSON object one by one, with a precise problem for each that
+# does not fit. A field that is `null` counts as absent.
+import json
+import problems
+from problems import Problem
+
+
+public class Fields:
+    values: dict[str, json.Value]
+    # What stands before a field's name in a problem.
+    path: str
+
+    public def place(self, name: str) -> str:
+        return self.path + name
+
+    public def allow_only(self, names: list[str]) -> Result[None, Problem]:
+        """Refuses the first field, by name, that is not in the list."""
+        for name in sorted(self.values.keys()):
+            if name not in names:
+                return Result.Err(problems.unknown_field(self.place(name)))
+        return Result.Ok(None)
+
+    public def take(mut self, name: str) -> json.Value | None:
+        """Takes a value out of the object."""
+        match own self.values.remove(name):
+            case Lookup.Found(value):
+                if json.is_null(value):
+                    return None
+                return value
+            case Lookup.Missing:
+                return None
+
+    public def needed(mut self, name: str) -> Result[json.Value, Problem]:
+        match own self.take(name):
+            case json.Value as value:
+                return Result.Ok(value)
+            case None:
+                return Result.Err(problems.missing_field(self.place(name)))
+
+    public def needed_text(mut self, name: str) -> Result[str, Problem]:
+        return text_of(try self.needed(name), self.place(name))
+
+    public def text(mut self, name: str, default: str) -> Result[str, Problem]:
+        match own self.take(name):
+            case json.Value as value:
+                return text_of(value, self.place(name))
+            case None:
+                return Result.Ok(default.clone())
+
+    public def flag(mut self, name: str, default: bool) -> Result[bool, Problem]:
+        match self.take(name):
+            case json.Value as value:
+                match json.as_bool(value):
+                    case bool as flag:
+                        return Result.Ok(flag)
+                    case None:
+                        place = self.place(name)
+                        return Result.Err(problems.wrong_type(place, "a boolean"))
+            case None:
+                return Result.Ok(default)
+
+    public def whole(mut self, name: str, default: int64) -> Result[int64, Problem]:
+        match self.take(name):
+            case json.Value as value:
+                match json.as_int(value):
+                    case int64 as number:
+                        return Result.Ok(number)
+                    case None:
+                        place = self.place(name)
+                        return Result.Err(problems.wrong_type(place, "an integer"))
+            case None:
+                return Result.Ok(default)
+
+    public def real(mut self, name: str, default: float64) -> Result[float64, Problem]:
+        match self.take(name):
+            case json.Value as value:
+                match value:
+                    case json.Value.Int(number):
+                        return Result.Ok(number.to_float())
+                    case json.Value.Float(number):
+                        return Result.Ok(number)
+                    case _:
+                        place = self.place(name)
+                        return Result.Err(problems.wrong_type(place, "a number"))
+            case None:
+                return Result.Ok(default)
+
+    public def check(
+        self,
+        is_good: bool,
+        name: str,
+        range: str,
+    ) -> Result[None, Problem]:
+        """Refuses a value that is out of its range."""
+        if is_good:
+            return Result.Ok(None)
+        return Result.Err(problems.out_of_range(self.place(name), range))
+
+
+public def text_of(value: own json.Value, place: str) -> Result[str, Problem]:
+    match own json.into_string(value):
+        case str as text:
+            return Result.Ok(text)
+        case None:
+            return Result.Err(problems.wrong_type(place, "a string"))
+
+
+public def items_of(
+    value: own json.Value,
+    place: str,
+) -> Result[list[json.Value], Problem]:
+    match own json.into_array(value):
+        case list[json.Value] as items:
+            return Result.Ok(items)
+        case None:
+            return Result.Err(problems.wrong_type(place, "an array"))
+
+
+public def object_at(value: own json.Value, place: str) -> Result[Fields, Problem]:
+    """An object at a place such as `messages[1]`."""
+    match own json.into_object(value):
+        case dict[str, json.Value] as values:
+            return Result.Ok(Fields(values=values, path=place + "."))
+        case None:
+            return Result.Err(problems.wrong_type(place, "an object"))
+
+
+public def read_body(body: list[uint8]) -> Result[Fields, Problem]:
+    """The object that is the whole body of a request."""
+    match own str.from_bytes(body):
+        case Result.Ok(text):
+            match own json.parse(text):
+                case Result.Ok(value):
+                    match own json.into_object(value):
+                        case dict[str, json.Value] as values:
+                            return Result.Ok(Fields(values=values, path=""))
+                        case None:
+                            text = "the body must be an object"
+                            return Result.Err(
+                                problems.plain_problem(400, "wrong_type", text)
+                            )
+                case Result.Err(_):
+                    return Result.Err(not_json())
+        case Result.Err(_):
+            return Result.Err(not_json())
+
+
+def not_json() -> Problem:
+    return problems.plain_problem(400, "invalid_json", "the body is not valid JSON")

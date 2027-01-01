@@ -1,0 +1,94 @@
+# The write-ahead log, SPEC.md section 9.
+import binary
+import fs
+import io
+from binary import Cursor
+from faults import Fault
+
+OPENING: str = "VDBWAL01"
+public HEADER: int64 = 12
+RECORD_HEADER: int64 = 8
+
+
+public def stored[T](result: own Result[T, io.Error]) -> Result[T, Fault]:
+    """A file operation's result with this program's error."""
+    match own result:
+        case Result.Ok(value):
+            return Result.Ok(value)
+        case Result.Err(_):
+            return Result.Err(Fault.Io)
+
+
+public class Log:
+    """A log that is open for new records."""
+    file: fs.File
+
+    public def append(mut self, body: list[uint8]) -> Result[None, Fault]:
+        """Adds a record and hands it to the operating system."""
+        try stored(self.file.write_bytes(record_of(body)))
+        try stored(self.file.flush())
+        return Result.Ok(None)
+
+    public def close(mut self):
+        self.file.close()
+
+
+def record_of(body: list[uint8]) -> list[uint8]:
+    """A body with its length and checksum in front."""
+    mut record: list[uint8] = []
+    binary.append_u32(record, len(body))
+    binary.append_u32(record, binary.crc32(body, 0) as int64)
+    record.extend(body.copy())
+    return record
+
+
+public def new_log(path: str, epoch: int64) -> Result[Log, Fault]:
+    """Puts an empty log in the place of what is there."""
+    mut header = OPENING.to_bytes()
+    binary.append_u32(header, epoch)
+    try stored(fs.write_bytes(path, header))
+    return open_log(path)
+
+
+public def open_log(path: str) -> Result[Log, Fault]:
+    return Result.Ok(Log(file=try stored(fs.append(path))))
+
+
+public class Recovered:
+    """What a log holds: its epoch, the bodies of the good records, and how
+    many bytes they take with the header."""
+    public epoch: int64
+    public bodies: list[list[uint8]]
+    public size: int64
+    # The bytes after the last good record.
+    public dropped: int64
+
+
+public def read_log(path: str) -> Result[Recovered | None, Fault]:
+    """The records up to the first damaged one, or None when there is no log
+    with a whole header."""
+    if not fs.exists(path):
+        return Result.Ok(None)
+    data = try stored(fs.read_bytes(path))
+    total = len(data)
+    if total < HEADER:
+        return Result.Ok(None)
+    mut cursor = Cursor(data=data, at=0)
+    if try cursor.take(8) != OPENING.to_bytes():
+        return Result.Err(Fault.Corrupt)
+    epoch = try cursor.u32()
+    mut bodies: list[list[uint8]] = []
+    mut size = HEADER
+    while cursor.left() >= RECORD_HEADER:
+        length = try cursor.u32()
+        checksum = try cursor.u32()
+        if length == 0 or length > cursor.left():
+            break
+        body = try cursor.take(length)
+        if (binary.crc32(body, 0) as int64) != checksum:
+            break
+        bodies.append(body)
+        size += RECORD_HEADER + length
+    return Result.Ok(
+        Recovered(epoch=epoch, bodies=bodies, size=size, dropped=total - size)
+    )

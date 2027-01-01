@@ -1,0 +1,42 @@
+# Replaces whole objects inside a list that is a field.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Slot:
+    owner: str
+    marks: list[int64]
+
+
+class Cache:
+    slots: list[Slot]
+    evicted: int64
+
+    def put(mut self, key: int64):
+        at = key % len(self.slots)
+        self.evicted += len(self.slots[at].marks)
+        self.slots[at] = Slot(owner=f"key{key}", marks=[key, key + 1, key + 2])
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut slots: list[Slot] = []
+    for _ in range(n // 10 + 1):
+        slots.append(Slot(owner="", marks=[]))
+    mut cache = Cache(slots=slots, evicted=0)
+    mut seed = 17
+    for _ in range(n):
+        seed = step(seed)
+        cache.put(seed)
+    mut letters = 0
+    mut total = 0
+    for slot in cache.slots:
+        letters += slot.owner.byte_len()
+        total += sum(slot.marks) % 1000
+    print(
+        f"object_replace_in_field n={n} evicted={cache.evicted} letters={letters} total={total}"
+    )

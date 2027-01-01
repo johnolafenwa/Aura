@@ -1,0 +1,194 @@
+# Finds the closest vectors without a look at all of them: the vectors are sorted into
+# groups, and a question only reads the few groups whose centers are closest.
+#
+# Every tenth question is also compared with all vectors, to measure how many of the
+# true answers were found. The numbers are whole, as in vectors stored with 8 bits, so
+# all sums are exact.
+import math
+import sys
+
+TOP = 10
+ROUNDS = 6
+TOPICS = 200
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A whole number between -limit and limit.
+    def step(mut self, limit: int64) -> int64:
+        return self.next() % (2 * limit + 1) - limit
+
+
+class Group:
+    rows: list[int64]
+    # The vectors of these rows, side by side.
+    vectors: Array[float32]
+
+
+class Index:
+    centers: Array[float32]
+    groups: list[Group]
+
+    # The closest rows with their distances, best first.
+    def search(self, question: Array[float32], probes: int64) -> list[(float32, int64)]:
+        mut nearest: list[(float32, int64)] = []
+        for i in range(self.groups.len()):
+            offer(nearest, probes, distance(self.centers, i, question), i)
+        mut best: list[(float32, int64)] = []
+        for _, id in nearest:
+            scan(self.groups[id].vectors, self.groups[id].rows, question, best)
+        return best
+
+
+# Compares a question with all vectors of one group.
+def scan(
+    vectors: Array[float32],
+    rows: list[int64],
+    question: Array[float32],
+    best: mut list[(float32, int64)],
+):
+    for i in range(rows.len()):
+        offer(best, TOP, distance(vectors, i, question), rows[i])
+
+
+# Keeps the smallest pairs of distance and id in order.
+def offer(best: mut list[(float32, int64)], limit: int64, far: float32, id: int64):
+    if best.len() == limit and (far, id) >= best[limit - 1]:
+        return
+    mut place = best.len()
+    while place > 0 and (far, id) < best[place - 1]:
+        place -= 1
+    best.insert(place, (far, id))
+    if best.len() > limit:
+        best.pop()
+
+
+# The squared distance between a row and a question.
+def distance(vectors: Array[float32], row: int64, question: Array[float32]) -> float32:
+    mut total: float32 = 0.0
+    for i in range(question.len()):
+        gap = vectors[row, i] - question[i]
+        total += gap * gap
+    return total
+
+
+def closest(centers: Array[float32], count: int64, vector: Array[float32]) -> int64:
+    mut best = 0
+    mut best_far = distance(centers, 0, vector)
+    for i in range(1, count):
+        far = distance(centers, i, vector)
+        if far < best_far:
+            best_far = far
+            best = i
+    return best
+
+
+# Moves the centers to the middle of the vectors around them, a few times.
+def train(
+    vectors: Array[float32],
+    count: int64,
+    dim: int64,
+    groups: int64,
+) -> Array[float32]:
+    sample = min(count, groups * 50)
+    mut centers = Array[float32].zeros([groups, dim])
+    for i in range(groups):
+        for j in range(dim):
+            centers[i, j] = vectors[i * count // groups, j]
+    for _ in range(ROUNDS):
+        mut sums = Array[float32].zeros([groups, dim])
+        mut sizes = [0] * groups
+        for i in range(sample):
+            row = i * count // sample
+            group = closest(centers, groups, vectors[row, :])
+            sizes[group] += 1
+            for j in range(dim):
+                sums[group, j] += vectors[row, j]
+        for i in range(groups):
+            if sizes[i] > 0:
+                for j in range(dim):
+                    mean = sums[i, j] / (sizes[i] as float32)
+                    centers[i, j] = math.floor(mean as float64 + 0.5) as float32
+    return centers
+
+
+def build(vectors: Array[float32], count: int64, dim: int64, groups: int64) -> Index:
+    centers = train(vectors, count, dim, groups)
+    mut rows: list[list[int64]] = [[] for _ in range(groups)]
+    for row in range(count):
+        group = closest(centers, groups, vectors[row, :])
+        rows[group].append(row)
+    mut result: list[Group] = []
+    for own_rows in rows:
+        mut own_vectors = Array[float32].zeros([own_rows.len(), dim])
+        for i, row in enumerate(own_rows):
+            for j in range(dim):
+                own_vectors[i, j] = vectors[row, j]
+        result.append(Group(rows=own_rows.copy(), vectors=own_vectors))
+    return Index(centers=centers, groups=result)
+
+
+# Vectors that lie around some topics.
+def make_vectors(
+    count: int64,
+    dim: int64,
+    topics: list[int64],
+    rng: mut Rng,
+) -> Array[float32]:
+    mut values = list[float32].with_capacity(count * dim)
+    for _ in range(count):
+        topic = rng.next() % TOPICS
+        for i in range(dim):
+            value = topics[topic * dim + i] + rng.step(45)
+            values.append(value as float32)
+    return Array[float32].from_list(values, [count, dim])
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    dim = to_int(sys.args()[1])
+    groups = to_int(sys.args()[2])
+    probes = to_int(sys.args()[3])
+    question_count = to_int(sys.args()[4])
+    mut rng = Rng(state=8201)
+    topics = [rng.step(60) for _ in range(TOPICS * dim)]
+    vectors = make_vectors(count, dim, topics, rng)
+    questions = make_vectors(question_count, dim, topics, rng)
+    index = build(vectors, count, dim, groups)
+    mut largest = 0
+    for group in index.groups:
+        largest = max(largest, group.rows.len())
+    all_rows = list(range(count))
+    mut wanted = 0
+    mut found = 0
+    mut sum = 0.0
+    mut checksum = 0
+    for i in range(question_count):
+        question = questions[i, :]
+        best = index.search(question, probes)
+        for far, row in best:
+            sum += far as float64
+            checksum = (checksum * 31 + row) % 1000000007
+        if i % 10 == 0:
+            mut exact: list[(float32, int64)] = []
+            scan(vectors, all_rows, question, exact)
+            wanted += exact.len()
+            found += [pair for pair in exact if pair in best].len()
+    recall = found.to_float() / wanted.to_float()
+    print(
+        f"ivf_search vectors={count} groups={groups} largest={largest} questions={question_count} recall={recall:.4f} sum={sum:.0f} checksum={checksum}"
+    )
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1

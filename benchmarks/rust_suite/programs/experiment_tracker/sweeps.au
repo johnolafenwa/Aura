@@ -1,0 +1,240 @@
+# Sweeps and how their trials get values, SPEC.md section 11.
+import math
+from faults import Fault
+from measures import Measure
+from random_numbers import Generator
+from random_numbers import MODULUS
+from syntax import Axis
+from syntax import Method
+from syntax import Spread
+from syntax import SweepPlan
+from units import LIMIT
+from units import UNIT
+from units import real_of
+from units import rounded
+from values import Parameter
+from values import copied_parameter
+
+public GRID: int64 = 1
+public RANDOM: int64 = 2
+public HALVING: int64 = 3
+public BUDGET: str = "budget"
+MOST_TRIALS: int64 = 100000
+
+
+public class Trial:
+    """A value for each axis, and the run that tries them or 0."""
+    public rung: int64
+    public values: list[Parameter]
+    public run: int64
+
+
+public class Sweep:
+    """`rounds`, `keep`, `highest` and `measure` are for halving only."""
+    public name: str
+    # The position of its project.
+    public project: int64
+    public method: int64
+    public rounds: int64
+    public keep: int64
+    public highest: bool
+    public measure: Measure | None
+    public axes: list[str]
+    public trials: list[Trial]
+
+    public def rung(self) -> int64:
+        """The rung that is tried now."""
+        if self.trials.is_empty():
+            return 0
+        return self.trials[len(self.trials) - 1].rung
+
+    public def waiting(self) -> int64 | None:
+        """The position of the first trial without a run."""
+        for i in range(len(self.trials)):
+            if self.trials[i].run == 0:
+                return i
+        return None
+
+    public def go_on(mut self, kept: list[int64]) -> Result[None, Fault]:
+        """Adds a rung with the trials at some positions."""
+        rung = self.rung() + 1
+        for position in kept:
+            if position < 0 or position >= len(self.trials):
+                return Result.Err(Fault.Corrupt)
+            values = [copied_parameter(value) for value in self.trials[position].values]
+            self.trials.append(Trial(rung=rung, values=values, run=0))
+        return Result.Ok(None)
+
+
+public def budget_of(keep: int64, rung: int64) -> int64:
+    """How much a trial of a rung may spend, at most 10^9."""
+    ensures 0 <= result and result <= 1000000000
+    factor = min(max(keep, 0), UNIT)
+    mut budget = 1
+    for _ in range(rung):
+        invariant 0 <= budget and budget <= 1000000000
+        budget = min(budget * factor, UNIT)
+    return budget
+
+
+# Making a sweep.
+
+
+public def make_sweep(plan: SweepPlan, project: int64) -> Result[Sweep, Fault]:
+    """The sweep of a plan with the trials of its first rung."""
+    try check_names(plan.axes)
+    for axis in plan.axes:
+        try check_axis(axis, plan.method)
+    axes = [axis.name.clone() for axis in plan.axes]
+    mut sweep = Sweep(
+        name=plan.name.clone(),
+        project=project,
+        method=GRID,
+        rounds=0,
+        keep=0,
+        highest=false,
+        measure=None,
+        axes=axes,
+        trials=[],
+    )
+    match plan.method:
+        case Method.Grid:
+            sweep.trials = try grid_trials(plan.axes)
+        case Method.Random(count, seed):
+            sweep.method = RANDOM
+            sweep.trials = drawn_trials(plan.axes, count, seed)
+        case Method.Halving(count, seed, halving):
+            sweep.method = HALVING
+            sweep.rounds = halving.rounds
+            sweep.keep = halving.keep
+            sweep.highest = halving.highest
+            sweep.measure = halving.measure.copied()
+            sweep.trials = drawn_trials(plan.axes, count, seed)
+    return Result.Ok(sweep)
+
+
+def check_names(axes: list[Axis]) -> Result[None, Fault]:
+    mut seen = set[str]()
+    for axis in axes:
+        if axis.name == BUDGET or axis.name in seen:
+            return Result.Err(Fault.Duplicate)
+        seen.add(axis.name.clone())
+    return Result.Ok(None)
+
+
+def check_axis(axis: Axis, method: Method) -> Result[None, Fault]:
+    is_grid = match method:
+        case Method.Grid: true
+        case _: false
+    match axis.spread:
+        case Spread.Choice(_):
+            return Result.Ok(None)
+        case Spread.Plain(low, high):
+            return check_range(is_grid, low, high)
+        case Spread.Log(low, high):
+            try check_range(is_grid, low, high)
+            if low <= 0:
+                return Result.Err(Fault.Range)
+            return Result.Ok(None)
+        case Spread.Whole(low, high):
+            try check_range(is_grid, low, high)
+            if low % UNIT != 0 or high % UNIT != 0:
+                return Result.Err(Fault.Type)
+            return Result.Ok(None)
+
+
+def check_range(is_grid: bool, low: int64, high: int64) -> Result[None, Fault]:
+    ensures result.is_err() or low < high
+    if is_grid:
+        return Result.Err(Fault.Type)
+    if low >= high:
+        return Result.Err(Fault.Range)
+    return Result.Ok(None)
+
+
+def choices_of(axis: Axis) -> list[Parameter]:
+    """The values of an axis of a grid."""
+    return match axis.spread:
+        case Spread.Choice(values): [copied_parameter(value) for value in values]
+        case _: []
+
+
+def grid_trials(axes: list[Axis]) -> Result[list[Trial], Fault]:
+    """Every combination, the last axis changing fastest."""
+    choices = [choices_of(axis) for axis in axes]
+    mut size = 1
+    for values in choices:
+        size *= len(values)
+        if size > MOST_TRIALS:
+            return Result.Err(Fault.Range)
+    mut trials: list[Trial] = []
+    for number in range(size):
+        # The digits of the number, with the size of each axis as its base.
+        mut rest = number
+        mut positions: list[int64] = []
+        for i in range(len(choices)):
+            values = len(choices[len(choices) - 1 - i])
+            positions.append(rest % values)
+            rest = rest // values
+        positions.reverse()
+        mut row: list[Parameter] = []
+        for i in range(len(choices)):
+            row.append(copied_parameter(choices[i][positions[i]]))
+        trials.append(Trial(rung=0, values=row, run=0))
+    return Result.Ok(trials)
+
+
+def drawn_trials(axes: list[Axis], count: int64, seed: int64) -> list[Trial]:
+    mut random = Generator(state=seed)
+    mut trials: list[Trial] = []
+    for _ in range(count):
+        mut row: list[Parameter] = []
+        for axis in axes:
+            row.append(drawn(axis.spread, random.next()))
+        trials.append(Trial(rung=0, values=row, run=0))
+    return trials
+
+
+def drawn(spread: Spread, number: int64) -> Parameter:
+    """The value of an axis for a random number."""
+    match spread:
+        case Spread.Choice(values):
+            return copied_parameter(values[number % len(values)])
+        case Spread.Whole(low, high):
+            first = low // UNIT
+            size = high // UNIT - first + 1
+            return Parameter.Number((first + number % size) * UNIT)
+        case Spread.Plain(low, high):
+            start = real_of(low)
+            value = start + share_of(number) * (real_of(high) - start)
+            return Parameter.Number(units_near(value, low, high))
+        case Spread.Log(low, high):
+            start = math.log(real_of(low))
+            power = start + share_of(number) * (math.log(real_of(high)) - start)
+            units = units_near(math.exp(power), 0, LIMIT)
+            return Parameter.Number(min(max(nine_digits(units), low), high))
+
+
+def share_of(number: int64) -> float64:
+    """A random number as a real from 0 to 1."""
+    return number.to_float() / MODULUS.to_float()
+
+
+def nine_digits(units: int64) -> int64:
+    """Positive units with zeros after the first nine digits, rounded. This
+    hides how `exp` differs between libraries."""
+    requires 0 <= units and units <= LIMIT
+    mut scale = 1
+    while units // scale >= 1000000000:
+        invariant 1 <= scale and scale <= LIMIT
+        decreases LIMIT - scale
+        scale *= 10
+    return (units + scale // 2) // scale * scale
+
+
+def units_near(value: float64, low: int64, high: int64) -> int64:
+    """The units of a real, between two limits."""
+    ensures result <= high
+    ensures low <= result or high < low
+    units = round(rounded(value * 1e9))
+    return min(max(units, low), high)

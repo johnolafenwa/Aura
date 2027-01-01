@@ -1,0 +1,250 @@
+# Blob IDs are positive, and zero denotes a missing file. A snapshot
+# owns the path map, but refers to immutable text through the shared pool.
+import names
+
+
+public class Pool:
+    public texts: list[str]
+    public identities: dict[str, int64]
+
+    public def size(self) -> int64:
+        ensures result == len(self.texts)
+        return len(self.texts)
+
+    public def valid(self, id: int64) -> bool:
+        ensures result == (id > 0 and id <= len(self.texts))
+        return 0 < id and id <= self.texts.len()
+
+    public def lookup(self, text: str) -> int64:
+        match self.identities.get(text):
+            case Lookup.Found(value):
+                return value
+            case Lookup.Missing:
+                return 0
+
+    public def intern(mut self, text: str) -> int64:
+        existing = self.lookup(text)
+        if existing != 0:
+            return existing
+        self.texts.append(text.clone())
+        id = self.texts.len()
+        self.identities[text.clone()] = id
+        return id
+
+    public def content(self, id: int64) -> str:
+        if id < 1 or id > len(self.texts):
+            return ""
+        return self.texts[id - 1].clone()
+
+    public def lines(self, id: int64) -> list[str]:
+        if id < 1 or id > len(self.texts):
+            return []
+        return self.texts[id - 1].split("|")
+
+    public def verify(self) -> bool:
+        if self.identities.len() != self.texts.len():
+            return false
+        for index in range(len(self.texts)):
+            if not names.contents(self.texts[index]):
+                return false
+            if self.lookup(self.texts[index]) != index + 1:
+                return false
+        return true
+
+
+public def empty_pool() -> Pool:
+    return Pool(texts=[], identities={})
+
+
+public class Tree:
+    public files: dict[str, int64]
+
+    public def size(self) -> int64:
+        ensures result == len(self.files)
+        return self.files.len()
+
+    public def has(self, path: str) -> bool:
+        return path in self.files
+
+    public def paths(self) -> list[str]:
+        return sorted(self.files.keys())
+
+    public def find(self, path: str) -> int64:
+        match self.files.get(path):
+            case Lookup.Found(value):
+                return value
+            case Lookup.Missing:
+                return 0
+
+    public def put(mut self, path: str, id: int64):
+        if id == 0:
+            _ = self.files.remove(path)
+        else:
+            self.files[path.clone()] = id
+
+    public def copy(self) -> Tree:
+        mut files: dict[str, int64] = {}
+        for path in self.files.keys():
+            files[path.clone()] = self.files[path]
+        return Tree(files=files)
+
+    public def select(self, prefix: str) -> str:
+        mut items: list[str] = []
+        for path in self.paths():
+            if prefix == "*" or path.starts_with(prefix):
+                items.append(path.clone())
+        return names.joined(items)
+
+    public def read(self, pool: Pool, path: str) -> Result[str, str]:
+        try names.checked_path(path)
+        id = self.find(path)
+        if id == 0:
+            return Result.Err("missing")
+        return Result.Ok(pool.content(id))
+
+    public def search(self, pool: Pool, word: str) -> str:
+        mut hits: list[str] = []
+        for path in self.paths():
+            id = self.find(path)
+            lines = pool.lines(id)
+            for index in range(lines.len()):
+                if word in lines[index]:
+                    number = index + 1
+                    hits.append(f"{path}:{number}")
+        return names.joined(hits)
+
+    public def digest(self, pool: Pool) -> int64:
+        ensures 0 <= result and result < 1000000007
+        mut value = 0
+        for path in self.paths():
+            invariant 0 <= value and value < 1000000007
+            id = self.find(path)
+            text = pool.content(id)
+            value = names.checksum(value, f"{path}={text}\n")
+        return value
+
+    public def valid(self, pool: Pool) -> bool:
+        for path in self.files.keys():
+            if not names.path(path):
+                return false
+            if not pool.valid(self.files[path]):
+                return false
+        return true
+
+    public def mark(self, ids: mut set[int64]):
+        for path in self.files.keys():
+            ids.add(self.files[path])
+
+    public def compare(self, other: Tree) -> int64:
+        """Count each differing path once, including additions and deletions."""
+        mut changed = 0
+        for path in self.files.keys():
+            if other.find(path) != self.files[path]:
+                changed += 1
+        for path in other.files.keys():
+            if path not in self.files:
+                changed += 1
+        return changed
+
+    public def same(self, other: Tree) -> bool:
+        if self.files.len() != other.files.len():
+            return false
+        for path in self.files.keys():
+            if other.find(path) != self.files[path]:
+                return false
+        return true
+
+    public def apply(mut self, source: Tree, path: str) -> Result[None, str]:
+        if path == "*":
+            mut replacement = source.copy()
+            self.files = replacement.files
+            return Result.Ok(None)
+        try names.checked_path(path)
+        id = source.find(path)
+        if id == 0 and not self.has(path):
+            return Result.Err("missing")
+        self.put(path, id)
+        return Result.Ok(None)
+
+    public def remove(mut self, path: str) -> Result[None, str]:
+        try names.checked_path(path)
+        if not self.has(path):
+            return Result.Err("missing")
+        self.put(path, 0)
+        return Result.Ok(None)
+
+    public def transfer(
+        mut self,
+        source: str,
+        destination: str,
+        move: bool,
+    ) -> Result[None, str]:
+        try names.checked_path(source)
+        try names.checked_path(destination)
+        id = self.find(source)
+        if id == 0:
+            return Result.Err("missing")
+        if self.has(destination):
+            return Result.Err("exists")
+        self.put(destination, id)
+        if move:
+            self.put(source, 0)
+        return Result.Ok(None)
+
+
+public def empty_tree() -> Tree:
+    return Tree(files={})
+
+
+public def union(left: Tree, right: Tree) -> list[str]:
+    mut paths = left.files.keys()
+    for path in right.files.keys():
+        if not left.has(path):
+            paths.append(path.clone())
+    paths.sort()
+    return paths
+
+
+public class Commit:
+    public first: int64
+    public second: int64
+    public message: str
+    public tree: Tree
+
+    public def snapshot(self) -> Tree:
+        return self.tree.copy()
+
+    public def blob(self, path: str) -> int64:
+        return self.tree.find(path)
+
+    public def digest(self, pool: Pool) -> int64:
+        ensures 0 <= result and result < 1000000007
+        return self.tree.digest(pool)
+
+    public def matches(self, tree: Tree) -> bool:
+        return self.tree.same(tree)
+
+    public def staged(self, index: Tree) -> int64:
+        return self.tree.compare(index)
+
+    public def mark(self, ids: mut set[int64]):
+        self.tree.mark(ids)
+
+    public def valid(self, id: int64, pool: Pool) -> bool:
+        if not self.tree.valid(pool):
+            return false
+        if id == 0:
+            if self.first != -1 or self.second != -1:
+                return false
+            return self.tree.size() == 0 and self.message == "root"
+        if self.first < 0 or self.first >= id:
+            return false
+        if self.second < -1 or self.second >= id:
+            return false
+        if self.first == self.second:
+            return false
+        return names.word(self.message)
+
+
+public def root() -> Commit:
+    return Commit(first=-1, second=-1, message="root", tree=empty_tree())

@@ -1,0 +1,5 @@
+entity k: str;
+source s { entity k = k; time at; field n: int; field d: dec; field t: str; field b: bool; }
+view v version 1 { from s; by k; every 1h; ttl 100d; feature n = last(n) over 1h; feature d = last(d) over 1h; feature t = last(t) over 1h; feature b = last(b) over 1h; feature m = mean(d) over 1h; feature none = last(n) over 1h; derive never = n / 0; }
+service all { use v; }
+service less { use v (n); derive twice = v.n * 2; }

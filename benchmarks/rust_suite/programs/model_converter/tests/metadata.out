@@ -1,0 +1,68 @@
+> convert "t.safetensors" to "llama.gguf" config "llama/config.json" tokenizer "llama/tokenizer.json" pre "smaug" rules "extra.rules"
+tensors=1 files=1 bytes=1632 clipped=0 fallback=0
+> check "llama.gguf"
+llama.gguf bytes=1632 crc32=812a72a6
+ok tensors=1 files=1 sealed=no
+> convert "t.safetensors" to "plain.gguf" config "llama/config.json"
+tensors=1 files=1 bytes=992 clipped=0 fallback=0
+> check "plain.gguf"
+plain.gguf bytes=992 crc32=9fd19c6b
+ok tensors=1 files=1 sealed=no
+> convert "t.safetensors" to "mixtral.gguf" config "mixtral.json" name "mix" type f16
+tensors=1 files=1 bytes=800 clipped=0 fallback=0
+> check "mixtral.gguf"
+mixtral.gguf bytes=800 crc32=4cb40dae
+ok tensors=1 files=1 sealed=no
+> convert "t.safetensors" to "qwen.gguf" config "qwen.json" type bf16
+tensors=1 files=1 bytes=672 clipped=0 fallback=0
+> check "qwen.gguf"
+qwen.gguf bytes=672 crc32=4262e290
+ok tensors=1 files=1 sealed=no
+> convert "t.safetensors" to "gpt2.gguf" config "gpt2/config.json" tokenizer "gpt2/tokenizer.json"
+tensors=1 files=1 bytes=1056 clipped=0 fallback=0
+> check "gpt2.gguf"
+gpt2.gguf bytes=1056 crc32=245e783c
+ok tensors=1 files=1 sealed=no
+> convert "t.safetensors" to "int8.gguf" type i8 arch "own" name "n"
+tensors=1 files=1 bytes=256 clipped=0 fallback=0
+> check "int8.gguf"
+int8.gguf bytes=256 crc32=94a403ca
+ok tensors=1 files=1 sealed=no
+> plan "t.safetensors" to "x.gguf" config "cfg0.json"
+error: unsupported: model type bert
+> plan "t.safetensors" to "x.gguf" config "cfg1.json"
+error: config: model_type
+> plan "t.safetensors" to "x.gguf" config "cfg2.json"
+error: config: hidden_size
+> plan "t.safetensors" to "x.gguf" config "cfg3.json"
+error: config: hidden_size
+> plan "t.safetensors" to "x.gguf" config "cfg4.json"
+error: config: hidden_size
+> plan "t.safetensors" to "x.gguf" config "cfg5.json"
+error: config: num_attention_heads
+> plan "t.safetensors" to "x.gguf" config "cfg6.json"
+error: config: rms_norm_eps
+> plan "t.safetensors" to "x.gguf" config "cfg7.json"
+error: unsupported: rope scaling yarn
+> plan "t.safetensors" to "x.gguf" config "cfg8.json"
+error: config: rope_scaling
+> plan "t.safetensors" to "x.gguf" config "broken.json"
+error: corrupt: broken.json: bad json
+> plan "t.safetensors" to "x.gguf" config "list.json"
+error: corrupt: list.json: bad json
+> plan "t.safetensors" to "x.gguf" tokenizer "words0/tokenizer.json"
+error: corrupt: words0/tokenizer.json: bad model
+> plan "t.safetensors" to "x.gguf" tokenizer "words1/tokenizer.json"
+error: unsupported: words1/tokenizer.json: tokenizer Unigram
+> plan "t.safetensors" to "x.gguf" tokenizer "words2/tokenizer.json"
+error: corrupt: words2/tokenizer.json: bad vocab
+> plan "t.safetensors" to "x.gguf" tokenizer "words3/tokenizer.json"
+error: corrupt: words3/tokenizer.json: bad vocab
+> plan "t.safetensors" to "x.gguf" tokenizer "words4/tokenizer.json"
+error: corrupt: words4/tokenizer.json: bad merges
+> plan "t.safetensors" to "x.gguf" tokenizer "words5/tokenizer.json"
+error: corrupt: words5/tokenizer.json: bad added tokens
+> plan "t.safetensors" to "x.gguf" tokenizer "words6/tokenizer.json"
+error: corrupt: words6/tokenizer.json: bad vocab
+> plan "t.safetensors" to "x.gguf" config "small.json" tokenizer "llama/tokenizer.json"
+error: config: vocab_size

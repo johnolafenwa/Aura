@@ -1,0 +1,192 @@
+# HTTP/1.1 field parsing. The request and response readers use the same
+# length rules so a message ends exactly where the next status line starts.
+import io
+import net
+
+
+def token_byte(c: uint8) -> bool:
+    if 48 <= c <= 57 or 65 <= c <= 90 or 97 <= c <= 122:
+        return true
+    # The punctuation permitted in HTTP tokens.
+    if c == 33 or 35 <= c <= 39:
+        return true
+    if c == 42 or c == 43 or c == 45 or c == 46:
+        return true
+    if c == 94 or c == 95 or c == 96 or c == 124 or c == 126:
+        return true
+    return false
+
+
+public def token(text: str) -> bool:
+    if text.byte_len() == 0:
+        return false
+    for c in text.to_bytes():
+        if not token_byte(c):
+            return false
+    return true
+
+
+def printable(text: str) -> bool:
+    for c in text.to_bytes():
+        if c != 9 and (c < 32 or c > 126):
+            return false
+    return true
+
+
+public def length(text: str) -> Result[int64, io.Error]:
+    # No signs or embedded whitespace. Do not call read_exact until
+    # the value is known to fit the positive range of its size argument.
+    if text.byte_len() == 0:
+        return Result.Err(io.Error.InvalidData)
+    mut value = 0
+    for digit in text.to_bytes():
+        if digit < 48 or digit > 57:
+            return Result.Err(io.Error.InvalidData)
+        value = value * 10 + (digit as int64) - 48
+        if value > 2147483647:
+            return Result.Err(io.Error.InvalidData)
+    return Result.Ok(value)
+
+
+public class Headers:
+    public size: int64
+    public media: str
+    public host: str
+    public session: str
+    public close: bool
+    private_names: set[str]
+
+    def remember(mut self, key: str) -> Result[None, io.Error]:
+        if key in self.private_names:
+            return Result.Err(io.Error.InvalidData)
+        self.private_names.add(key.clone())
+        return Result.Ok(None)
+
+    def cookies(mut self, text: str) -> Result[None, io.Error]:
+        for token_value in text.split(";"):
+            pair = token_value.trim()
+            match pair.find("="):
+                case None:
+                    return Result.Err(io.Error.InvalidData)
+                case int64 as split:
+                    name = pair[:split]
+                    if not token(name):
+                        return Result.Err(io.Error.InvalidData)
+                    if name == "sid":
+                        try self.remember("session-cookie")
+                        self.session = pair[split + 1:]
+        return Result.Ok(None)
+
+    def connections(mut self, text: str) -> Result[None, io.Error]:
+        for tag in text.split(","):
+            option = tag.trim().to_lower()
+            if not token(option):
+                return Result.Err(io.Error.InvalidData)
+            if option == "close":
+                self.close = true
+        return Result.Ok(None)
+
+    def content_type(mut self, text: str) -> Result[None, io.Error]:
+        parts = text.split(";")
+        if parts.is_empty():
+            return Result.Err(io.Error.InvalidData)
+        media = parts[0].trim().to_lower()
+        names = media.split("/")
+        if names.len() != 2:
+            return Result.Err(io.Error.InvalidData)
+        if not token(names[0]) or not token(names[1]):
+            return Result.Err(io.Error.InvalidData)
+        mut seen = set[str]()
+        for i in range(1, parts.len()):
+            field = parts[i].trim()
+            pair = field.split("=")
+            if pair.len() != 2:
+                return Result.Err(io.Error.InvalidData)
+            name = pair[0].trim().to_lower()
+            value = pair[1].trim().to_lower()
+            if not token(name) or not token(value) or name in seen:
+                return Result.Err(io.Error.InvalidData)
+            if name == "charset" and value != "utf-8" and value != "us-ascii":
+                return Result.Err(io.Error.InvalidData)
+            seen.add(name)
+        self.media = media
+        return Result.Ok(None)
+
+    def accept(mut self, name: str, value: str) -> Result[None, io.Error]:
+        match name:
+            case "content-length":
+                try self.remember(name)
+                self.size = try length(value)
+            case "content-type":
+                try self.remember(name)
+                try self.content_type(value)
+            case "host":
+                try self.remember(name)
+                self.host = value.to_lower()
+            case "cookie":
+                try self.cookies(value)
+            case "connection":
+                try self.connections(value)
+            case "transfer-encoding" | "trailer" | "upgrade" | "expect":
+                # This endpoint handles fixed-size messages only.
+                return Result.Err(io.Error.InvalidData)
+            case "content-encoding":
+                try self.remember(name)
+                if value.to_lower() != "identity":
+                    return Result.Err(io.Error.InvalidData)
+            case _:
+                pass
+        return Result.Ok(None)
+
+    def parse(mut self, line: str) -> Result[None, io.Error]:
+        if not printable(line):
+            return Result.Err(io.Error.InvalidData)
+        match line.find(":"):
+            case int64 as split:
+                name = line[:split].to_lower()
+                value = line[split + 1:].trim()
+                if not token(name):
+                    return Result.Err(io.Error.InvalidData)
+                return self.accept(name, value)
+            case None:
+                return Result.Err(io.Error.InvalidData)
+
+
+public def read(stream: mut net.TcpStream) -> Result[Headers, io.Error]:
+    mut parsed = Headers(
+        size=-1,
+        media="",
+        host="",
+        session="-",
+        close=false,
+        private_names=set[str](),
+    )
+    mut total = 0
+    while true:
+        match own try stream.read_line():
+            case None:
+                return Result.Err(io.Error.UnexpectedEof)
+            case str as line:
+                if line == "":
+                    if parsed.size < 0:
+                        return Result.Err(io.Error.InvalidData)
+                    return Result.Ok(parsed)
+                total += line.byte_len() + 2
+                if total > 65536:
+                    return Result.Err(io.Error.InvalidData)
+                try parsed.parse(line)
+
+
+public def body(stream: mut net.TcpStream, size: int64) -> Result[str, io.Error]:
+    if size == 0:
+        return Result.Ok("")
+    if size < 0 or size > 2147483647:
+        return Result.Err(io.Error.InvalidData)
+    bytes = try stream.read_exact(size as int32)
+    if bytes.len() != size:
+        return Result.Err(io.Error.UnexpectedEof)
+    match own str.from_bytes(bytes):
+        case Result.Ok(text):
+            return Result.Ok(text)
+        case Result.Err(_):
+            return Result.Err(io.Error.InvalidData)

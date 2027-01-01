@@ -1,0 +1,18 @@
+# Quality reports (SPEC.md section 11).
+write train.jsonl "{\"text\": \"the cat sat on the mat and the cat ate the rat\"}\n{\"text\": \"a cat and a rat sat on a mat\"}\n{\"text\": \"the rat ran<|endoftext|>the cat ran\"}"
+write test.jsonl "{\"text\": \"the cat ran to the mat\"}\n{\"text\": \"\"}\n{\"text\": \"zebra 42 \\u00e9t\\u00e9!\"}\nbad\n{\"text\": \"<|endoftext|><|pad|>\"}"
+quality test.jsonl
+train train.jsonl tok.json vocab=290 special=<|endoftext|>,<|pad|> min_frequency=2
+load tok.json
+quality test.jsonl
+quality test.jsonl tasks=1
+quality test.jsonl tasks=64
+quality train.jsonl tasks=2
+write empty.jsonl ""
+quality empty.jsonl
+write specials.jsonl "{\"text\": \"<|pad|>\"}"
+quality specials.jsonl
+quality missing.jsonl
+train train.jsonl small.json vocab=258 special=<|endoftext|>,<|pad|>
+load small.json
+quality test.jsonl

@@ -1,0 +1,56 @@
+# Both the spelling command and fuzzy query atoms use unit-cost insertion,
+# deletion and substitution. All input words have already been normalized.
+def minimum(first: int64, second: int64) -> int64:
+    ensures result <= first and result <= second
+    ensures result == first or result == second
+    return first if first < second else second
+
+
+def difference(first: int64, second: int64) -> int64:
+    ensures result >= 0
+    if first > second:
+        return first - second
+    return second - first
+
+
+public def edit_distance(left: str, right: str) -> int64:
+    a = left.to_bytes()
+    b = right.to_bytes()
+    mut previous = [j for j in range(b.len() + 1)]
+    for i, x in enumerate(a):
+        mut current: list[int64] = [i + 1]
+        for j, y in enumerate(b):
+            cost = 0 if x == y else 1
+            insert = current[j] + 1
+            delete = previous[j + 1] + 1
+            substitute = previous[j] + cost
+            current.append(minimum(minimum(insert, delete), substitute))
+        previous = current
+    return previous[b.len()]
+
+
+public def within(word: str, target: str, bound: int64) -> bool:
+    if difference(word.byte_len(), target.byte_len()) > bound:
+        return false
+    return edit_distance(word, target) <= bound
+
+
+public def glob(pattern: str, word: str) -> bool:
+    # For a given prefix of the pattern, reachable[j] says whether that
+    # prefix can consume exactly j characters. Star may consume nothing
+    # or extend a match one character at a time.
+    text = word.to_bytes()
+    mut reachable = [false for _ in range(text.len() + 1)]
+    reachable[0] = true
+    for c in pattern.to_bytes():
+        mut next = [false for _ in range(text.len() + 1)]
+        if c == 42:
+            next[0] = reachable[0]
+            for i in range(text.len()):
+                matched = reachable[i + 1] or next[i]
+                next[i + 1] = matched
+        else:
+            for i, letter in enumerate(text):
+                next[i + 1] = reachable[i] and (c == 63 or c == letter)
+        reachable = next
+    return reachable[text.len()]

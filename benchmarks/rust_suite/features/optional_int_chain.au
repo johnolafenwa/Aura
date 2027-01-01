@@ -1,0 +1,33 @@
+# Passes maybe-missing numbers through several functions.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+def half(value: int64 | None) -> int64 | None:
+    if value is None or value % 2 != 0:
+        return None
+    return value // 2
+
+
+def or_zero(value: int64 | None) -> int64:
+    if value is None:
+        return 0
+    return value
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 7
+    mut total = 0
+    mut missing = 0
+    for _ in range(n):
+        seed = step(seed)
+        result = half(half(half(seed % 1000)))
+        if result is None:
+            missing += 1
+        total += or_zero(result)
+    print(f"optional_int_chain n={n} total={total} missing={missing}")

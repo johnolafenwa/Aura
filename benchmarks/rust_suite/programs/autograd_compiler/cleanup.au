@@ -1,0 +1,90 @@
+# The passes `cse` and `dead`: nodes that repeat others, and nodes that nobody
+# needs, SPEC.md section 8.
+from elements import is_commutative
+from graph import Graph
+from graph import Node
+from graph import Op
+from graph import new_graph
+from graph_text import text_of
+from rewrite import Rewritten
+from rewrite import moved_outputs
+
+
+def key_of(node: Node) -> str:
+    """The text that two nodes share when they compute the same."""
+    match node.op:
+        case Op.Two(operation) if is_commutative(operation):
+            mut inputs = node.inputs.copy()
+            inputs.sort()
+            return text_of(node.op, inputs, node.shape)
+        case _:
+            return text_of(node.op, node.inputs, node.shape)
+
+
+public def share(graph: own Graph) -> Rewritten:
+    """Uses the first of equal nodes in place of the others."""
+    mut result = new_graph(graph.name)
+    mut places = list[int64].with_capacity(len(graph.nodes))
+    mut known: dict[str, int64] = {}
+    mut changed = 0
+    outputs = graph.outputs
+    for old in own graph.nodes:
+        inputs = [places[input] for input in old.inputs]
+        node = Node(op=old.op, inputs=inputs, shape=old.shape)
+        key = key_of(node)
+        match known.get(key):
+            case Lookup.Found(id):
+                places.append(id)
+                changed += 1
+            case Lookup.Missing:
+                id = len(result.nodes)
+                known[key] = id
+                places.append(id)
+                result.nodes.append(node)
+    result.outputs = moved_outputs(outputs, places)
+    return Rewritten(graph=result, changed=changed)
+
+
+def needed(graph: Graph) -> list[bool]:
+    """Which nodes an output needs. Inputs always stay."""
+    ensures len(result) == len(graph.nodes)
+    count = len(graph.nodes)
+    mut needs = [false] * count
+    for output in graph.outputs:
+        invariant len(needs) == count
+        needs[output.node] = true
+    mut id = count
+    while id > 0:
+        invariant 0 <= id and id <= count
+        invariant len(needs) == count
+        decreases id
+        id -= 1
+        match graph.nodes[id].op:
+            case Op.Input(_):
+                needs[id] = true
+            case _:
+                pass
+        if needs[id]:
+            for input in graph.nodes[id].inputs:
+                invariant len(needs) == count
+                needs[input] = true
+    return needs
+
+
+public def drop_dead(graph: own Graph) -> Rewritten:
+    """Leaves out what no output needs."""
+    needs = needed(graph)
+    mut result = new_graph(graph.name)
+    mut places = [-1] * len(needs)
+    mut id = 0
+    mut changed = 0
+    outputs = graph.outputs
+    for old in own graph.nodes:
+        if needs[id]:
+            inputs = [places[input] for input in old.inputs]
+            places[id] = result.add(old.op, inputs, old.shape)
+        else:
+            changed += 1
+        id += 1
+    result.outputs = moved_outputs(outputs, places)
+    return Rewritten(graph=result, changed=changed)

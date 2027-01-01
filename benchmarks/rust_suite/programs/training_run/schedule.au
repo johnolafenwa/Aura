@@ -1,0 +1,17 @@
+# How fast each step learns, SPEC.md section 8.
+import math
+from run_config import ScheduleConfig
+
+
+public def rate_at(schedule: ScheduleConfig, rate: float64, step: int64) -> float64:
+    """The rate of a step, counted from 1: it rises to `rate` in the warm-up and
+    then falls along the chosen shape."""
+    if step <= schedule.warmup:
+        return rate * step.to_float() / schedule.warmup.to_float()
+    low = rate * schedule.floor
+    done = (step - schedule.warmup).to_float()
+    share = done / (schedule.steps - schedule.warmup).to_float()
+    return match schedule.shape:
+        case "constant": rate
+        case "linear": rate + (low - rate) * share
+        case _: low + (rate - low) * (1.0 + math.cos(math.pi * share)) / 2.0

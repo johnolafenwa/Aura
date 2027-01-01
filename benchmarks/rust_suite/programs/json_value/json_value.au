@@ -1,0 +1,94 @@
+# Parses events of unknown shape, edits them, and writes them back as JSON.
+import json
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def event(rng: mut Rng, id: int64) -> str:
+    kinds = ["click", "view", "purchase", "login"]
+    r = rng.next()
+    view kind = kinds[r % 4]
+    mut details: list[str] = []
+    for field in range(3 + r % 10):
+        s = rng.next()
+        if s % 4 == 0:
+            details.append(f"\"text{field}\":\"value {s % 1000} \\u00e9t\\u00e9\"")
+        elif s % 4 == 1:
+            details.append(f"\"list{field}\":[{s % 10},{s % 77}.5,null,true]")
+        elif s % 4 == 2:
+            details.append(
+                f"\"nested{field}\":{{\"depth\":{s % 5},\"path\":\"/a/b/{s % 100}\"}}"
+            )
+        else:
+            details.append(f"\"count{field}\":{s % 100000}")
+    return f"{{\"id\":{id},\"kind\":\"{kind}\",\"token\":\"secret-{r}\",\"visits\":{r % 50},\"details\":{{{",".join(details)}}}}}"
+
+
+def edit(event: mut dict[str, json.Value]) -> int64:
+    event.remove("token")
+    event["reviewed"] = json.Value.Bool(true)
+    match mut event.lookup("visits"):
+        case Lookup.Found(visits):
+            match json.as_int(visits):
+                case int64 as count:
+                    visits = json.Value.Int(count + 1)
+                case None:
+                    pass
+        case Lookup.Missing:
+            pass
+    match event.lookup("details"):
+        case Lookup.Found(details):
+            match details:
+                case json.Value.Object(fields):
+                    return fields.len()
+                case _:
+                    return 0
+        case Lookup.Missing:
+            return 0
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=103)
+    events = [event(rng, id) for id in range(1000)]
+    mut read = 0
+    mut fields = 0
+    mut written = 0
+    mut last = ""
+    for turn in range(count):
+        view text = events[turn % 1000]
+        read += text.byte_len()
+        match own json.parse(text):
+            case Result.Ok(value):
+                match own value:
+                    case json.Value.Object(object):
+                        mut changed = object
+                        fields += edit(changed)
+                        last = json.dumps(json.Value.Object(changed))
+                        written += last.byte_len()
+                    case _:
+                        print("an event is not an object")
+            case Result.Err(error):
+                print(f"{error}")
+    mut sum = 0
+    for byte in last.to_bytes():
+        sum += byte as int64
+    print(
+        f"json_value events={count} read={read} fields={fields} written={written} last={sum}"
+    )

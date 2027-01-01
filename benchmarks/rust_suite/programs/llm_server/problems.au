@@ -1,0 +1,69 @@
+# Answers to requests that the server refuses, SPEC.md sections 8 and 14.
+import json
+
+
+public class Problem:
+    public status: int64
+    public code: str
+    message: str
+    # The field that is wrong, if it is a field.
+    param: str | None
+
+    public def body(self) -> str:
+        """The body of the answer, as JSON."""
+        type = "rate_limit_error" if self.status == 429 else "invalid_request_error"
+        param = match self.param:
+            case str as name: json.Value.String(name.clone())
+            case None: json.Value.Null
+        error: dict[str, json.Value] = {
+            "code": json.Value.String(self.code.clone()),
+            "message": json.Value.String(self.message.clone()),
+            "param": param,
+            "type": json.Value.String(type),
+        }
+        return json.dumps(json.Value.Object({"error": json.Value.Object(error)}))
+
+
+public def plain_problem(status: int64, code: str, message: str) -> Problem:
+    """A problem that is not about one field."""
+    return Problem(
+        status=status,
+        code=code.clone(),
+        message=message.clone(),
+        param=None,
+    )
+
+
+public def field_problem(code: str, field: str, message: str) -> Problem:
+    """A field that the server does not take."""
+    return Problem(
+        status=400,
+        code=code.clone(),
+        message=message.clone(),
+        param=field.clone(),
+    )
+
+
+public def unknown_field(field: str) -> Problem:
+    return field_problem("unknown_field", field, f"`{field}` is not a known field")
+
+
+public def missing_field(field: str) -> Problem:
+    return field_problem("missing_field", field, f"`{field}` is required")
+
+
+public def wrong_type(field: str, type: str) -> Problem:
+    return field_problem("wrong_type", field, f"`{field}` must be {type}")
+
+
+public def out_of_range(field: str, range: str) -> Problem:
+    return field_problem("out_of_range", field, f"`{field}` must be {range}")
+
+
+public def no_model(name: str) -> Problem:
+    return Problem(
+        status=404,
+        code="model_not_found",
+        message=f"there is no model `{name}`",
+        param="model",
+    )

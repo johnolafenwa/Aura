@@ -1,0 +1,24 @@
+# Sorts lists of small number types.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 23
+    mut shorts: list[int16] = []
+    mut reals: list[float32] = []
+    for _ in range(n):
+        seed = step(seed)
+        shorts.append((seed % 60000 - 30000) as int16)
+        reals.append((seed % 100000) as float32 / 16.0)
+    shorts.sort(reverse=true)
+    reals.sort()
+    mut check = 0
+    for i in range(0, n, 7):
+        check += shorts[i] as int64 * (i % 5) + (reals[i] * 16.0) as int64
+    print(f"sort_small_numbers n={n} top={shorts[0]} low={reals[0]:.2f} check={check}")

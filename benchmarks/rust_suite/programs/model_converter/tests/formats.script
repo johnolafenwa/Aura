@@ -1,0 +1,32 @@
+# A safetensors file with every type, a scalar, an empty tensor and odd names.
+list "mixed.safetensors"
+keys "mixed.safetensors"
+check "mixed.safetensors"
+stats "mixed.safetensors"
+list "mixed.safetensors" like "?o*", "{x}"
+list "mixed.safetensors" like "?o*"
+
+# A copy has the same bytes, but for the format key that is added.
+convert "mixed.safetensors" to "copy.safetensors" rules "unformat.rules"
+check "copy.safetensors"
+
+# A GGUF file with every type of tensor and of value.
+list "mixed.gguf"
+keys "mixed.gguf"
+check "mixed.gguf"
+stats "mixed.gguf"
+
+# GGUF to GGUF keeps the bytes. The type of most numbers is added.
+convert "mixed.gguf" to "copy.gguf"
+check "copy.gguf"
+
+# To safetensors: blocks become f32.
+convert "mixed.gguf" to "plain.safetensors"
+check "plain.safetensors"
+keys "plain.safetensors"
+
+# An alignment of 256 and a new name.
+convert "mixed.gguf" to "wide.gguf" align 256 name "Wide"
+check "wide.gguf"
+convert "wide.gguf" to "narrow.gguf" name "Tiny"
+check "narrow.gguf"

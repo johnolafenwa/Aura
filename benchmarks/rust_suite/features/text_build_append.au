@@ -1,0 +1,19 @@
+# Builds one long text by adding short pieces.
+import sys
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut text = ""
+    for i in range(n):
+        text += "ab"
+        if i % 7 == 0:
+            text += "\n"
+    lines = text.lines()
+    mut longest = 0
+    for line in lines:
+        longest = max(longest, line.byte_len())
+    print(
+        f"text_build_append n={n} bytes={text.byte_len()} lines={len(lines)} longest={longest}"
+    )

@@ -1,0 +1,56 @@
+# Changes copy objects in place in a list that is a field.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+copy class Pixel:
+    red: uint8
+    green: uint8
+    blue: uint8
+
+
+class Picture:
+    pixels: list[Pixel]
+
+    def invert(mut self):
+        for pixel in mut self.pixels:
+            pixel = Pixel(
+                red=255 - pixel.red,
+                green=255 - pixel.green,
+                blue=255 - pixel.blue,
+            )
+
+    def darken(mut self):
+        for pixel in mut self.pixels:
+            pixel.red = pixel.red // 2
+            pixel.blue = pixel.blue // 2
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 53
+    mut picture = Picture(pixels=[])
+    for _ in range(n):
+        seed = step(seed)
+        picture.pixels.append(
+            Pixel(
+                red=(seed % 256) as uint8,
+                green=(seed // 256 % 256) as uint8,
+                blue=(seed // 65536 % 256) as uint8,
+            )
+        )
+    for _ in range(4):
+        picture.invert()
+        picture.darken()
+    mut red = 0
+    mut green = 0
+    mut blue = 0
+    for pixel in picture.pixels:
+        red += pixel.red as int64
+        green += pixel.green as int64
+        blue += pixel.blue as int64
+    print(f"copy_in_mut_loop n={n} red={red} green={green} blue={blue}")

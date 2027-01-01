@@ -1,0 +1,52 @@
+wrote docs.jsonl bytes=193
+error state
+train documents=5 bad=1 words=19 distinct=12 merges=6 vocab=263 longest=5
+load vocab=263 merges=6 special=1
+encode_file documents=5 bad=1 tokens=50 bytes=102 fnv=6bd5b1cc41ef501d
+hash docs.ids bytes=240 fnv=6bd5b1cc41ef501d
+encode_file documents=5 bad=1 tokens=50 bytes=102 fnv=6bd5b1cc41ef501d
+encode_file documents=5 bad=1 tokens=50 bytes=102 fnv=6bd5b1cc41ef501d
+encode_file documents=5 bad=1 tokens=50 bytes=102 fnv=6bd5b1cc41ef501d
+hash docs64.ids bytes=240 fnv=6bd5b1cc41ef501d
+decode_file documents=5 tokens=50 bytes=162 fnv=b6992f216fef6c12
+| {"text":"one fish two fish red fish blue fish"}
+| {"text":""}
+| {"text":"the fish<|endoftext|>more fish"}
+| {"text":"Fisch über Fluss 🐟"}
+| {"text":"fish fish fish"}
+decode_file documents=5 tokens=50 bytes=162 fnv=b6992f216fef6c12
+decode_file documents=5 tokens=50 bytes=162 fnv=b6992f216fef6c12
+decode_file documents=5 tokens=50 bytes=162 fnv=b6992f216fef6c12
+error io
+error io
+wrote empty.jsonl bytes=0
+encode_file documents=0 bad=0 tokens=0 bytes=0 fnv=3cfd53f201a5a5a6
+hash empty.ids bytes=20 fnv=3cfd53f201a5a5a6
+decode_file documents=0 tokens=0 bytes=0 fnv=cbf29ce484222325
+wrote short.ids bytes=16
+error format
+wrote magic.ids bytes=20
+error format
+wrote version.ids bytes=20
+error format
+wrote crc.ids bytes=20
+error corrupt
+wrote good.ids bytes=20
+decode_file documents=0 tokens=0 bytes=0 fnv=cbf29ce484222325
+wrote size.ids bytes=20
+error mismatch
+wrote count.ids bytes=20
+error format
+wrote long.ids bytes=32
+error format
+wrote id.ids bytes=28
+error id
+wrote ok.ids bytes=32
+decode_file documents=1 tokens=2 bytes=28 fnv=c4bd7686d2078c0e
+| {"text":"�<|endoftext|>"}
+decode_file documents=5 tokens=50 bytes=162 fnv=b6992f216fef6c12
+| {"text":"one fish two fish red fish blue fish"}
+| {"text":""}
+| {"text":"the fish<|endoftext|>more fish"}
+| {"text":"Fisch über Fluss 🐟"}
+| {"text":"fish fish fish"}

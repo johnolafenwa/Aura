@@ -1,0 +1,29 @@
+# Sorts the entries of a dictionary by value with a key function.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 101
+    mut votes: dict[int64, int64] = {}
+    for _ in range(n):
+        seed = step(seed)
+        key = seed % (n // 2 + 1)
+        if key in votes:
+            votes[key] += 1
+        else:
+            votes[key] = 1
+    ranked = sorted(votes.items(), key=lambda pair: (-pair[1], pair[0]))
+    mut check = 0
+    mut place = 0
+    for key, count in ranked:
+        place += 1
+        check = (check * 31 + key * count + place) % 1000000007
+    print(
+        f"dict_items_sorted n={n} keys={len(ranked)} best={ranked[0][0]} check={check}"
+    )

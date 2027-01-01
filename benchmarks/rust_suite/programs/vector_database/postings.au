@@ -1,0 +1,175 @@
+# Field indexes: for each value of a field, the live slots that have it.
+# SPEC.md section 5.
+from values import Type
+from values import Value
+
+
+class Entry[K: Ord[K]]:
+    """A value and the slots that have it, in ascending order."""
+    value: K
+    slots: list[int64]
+
+
+public class Postings[K: Ord[K]]:
+    """The entries in ascending order of their values."""
+    entries: list[Entry[K]]
+
+    public def count(self) -> int64:
+        """The number of different values."""
+        return len(self.entries)
+
+    def place(self, value: K, after: bool) -> int64:
+        """Where the entry of a value is or would be, or the place after it."""
+        ensures 0 <= result and result <= len(self.entries)
+        mut low = 0
+        mut high = len(self.entries)
+        while low < high:
+            invariant 0 <= low and low <= high and high <= len(self.entries)
+            decreases high - low
+            middle = low + (high - low) // 2
+            is_before = self.entries[middle].value < value
+            if is_before or (after and not (value < self.entries[middle].value)):
+                low = middle + 1
+            else:
+                high = middle
+        return low
+
+    def is_at(self, place: int64, value: K) -> bool:
+        return place < len(self.entries) and not (value < self.entries[place].value)
+
+    public def add(mut self, value: own K, slot: int64):
+        """Notes that a slot has a value."""
+        at = self.place(value, false)
+        if self.is_at(at, value):
+            add_slot(self.entries[at].slots, slot)
+        else:
+            self.entries.insert(at, Entry[K](value=value, slots=[slot]))
+
+    public def remove(mut self, value: K, slot: int64):
+        """Forgets that a slot has a value."""
+        at = self.place(value, false)
+        if self.is_at(at, value):
+            remove_slot(self.entries[at].slots, slot)
+            if self.entries[at].slots.is_empty():
+                _ = self.entries.pop(at)
+
+    # Lookups. Each gives the places of entries, from the first to before the
+    # last.
+
+    public def equal(self, value: K) -> (int64, int64):
+        return (self.place(value, false), self.place(value, true))
+
+    public def below(self, value: K, or_equal: bool) -> (int64, int64):
+        return (0, self.place(value, or_equal))
+
+    public def above(self, value: K, or_equal: bool) -> (int64, int64):
+        return (self.place(value, not or_equal), len(self.entries))
+
+    public def between(self, low: K, high: K) -> (int64, int64):
+        return (self.place(low, false), self.place(high, true))
+
+    public def total(self, places: (int64, int64)) -> int64:
+        """How many slots the entries have together."""
+        mut sum = 0
+        for i in range(places[0], places[1]):
+            sum += len(self.entries[i].slots)
+        return sum
+
+    public def collect(self, places: (int64, int64), found: mut list[int64]):
+        """Adds the slots of the entries to `found`."""
+        for i in range(places[0], places[1]):
+            found.extend(self.entries[i].slots.copy())
+
+
+public def slot_place(slots: list[int64], slot: int64) -> int64:
+    """Where a slot is or would be in a list in ascending order."""
+    ensures 0 <= result and result <= len(slots)
+    mut low = 0
+    mut high = len(slots)
+    while low < high:
+        invariant 0 <= low and low <= high and high <= len(slots)
+        decreases high - low
+        middle = low + (high - low) // 2
+        if slots[middle] < slot:
+            low = middle + 1
+        else:
+            high = middle
+    return low
+
+
+public def add_slot(slots: mut list[int64], slot: int64):
+    """Puts a slot in its place in a list in ascending order."""
+    at = slot_place(slots, slot)
+    slots.insert(at, slot)
+
+
+public def remove_slot(slots: mut list[int64], slot: int64):
+    """Takes a slot out of a list in ascending order, if it is there."""
+    at = slot_place(slots, slot)
+    if at < len(slots) and slots[at] == slot:
+        _ = slots.pop(at)
+
+
+public enum FieldIndex:
+    """`Whole` has numbers, and 0 and 1 for `bool`. `Texts` has texts, or the
+    tags of sets."""
+    Whole(postings: Postings[int64])
+    Texts(postings: Postings[str])
+
+
+public def new_index(type: Type) -> FieldIndex:
+    """An index of a field with this type, still without points."""
+    return match type:
+        case Type.Int | Type.Bool: FieldIndex.Whole(Postings[int64](entries=[]))
+        case Type.Text | Type.Tags: FieldIndex.Texts(Postings[str](entries=[]))
+
+
+public def index_add(index: mut FieldIndex, value: Value, slot: int64):
+    """Adds a slot under its value, or under each of its tags."""
+    match mut index:
+        case FieldIndex.Whole(postings):
+            match value:
+                case Value.Int(number):
+                    postings.add(number, slot)
+                case Value.Bool(flag):
+                    postings.add(1 if flag else 0, slot)
+                case _:
+                    pass
+        case FieldIndex.Texts(postings):
+            match value:
+                case Value.Text(text):
+                    postings.add(text.clone(), slot)
+                case Value.Tags(tags):
+                    for tag in tags:
+                        postings.add(tag.clone(), slot)
+                case _:
+                    pass
+
+
+public def index_remove(index: mut FieldIndex, value: Value, slot: int64):
+    """Undoes `index_add`."""
+    match mut index:
+        case FieldIndex.Whole(postings):
+            match value:
+                case Value.Int(number):
+                    postings.remove(number, slot)
+                case Value.Bool(flag):
+                    postings.remove(1 if flag else 0, slot)
+                case _:
+                    pass
+        case FieldIndex.Texts(postings):
+            match value:
+                case Value.Text(text):
+                    postings.remove(text, slot)
+                case Value.Tags(tags):
+                    for tag in tags:
+                        postings.remove(tag, slot)
+                case _:
+                    pass
+
+
+public def value_count(index: FieldIndex) -> int64:
+    """The number of different values that live points have."""
+    return match index:
+        case FieldIndex.Whole(postings): postings.count()
+        case FieldIndex.Texts(postings): postings.count()

@@ -1,0 +1,86 @@
+# Turns bytes into text as they arrive. A token can end in the middle of a
+# character, so the start of one waits here for the rest, SPEC.md section 3.
+
+# What stands for bytes that are not UTF-8.
+REPLACEMENT = "\u{fffd}"
+
+
+public class Decoder:
+    # The character that has started, as far as it is known.
+    code: int64
+    # How many of its bytes are still to come.
+    needed: int64
+    # The values that the next byte may have.
+    low: int64
+    high: int64
+
+    public def add(mut self, data: list[uint8]) -> str:
+        """The text that these bytes complete."""
+        mut text = ""
+        for byte in data:
+            text += self.next(byte as int64)
+        return text
+
+    public def finish(mut self) -> str:
+        """The end of the text. The start of a character becomes one mark."""
+        ensures self.needed == 0
+        if self.needed == 0:
+            return ""
+        self.needed = 0
+        return REPLACEMENT.clone()
+
+    def next(mut self, byte: int64) -> str:
+        if self.needed == 0:
+            return self.start(byte)
+        if byte < self.low or byte > self.high:
+            self.needed = 0
+            return REPLACEMENT + self.start(byte)
+        self.code = self.code << 6 | (byte & 63)
+        self.needed -= 1
+        self.low = 128
+        self.high = 191
+        if self.needed == 0:
+            return chr(self.code)
+        return ""
+
+    def start(mut self, byte: int64) -> str:
+        """The first byte of a character says how many follow. Four of them
+        also limit the second byte, so that no character has two forms."""
+        ensures 0 <= self.needed and self.needed <= 3
+        self.low = 128
+        self.high = 191
+        self.needed = 0
+        if byte < 128:
+            return chr(byte)
+        if byte >= 194 and byte <= 223:
+            self.needed = 1
+            self.code = byte & 31
+        elif byte >= 224 and byte <= 239:
+            self.needed = 2
+            self.code = byte & 15
+            if byte == 224:
+                self.low = 160
+            elif byte == 237:
+                self.high = 159
+        elif byte >= 240 and byte <= 244:
+            self.needed = 3
+            self.code = byte & 7
+            if byte == 240:
+                self.low = 144
+            elif byte == 244:
+                self.high = 143
+        else:
+            return REPLACEMENT.clone()
+        return ""
+
+
+public def new_decoder() -> Decoder:
+    ensures result.needed == 0
+    return Decoder(code=0, needed=0, low=128, high=191)
+
+
+public def decode(data: list[uint8]) -> str:
+    """The text of bytes that are all there."""
+    mut decoder = new_decoder()
+    text = decoder.add(data)
+    return text + decoder.finish()

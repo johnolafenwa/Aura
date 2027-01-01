@@ -1,0 +1,132 @@
+records=0 dropped=0
+ok
+ok
+ok
+inserted=3
+inserted=1 updated=1
+updated=2
+deleted=1
+collection=c dim=2 metric=cosine points=3 dead=2
+field=n type=int nulls=0 values=2
+field=on type=bool nulls=3
+field=name type=text nulls=1
+field=tags type=tags nulls=2
+hnsw m=2 ef=4 nodes=5 top=1 links=10
+records=7 dropped=0
+collection=c dim=2 metric=cosine points=3 dead=2
+field=n type=int nulls=0 values=2
+field=on type=bool nulls=3
+field=name type=text nulls=1
+field=tags type=tags nulls=2
+hnsw m=2 ef=4 nodes=5 top=1 links=10
+3 score=0.707112 n=-5 on=null name="z" tags=null
+2 score=0.000000 n=2 on=null name=null tags=["t"]
+4 score=-0.894429 n=-5 on=null name="z" tags=null
+inserted=1
+ok
+records=7 dropped=24
+count=3
+records=7 dropped=0
+inserted=1
+inserted=1
+ok
+records=9 dropped=0
+count=5
+ok
+records=8 dropped=1
+count=4
+inserted=1
+ok
+records=0 dropped=242
+no collections
+error: no such collection
+ok
+ok
+ok
+inserted=4
+ok
+bytes=118
+collection=b dim=1 metric=l2 points=4 dead=0
+field=k type=int nulls=1
+field=t type=text nulls=1
+ivf lists=1 rounds=1 largest=4
+quantized scale=1
+records=0 dropped=0
+collection=b dim=1 metric=l2 points=4 dead=0
+field=k type=int nulls=1
+field=t type=text nulls=1
+ivf lists=1 rounds=1 largest=4
+quantized scale=1
+deleted=1
+inserted=2
+records=2 dropped=0
+collection=b dim=1 metric=l2 points=5 dead=1
+field=k type=int nulls=3
+field=t type=text nulls=3
+ivf lists=1 rounds=1 largest=5
+quantized scale=1
+20 score=0.000 k=2 t="y"
+5 score=1.000 k=null t=null
+30 score=28.000 k=null t="x"
+15 score=33.000 k=null t=null
+40 score=38.000 k=-1 t=null
+bytes=127
+collection=b dim=1 metric=l2 points=5 dead=1
+field=k type=int nulls=3
+field=t type=text nulls=3
+ivf lists=1 rounds=1 largest=5
+quantized scale=1
+inserted=0 updated=1
+collection=b dim=1 metric=l2 points=5 dead=2
+field=k type=int nulls=4
+field=t type=text nulls=4
+ivf lists=1 rounds=1 largest=5
+quantized scale=1
+bytes=123
+collection=b dim=1 metric=l2 points=5 dead=0
+field=k type=int nulls=4
+field=t type=text nulls=4
+ivf lists=2 rounds=1 largest=3
+quantized scale=40000
+20 score=0.500
+5 score=1.000
+30 score=28.000
+15 score=33.000
+40 score=38.000
+slots=5
+inserted=1
+a points=0
+b points=6
+ok
+error: corrupt
+error: closed
+error: closed
+error: syntax
+ok
+records=2 dropped=0
+a points=0
+b points=6
+ok
+error: corrupt
+ok
+ok
+error: corrupt
+ok
+ok
+error: corrupt
+ok
+error: io
+error: io
+records=2 dropped=0
+collection=b dim=1 metric=l2 points=6 dead=0
+field=k type=int nulls=5
+field=t type=text nulls=4
+ivf lists=2 rounds=1 largest=4
+quantized scale=40000
+inserted=1
+ok
+records=0 dropped=0
+a points=0
+b points=5
+inserted=1
+ok

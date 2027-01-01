@@ -1,0 +1,74 @@
+# Searches a service log with regular expressions and reports the matching lines.
+import regex
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def generate(blocks: int64) -> str:
+    services = ["billing", "search", "login", "gateway", "storage", "mailer"]
+    levels = ["INFO", "INFO", "INFO", "DEBUG", "WARN", "ERROR"]
+    events = [
+        "request finished",
+        "cache refreshed",
+        "retrying upstream call",
+        "connection reset by peer",
+        "queue drained",
+        "session expired",
+        "disk quota at 91%",
+    ]
+    mut rng = Rng(state=41)
+    mut lines: list[str] = []
+    for id in range(4000):
+        r = rng.next()
+        event = r // 36 % 60
+        view service = services[r % 6]
+        view level = levels[r // 6 % 6]
+        view text = events[event if event < 7 else 0]
+        lines.append(
+            f"2026-12-31T08:{id // 60 % 60:02}:{id % 60:02} {level} {service}-{r % 40} {text} id={r} took={r // 7 % 900}ms"
+        )
+    return ("\n".join(lines) + "\n").repeat(blocks)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    text = generate(to_int(sys.args()[0]))
+    patterns = [
+        r"(?i)error (billing|login)-1\d ",
+        r"id=\d*777\d* took=[1-9]\d\dms$",
+        r"\b(reset|expired|drained)\b.*took=8\d\d",
+        r"(WARN|ERROR) \w+-3[0-5] retrying",
+        r"08:59:[0-5][0-9] \S+ storage",
+    ]
+    lines = text.lines()
+    mut matched = 0
+    mut line_numbers = 0
+    mut bytes = 0
+    for pattern in patterns:
+        match regex.compile(pattern):
+            case Result.Ok(expression):
+                for number, line in enumerate(lines):
+                    if expression.is_match(line):
+                        matched += 1
+                        line_numbers += number + 1
+                        bytes += line.byte_len()
+            case Result.Err(error):
+                print(f"{error}")
+    print(
+        f"grep_regex bytes={text.byte_len()} lines={lines.len()} matched={matched} line_numbers={line_numbers} matched_bytes={bytes}"
+    )

@@ -1,0 +1,550 @@
+# Computes expressions, a column at a time, SPEC.md section 6. The types were
+# checked before.
+import math
+from columns import Cells
+from columns import Column
+from columns import Table
+from columns import Type
+from columns import text_column
+from columns import whole_column
+from faults import Fault
+from quantities import float_of
+from quantities import limited
+from quantities import real_of
+from syntax import Call
+from syntax import Expr
+from syntax import Literal
+from syntax import Operator
+from syntax import Pair
+from syntax import Relation
+from times import DAY
+from times import HOUR
+from typing import arithmetic_type
+from typing import as_real
+from typing import bounds_of
+from typing import common_type
+from typing import converted_literal
+
+HALF: int64 = 500000
+
+
+public def evaluate(expr: Expr, table: Table) -> Result[Column, Fault]:
+    """The value of an expression in every row of a table."""
+    match expr:
+        case Expr.Constant(literal):
+            return Result.Ok(repeated(literal, table.rows))
+        case Expr.Name(name):
+            return Result.Ok(table.columns[table.place_of(name)].copied())
+        case Expr.Negate(operand):
+            return Result.Ok(mapped(try evaluate(operand, table), Step.Negate))
+        case Expr.Not(operand):
+            return Result.Ok(mapped(try evaluate(operand, table), Step.Flip))
+        case Expr.IsNull(operand):
+            column = try evaluate(operand, table)
+            values = [0 if is_present else 1 for is_present in column.present]
+            present = [true] * len(values)
+            return Result.Ok(whole_column(Type.Bool, values, present))
+        case Expr.And(sides):
+            return joined(sides, table, 0)
+        case Expr.Or(sides):
+            return joined(sides, table, 1)
+        case Expr.Arithmetic(operator, sides):
+            return arithmetic(operator, sides, table)
+        case Expr.Compare(relation, sides):
+            return compared(relation, sides, table)
+        case Expr.Call(call):
+            return called(call, table)
+
+
+def repeated(literal: Literal, rows: int64) -> Column:
+    count = max(rows, 0)
+    match literal:
+        case Literal.None:
+            return whole_column(Type.Int, [0] * count, [false] * count)
+        case Literal.Whole(type, number):
+            return whole_column(type, [number] * count, [true] * count)
+        case Literal.Text(text):
+            return text_column([text.clone() for _ in range(count)], [true] * count)
+
+
+# Work on single columns.
+
+
+enum Step:
+    """A function of one number."""
+    Negate
+    Flip
+    Size
+    Ln
+    Exp
+    Sqrt
+    Round
+    Hour
+    Weekday
+
+
+def step_result(step: Step, value: int64) -> int64 | None:
+    return match step:
+        case Step.Negate: -value
+        case Step.Flip: 1 - value
+        case Step.Size: abs(value)
+        case Step.Ln: natural_log(value)
+        case Step.Exp: exponential(value)
+        case Step.Sqrt: square_root(value)
+        case Step.Round: (value + HALF) // 1000000
+        case Step.Hour: value % DAY // HOUR
+        case Step.Weekday: (value // DAY + 3) % 7
+
+
+public def natural_log(value: int64) -> int64 | None:
+    if value <= 0:
+        return None
+    return real_of(math.log(float_of(value)))
+
+
+def exponential(value: int64) -> int64 | None:
+    if value >= 28000000:
+        return None
+    if value <= -28000000:
+        return 0
+    return real_of(math.exp(float_of(value)))
+
+
+def square_root(value: int64) -> int64 | None:
+    if value < 0:
+        return None
+    return real_of(math.sqrt(float_of(value)))
+
+
+def step_type(step: Step, type: Type) -> Type:
+    return match step:
+        case Step.Negate | Step.Flip | Step.Size: type
+        case Step.Ln | Step.Exp | Step.Sqrt: Type.Real
+        case Step.Round | Step.Hour | Step.Weekday: Type.Int
+
+
+def mapped(column: Column, step: Step) -> Column:
+    """A step on every value. Null stays null."""
+    mut values = list[int64].with_capacity(column.size())
+    mut present = list[bool].with_capacity(column.size())
+    match column.cells:
+        case Cells.Whole(numbers):
+            for i in range(len(numbers)):
+                mut found: int64 | None = None
+                if column.present[i]:
+                    found = step_result(step, numbers[i])
+                present.append(found is not None)
+                if found is None:
+                    values.append(0)
+                else:
+                    values.append(found)
+        case Cells.Texts(_):
+            pass
+    return whole_column(step_type(step, column.type), values, present)
+
+
+public def converted(column: own Column, type: Type) -> Column:
+    """A column as one of the type in which it meets others. Only numbers
+    change."""
+    if column.type == type or type != Type.Real:
+        return column
+    mut values = list[int64].with_capacity(column.size())
+    mut present = list[bool].with_capacity(column.size())
+    match column.cells:
+        case Cells.Whole(numbers):
+            for i in range(len(numbers)):
+                real = as_real(column.type, numbers[i])
+                present.append(real is not None and column.present[i])
+                if real is None:
+                    values.append(0)
+                else:
+                    values.append(real)
+        case Cells.Texts(_):
+            pass
+    return whole_column(type, values, present)
+
+
+# Work on two columns.
+
+
+def joined(sides: Pair, table: Table, strong: int64) -> Result[Column, Fault]:
+    """`and` and `or`. One side with the value `strong` decides, and otherwise
+    a null does."""
+    left = try evaluate(sides.left, table)
+    right = try evaluate(sides.right, table)
+    mut values = list[int64].with_capacity(left.size())
+    mut present = list[bool].with_capacity(left.size())
+    match left.cells:
+        case Cells.Whole(first):
+            match right.cells:
+                case Cells.Whole(second):
+                    for i in range(len(first)):
+                        decided = (
+                            (left.present[i] and first[i] == strong) or (
+                                right.present[i] and second[i] == strong
+                            )
+                        )
+                        values.append(strong if decided else 1 - strong)
+                        present.append(
+                            decided or (left.present[i] and right.present[i])
+                        )
+                case Cells.Texts(_):
+                    pass
+        case Cells.Texts(_):
+            pass
+    return Result.Ok(whole_column(Type.Bool, values, present))
+
+
+def arithmetic(
+    operator: Operator,
+    sides: Pair,
+    table: Table,
+) -> Result[Column, Fault]:
+    first = try evaluate(sides.left, table)
+    second = try evaluate(sides.right, table)
+    type = arithmetic_type(first.type, second.type, operator == Operator.Divide)
+    left = converted(first, type)
+    right = converted(second, type)
+    mut values = list[int64].with_capacity(left.size())
+    mut present = list[bool].with_capacity(left.size())
+    match left.cells:
+        case Cells.Whole(ones):
+            match right.cells:
+                case Cells.Whole(others):
+                    for i in range(len(ones)):
+                        mut found: int64 | None = None
+                        if left.present[i] and right.present[i]:
+                            if type == Type.Int:
+                                found = whole_result(operator, ones[i], others[i])
+                            else:
+                                found = real_result(operator, ones[i], others[i])
+                        present.append(found is not None)
+                        if found is None:
+                            values.append(0)
+                        else:
+                            values.append(found)
+                case Cells.Texts(_):
+                    pass
+        case Cells.Texts(_):
+            pass
+    return Result.Ok(whole_column(type, values, present))
+
+
+def whole_result(operator: Operator, left: int64, right: int64) -> int64 | None:
+    one = left as int128
+    other = right as int128
+    return match operator:
+        case Operator.Add: limited(one + other)
+        case Operator.Subtract: limited(one - other)
+        case Operator.Multiply: limited(one * other)
+        case Operator.Divide: None
+
+
+def real_result(operator: Operator, left: int64, right: int64) -> int64 | None:
+    """Sums of millionths are exact, products and quotients are rounded."""
+    match operator:
+        case Operator.Add:
+            return limited((left as int128) + (right as int128))
+        case Operator.Subtract:
+            return limited((left as int128) - (right as int128))
+        case Operator.Multiply:
+            return real_of(float_of(left) * float_of(right))
+        case Operator.Divide:
+            if right == 0:
+                return None
+            return real_of(float_of(left) / float_of(right))
+
+
+def compared(relation: Relation, sides: Pair, table: Table) -> Result[Column, Fault]:
+    first = try evaluate(sides.left, table)
+    second = try evaluate(sides.right, table)
+    type = try common_type([first.type, second.type])
+    left = converted(first, type)
+    right = converted(second, type)
+    mut values = list[int64].with_capacity(left.size())
+    match left.cells:
+        case Cells.Whole(ones):
+            match right.cells:
+                case Cells.Whole(others):
+                    for i in range(len(ones)):
+                        holds = relation_holds(
+                            relation,
+                            ones[i] < others[i],
+                            ones[i] == others[i],
+                        )
+                        values.append(1 if holds else 0)
+                case Cells.Texts(_):
+                    pass
+        case Cells.Texts(ones):
+            match right.cells:
+                case Cells.Texts(others):
+                    for i in range(len(ones)):
+                        holds = relation_holds(
+                            relation,
+                            ones[i] < others[i],
+                            ones[i] == others[i],
+                        )
+                        values.append(1 if holds else 0)
+                case Cells.Whole(_):
+                    pass
+    present = both_present(left, right)
+    return Result.Ok(whole_column(Type.Bool, values, present))
+
+
+def relation_holds(relation: Relation, is_less: bool, is_equal: bool) -> bool:
+    requires not (is_less and is_equal)
+    return match relation:
+        case Relation.Equal: is_equal
+        case Relation.Unequal: not is_equal
+        case Relation.Less: is_less
+        case Relation.LessEqual: is_less or is_equal
+        case Relation.Greater: not is_less and not is_equal
+        case Relation.GreaterEqual: not is_less
+
+
+def both_present(left: Column, right: Column) -> list[bool]:
+    mut found = list[bool].with_capacity(left.size())
+    for i in range(left.size()):
+        found.append(left.present[i] and right.present[i])
+    return found
+
+
+# Functions.
+
+
+def called(call: Call, table: Table) -> Result[Column, Fault]:
+    mut arguments: list[Column] = []
+    for argument in call.arguments:
+        arguments.append(try evaluate(argument, table))
+    match call.name:
+        case "ln":
+            return Result.Ok(real_step(arguments, Step.Ln))
+        case "exp":
+            return Result.Ok(real_step(arguments, Step.Exp))
+        case "sqrt":
+            return Result.Ok(real_step(arguments, Step.Sqrt))
+        case "round":
+            return Result.Ok(real_step(arguments, Step.Round))
+        case "abs":
+            return Result.Ok(mapped(arguments[0], Step.Size))
+        case "hour":
+            return Result.Ok(mapped(arguments[0], Step.Hour))
+        case "weekday":
+            return Result.Ok(mapped(arguments[0], Step.Weekday))
+        case "least":
+            return extreme(arguments, false)
+        case "greatest":
+            return extreme(arguments, true)
+        case "clip":
+            alike = try unified(arguments)
+            raised = larger_or_smaller(alike[0], alike[1], true)
+            return Result.Ok(larger_or_smaller(raised, alike[2], false))
+        case "coalesce":
+            return Result.Ok(first_present(try unified(arguments)))
+        case "if":
+            condition = arguments.pop(0)
+            return Result.Ok(chosen(condition, try unified(arguments)))
+        case "bucket":
+            types = [argument.type for argument in arguments]
+            type = try common_type(types)
+            bounds = try bounds_of(call, type)
+            return Result.Ok(bucketed(converted(arguments.pop(0), type), bounds))
+        case _:
+            return Result.Ok(text_function(call.name, arguments))
+
+
+def real_step(arguments: mut list[Column], step: Step) -> Column:
+    return mapped(converted(arguments.pop(0), Type.Real), step)
+
+
+def unified(columns: own list[Column]) -> Result[list[Column], Fault]:
+    """The columns in the type in which they meet."""
+    types = [column.type for column in columns]
+    type = try common_type(types)
+    mut found: list[Column] = []
+    for column in own columns:
+        found.append(converted(column, type))
+    return Result.Ok(found)
+
+
+def extreme(columns: own list[Column], largest: bool) -> Result[Column, Fault]:
+    alike = try unified(columns)
+    mut found = alike[0].copied()
+    for i in range(1, len(alike)):
+        found = larger_or_smaller(found, alike[i], largest)
+    return Result.Ok(found)
+
+
+def larger_or_smaller(left: Column, right: Column, largest: bool) -> Column:
+    """One of the two numbers in each row, null when one is."""
+    mut values = list[int64].with_capacity(left.size())
+    match left.cells:
+        case Cells.Whole(ones):
+            match right.cells:
+                case Cells.Whole(others):
+                    for i in range(len(ones)):
+                        if largest:
+                            values.append(max(ones[i], others[i]))
+                        else:
+                            values.append(min(ones[i], others[i]))
+                case Cells.Texts(_):
+                    pass
+        case Cells.Texts(_):
+            pass
+    return whole_column(left.type, values, both_present(left, right))
+
+
+def picked(columns: list[Column], choices: list[int64]) -> Column:
+    """In each row the value of the column with this number, or null for -1."""
+    type = columns[0].type
+    mut present = list[bool].with_capacity(len(choices))
+    for i in range(len(choices)):
+        choice = choices[i]
+        present.append(choice >= 0 and columns[choice].present[i])
+    if type == Type.Str:
+        mut texts = list[str].with_capacity(len(choices))
+        for i in range(len(choices)):
+            if present[i]:
+                texts.append(text_in(columns[choices[i]].cells, i))
+            else:
+                texts.append("")
+        return text_column(texts, present)
+    mut values = list[int64].with_capacity(len(choices))
+    for i in range(len(choices)):
+        if present[i]:
+            values.append(number_in(columns[choices[i]].cells, i))
+        else:
+            values.append(0)
+    return whole_column(type, values, present)
+
+
+def number_in(cells: Cells, row: int64) -> int64:
+    return match cells:
+        case Cells.Whole(values): values[row]
+        case Cells.Texts(_): 0
+
+
+def text_in(cells: Cells, row: int64) -> str:
+    return match cells:
+        case Cells.Whole(_): ""
+        case Cells.Texts(values): values[row].clone()
+
+
+def first_present(columns: list[Column]) -> Column:
+    """The value of the first column that has one."""
+    rows = columns[0].size()
+    mut choices = list[int64].with_capacity(rows)
+    for row in range(rows):
+        mut choice = -1
+        for i in range(len(columns)):
+            if columns[i].present[row]:
+                choice = i
+                break
+        choices.append(choice)
+    return picked(columns, choices)
+
+
+def chosen(condition: Column, columns: list[Column]) -> Column:
+    """The first column where the condition is true, and the second one, if
+    there is one, elsewhere."""
+    otherwise = 1 if len(columns) > 1 else -1
+    mut choices = list[int64].with_capacity(condition.size())
+    match condition.cells:
+        case Cells.Whole(flags):
+            for i in range(len(flags)):
+                holds = condition.present[i] and flags[i] == 1
+                choices.append(0 if holds else otherwise)
+        case Cells.Texts(_):
+            pass
+    return picked(columns, choices)
+
+
+def bucketed(column: Column, bounds: list[int64]) -> Column:
+    """How many bounds are not above each value."""
+    mut values = list[int64].with_capacity(column.size())
+    match column.cells:
+        case Cells.Whole(numbers):
+            for number in numbers:
+                mut count = 0
+                for bound in bounds:
+                    if bound <= number:
+                        count += 1
+                values.append(count)
+        case Cells.Texts(_):
+            pass
+    return whole_column(Type.Int, values, column.present.copy())
+
+
+def text_function(name: str, arguments: list[Column]) -> Column:
+    """`length`, `lower` and `contains`."""
+    present = arguments[0].present.copy()
+    match arguments[0].cells:
+        case Cells.Texts(texts):
+            if name == "length":
+                sizes = [text.byte_len() for text in texts]
+                return whole_column(Type.Int, sizes, present)
+            if name == "lower":
+                return text_column([lowered(text) for text in texts], present)
+            both = both_present(arguments[0], arguments[1])
+            return whole_column(Type.Bool, contained(texts, arguments[1].cells), both)
+        case Cells.Whole(_):
+            return whole_column(Type.Int, [], [])
+
+
+def contained(texts: list[str], parts: Cells) -> list[int64]:
+    """1 where a text holds the other one."""
+    mut found = list[int64].with_capacity(len(texts))
+    match parts:
+        case Cells.Texts(others):
+            for i in range(len(texts)):
+                found.append(1 if texts[i].contains(others[i]) else 0)
+        case Cells.Whole(_):
+            pass
+    return found
+
+
+def lowered(text: str) -> str:
+    """`A` to `Z` as small letters. Other letters stay."""
+    mut bytes = text.to_bytes()
+    for byte in mut bytes:
+        if byte >= 65 and byte <= 90:
+            byte += 32
+    match own str.from_bytes(bytes):
+        case Result.Ok(found):
+            return found
+        case Result.Err(_):
+            return text.clone()
+
+
+# Defaults.
+
+
+public def with_default(column: own Column, literal: Literal) -> Column:
+    """A default in the place of every null."""
+    if column.null_count() == 0:
+        return column
+    type = column.type
+    match converted_literal(literal, type):
+        case Literal.None:
+            return column
+        case Literal.Whole(_, number):
+            mut values = list[int64].with_capacity(column.size())
+            match column.cells:
+                case Cells.Whole(numbers):
+                    for i in range(len(numbers)):
+                        values.append(numbers[i] if column.present[i] else number)
+                case Cells.Texts(_):
+                    pass
+            return whole_column(type, values, [true] * column.size())
+        case Literal.Text(text):
+            mut texts = list[str].with_capacity(column.size())
+            match column.cells:
+                case Cells.Texts(others):
+                    for i in range(len(others)):
+                        if column.present[i]:
+                            texts.append(others[i].clone())
+                        else:
+                            texts.append(text.clone())
+                case Cells.Whole(_):
+                    pass
+            return text_column(texts, [true] * column.size())

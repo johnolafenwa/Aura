@@ -1,0 +1,155 @@
+# What a metric's points say, SPEC.md section 6. The points here have no `nan`s,
+# and there is at least one.
+import math
+from faults import Fault
+from measures import Measure
+from measures import Statistic
+from points import Points
+from points import Summary
+from points import with_values
+from runs import Run
+from store import Store
+from units import real_of
+from units import real_of_total
+from values import Value
+
+
+public def measured(store: Store, run: Run, measure: Measure) -> Result[Value, Fault]:
+    """The value of a measure for a run."""
+    if measure.metric not in run.series:
+        return Result.Ok(Value.Missing)
+    facts = run.series[measure.metric].summary
+    if measure.is_summary():
+        return Result.Ok(summary_value(facts, measure.statistic))
+    points = with_values(try store.points(run, measure.metric))
+    if points.len() == 0:
+        return Result.Ok(Value.Missing)
+    return Result.Ok(points_value(points, facts, measure))
+
+
+def summary_value(facts: Summary, statistic: Statistic) -> Value:
+    """A statistic that is known without the points."""
+    if statistic == Statistic.Count:
+        return Value.Real(facts.values().to_float())
+    if statistic == Statistic.Nans:
+        return Value.Real(facts.nans.to_float())
+    if facts.values() == 0:
+        return Value.Missing
+    return match statistic:
+        case Statistic.First: Value.Real(real_of(facts.first))
+        case Statistic.Last: Value.Real(real_of(facts.last))
+        case Statistic.Low: Value.Real(real_of(facts.low))
+        case Statistic.High: Value.Real(real_of(facts.high))
+        case Statistic.Total: Value.Real(real_of_total(facts.total))
+        case Statistic.Mean: Value.Real(mean_of(facts))
+        case Statistic.FirstStep: Value.Real(facts.first_value.to_float())
+        case Statistic.LastStep: Value.Real(facts.last_value.to_float())
+        case _: Value.Missing
+
+
+def mean_of(facts: Summary) -> float64:
+    return real_of_total(facts.total) / facts.values().to_float()
+
+
+def points_value(points: Points, facts: Summary, measure: Measure) -> Value:
+    return match measure.statistic:
+        case Statistic.LowStep: Value.Real(step_of(points, facts.low))
+        case Statistic.HighStep: Value.Real(step_of(points, facts.high))
+        case Statistic.Deviation: Value.Real(deviation(points, mean_of(facts)))
+        case Statistic.Median: Value.Real(median_of_units(points.units))
+        case Statistic.Percentile: Value.Real(
+            percentile(points.units, measure.argument)
+        )
+        case Statistic.At: value_at(points, measure.argument)
+        case Statistic.Tail: Value.Real(tail_mean(points.units, measure.argument))
+        case Statistic.Area: Value.Real(area(points))
+        case Statistic.Slope: slope(points, mean_of(facts))
+        case _: Value.Missing
+
+
+def step_of(points: Points, units: int64) -> float64:
+    """The step of the first point with a value."""
+    return points.steps[points.units.index(units)].to_float()
+
+
+def deviation(points: Points, mean: float64) -> float64:
+    return deviation_of([real_of(units) for units in points.units], mean)
+
+
+public def deviation_of(values: list[float64], mean: float64) -> float64:
+    """The standard deviation of values with a known mean."""
+    mut total = 0.0
+    for value in values:
+        total += (value - mean) * (value - mean)
+    return math.sqrt(total / len(values).to_float())
+
+
+public def median_of_units(units: list[int64]) -> float64:
+    ordered = sorted(units)
+    middle = len(ordered) // 2
+    if len(ordered) % 2 == 1:
+        return real_of(ordered[middle])
+    return (real_of(ordered[middle - 1]) + real_of(ordered[middle])) / 2.0
+
+
+def percentile(units: list[int64], share: int64) -> float64:
+    """The value that `share` hundredths of the values do not pass."""
+    ordered = sorted(units)
+    place = max((share * len(ordered) + 99) // 100, 1)
+    return real_of(ordered[place - 1])
+
+
+def value_at(points: Points, step: int64) -> Value:
+    """The value of the last point up to a step."""
+    mut low = 0
+    mut high = points.len()
+    while low < high:
+        invariant 0 <= low and low <= high
+        decreases high - low
+        middle = low + (high - low) // 2
+        if points.steps[middle] <= step:
+            low = middle + 1
+        else:
+            high = middle
+    if low == 0:
+        return Value.Missing
+    return Value.Real(real_of(points.units[low - 1]))
+
+
+def tail_mean(units: list[int64], count: int64) -> float64:
+    size = min(count, len(units))
+    return mean_between(units, len(units) - size, len(units))
+
+
+public def mean_between(units: list[int64], start: int64, end: int64) -> float64:
+    """The mean of the values between two positions."""
+    mut total: int128 = 0
+    for i in range(start, end):
+        total += units[i] as int128
+    return real_of_total(total) / (end - start).to_float()
+
+
+def area(points: Points) -> float64:
+    """The area under the line through the points."""
+    mut total = 0.0
+    for i in range(1, points.len()):
+        width = (points.steps[i] - points.steps[i - 1]).to_float()
+        total += width * (real_of(points.units[i - 1]) + real_of(points.units[i])) / 2.0
+    return total
+
+
+def slope(points: Points, mean: float64) -> Value:
+    """How much the value goes up with each step, by least squares."""
+    mut steps: int128 = 0
+    for step in points.steps:
+        steps += step as int128
+    middle = steps.to_float() / points.len().to_float()
+    mut rise = 0.0
+    mut run = 0.0
+    for i in range(points.len()):
+        distance = points.steps[i].to_float() - middle
+        rise += distance * (real_of(points.units[i]) - mean)
+        run += distance * distance
+    if run == 0.0:
+        return Value.Missing
+    return Value.Real(rise / run)

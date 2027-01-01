@@ -1,0 +1,27 @@
+# Passes parts of a list to functions without copying them.
+import sys
+
+
+def total(values: Span[int64]) -> int64:
+    mut sum_all = 0
+    for value in values:
+        sum_all += value
+    return sum_all
+
+
+def raise_all(values: mut Span[int64], by: int64):
+    for value in mut values:
+        value += by
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut values = [i * 17 % 101 for i in range(n)]
+    mut check = 0
+    for start in range(0, n - 15, 16):
+        raise_all(values[start:start + 8], start % 3)
+        check += total(values[start:start + 16])
+    for start in range(0, n - 7, 5):
+        check += total(values[start:start + 7])
+    print(f"span_parameters n={n} check={check}")

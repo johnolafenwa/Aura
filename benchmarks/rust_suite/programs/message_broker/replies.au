@@ -1,0 +1,346 @@
+# Client-side decoding of the line protocol. The client treats a malformed
+# response as a connection failure. Policy refusals are ordinary results.
+import io
+import syntax
+
+
+class Fields:
+    words: list[str]
+    index: int64
+
+    def text(mut self) -> Result[str, io.Error]:
+        if self.index >= self.words.len():
+            return Result.Err(io.Error.UnexpectedEof)
+        word = self.words[self.index].clone()
+        self.index += 1
+        if word == "":
+            return Result.Err(io.Error.InvalidData)
+        return Result.Ok(word)
+
+    def expect(mut self, token: str) -> Result[None, io.Error]:
+        actual = try self.text()
+        if token != actual:
+            return Result.Err(io.Error.InvalidData)
+        return Result.Ok(None)
+
+    def amount(mut self) -> Result[int64, io.Error]:
+        token = try self.text()
+        number = syntax.integer(token)
+        if number < 0:
+            return Result.Err(io.Error.InvalidData)
+        return Result.Ok(number)
+
+    def positive(mut self) -> Result[int64, io.Error]:
+        value = try self.amount()
+        if value <= 0:
+            return Result.Err(io.Error.InvalidData)
+        return Result.Ok(value)
+
+    def name(mut self) -> Result[str, io.Error]:
+        word = try self.text()
+        if not syntax.name(word):
+            return Result.Err(io.Error.InvalidData)
+        return Result.Ok(word)
+
+    def topic(mut self) -> Result[str, io.Error]:
+        word = try self.text()
+        if not syntax.path(word, false):
+            return Result.Err(io.Error.InvalidData)
+        return Result.Ok(word)
+
+    def finish(self) -> Result[None, io.Error]:
+        if self.index != self.words.len():
+            return Result.Err(io.Error.InvalidData)
+        return Result.Ok(None)
+
+
+def fields(line: str) -> Fields:
+    return Fields(words=line.split(" "), index=0)
+
+
+def tuple_fields(row: str) -> Fields:
+    return Fields(words=row.split(":"), index=0)
+
+
+def rows(line: str, tag: str) -> Result[list[str], io.Error]:
+    mut tokens = fields(line)
+    try tokens.expect(tag)
+    contents = try tokens.text()
+    try tokens.finish()
+    if contents == "-":
+        return Result.Ok([])
+    return Result.Ok(contents.split(","))
+
+
+public def success(line: str) -> Result[None, io.Error]:
+    if line == "OK":
+        return Result.Ok(None)
+    return Result.Err(io.Error.InvalidData)
+
+
+public copy class Clock:
+    public time: int64
+    public expired: int64
+    public timeouts: int64
+
+
+public def clock(line: str) -> Result[Clock, io.Error]:
+    mut tokens = fields(line)
+    try tokens.expect("TIME")
+    now = try tokens.amount()
+    expired = try tokens.amount()
+    timeouts = try tokens.amount()
+    try tokens.finish()
+    return Result.Ok(Clock(time=now, expired=expired, timeouts=timeouts))
+
+
+public enum Publication:
+    Accepted(id: int64, copies: int64, skipped: int64)
+    Duplicate(sequence: int64, id: int64)
+    Denied
+    Limited
+
+
+public def publication(line: str) -> Result[Publication, io.Error]:
+    if line == "ERR denied":
+        return Result.Ok(Publication.Denied)
+    if line == "ERR limited":
+        return Result.Ok(Publication.Limited)
+    mut tokens = fields(line)
+    tag = try tokens.text()
+    if tag == "PUB":
+        id = try tokens.positive()
+        copies = try tokens.amount()
+        skipped = try tokens.amount()
+        try tokens.finish()
+        return Result.Ok(Publication.Accepted(id, copies, skipped))
+    if tag == "DUP":
+        seq = try tokens.positive()
+        id = try tokens.positive()
+        try tokens.finish()
+        return Result.Ok(Publication.Duplicate(seq, id))
+    return Result.Err(io.Error.InvalidData)
+
+
+public class Delivery:
+    public receipt: int64
+    public id: int64
+    public attempt: int64
+    public topic: str
+    public key: str
+    public body: str
+
+
+def delivery(row: str) -> Result[Delivery, io.Error]:
+    mut tokens = tuple_fields(row)
+    receipt = try tokens.positive()
+    id = try tokens.positive()
+    attempt = try tokens.positive()
+    topic = try tokens.topic()
+    key = try tokens.name()
+    body = try tokens.name()
+    try tokens.finish()
+    return Result.Ok(
+        Delivery(
+            receipt=receipt,
+            id=id,
+            attempt=attempt,
+            topic=topic,
+            key=key,
+            body=body,
+        )
+    )
+
+
+public def deliveries(line: str) -> Result[list[Delivery], io.Error]:
+    parts = try rows(line, "DATA")
+    mut items: list[Delivery] = []
+    for part in parts:
+        item = try delivery(part)
+        items.append(item)
+    return Result.Ok(items)
+
+
+public copy class Replay:
+    public sent: int64
+    public present: int64
+    public skipped: int64
+
+
+public def replay(line: str) -> Result[Replay, io.Error]:
+    mut tokens = fields(line)
+    try tokens.expect("REPLAY")
+    sent = try tokens.amount()
+    present = try tokens.amount()
+    skipped = try tokens.amount()
+    try tokens.finish()
+    return Result.Ok(Replay(sent=sent, present=present, skipped=skipped))
+
+
+public copy class Report:
+    public count: int64
+    public bytes: int64
+    public youngest: int64
+    public oldest: int64
+    public median: int64
+    public p99: int64
+    public attempts: int64
+
+    public def ordered(self) -> bool:
+        if self.count == 0:
+            return self.bytes == 0 and self.oldest == 0 and self.attempts == 0
+        if self.youngest > self.median:
+            return false
+        if self.median > self.p99 or self.p99 > self.oldest:
+            return false
+        return true
+
+
+public def report(line: str) -> Result[Report, io.Error]:
+    mut tokens = fields(line)
+    try tokens.expect("REPORT")
+    count = try tokens.amount()
+    size = try tokens.amount()
+    youngest = try tokens.amount()
+    oldest = try tokens.amount()
+    median = try tokens.amount()
+    p99 = try tokens.amount()
+    attempts = try tokens.amount()
+    try tokens.finish()
+    return Result.Ok(
+        Report(
+            count=count,
+            bytes=size,
+            youngest=youngest,
+            oldest=oldest,
+            median=median,
+            p99=p99,
+            attempts=attempts,
+        )
+    )
+
+
+public class Aggregate:
+    public name: str
+    public count: int64
+    public bytes: int64
+    public priorities: int64
+
+
+def aggregate(row: str) -> Result[Aggregate, io.Error]:
+    mut tokens = tuple_fields(row)
+    key = try tokens.text()
+    count = try tokens.positive()
+    size = try tokens.positive()
+    priorities = try tokens.amount()
+    try tokens.finish()
+    return Result.Ok(
+        Aggregate(
+            name=key,
+            count=count,
+            bytes=size,
+            priorities=priorities,
+        )
+    )
+
+
+public def groups(line: str) -> Result[list[Aggregate], io.Error]:
+    parts = try rows(line, "GROUP")
+    mut items: list[Aggregate] = []
+    for part in parts:
+        item = try aggregate(part)
+        items.append(item)
+    return Result.Ok(items)
+
+
+public def released(line: str) -> Result[int64, io.Error]:
+    mut tokens = fields(line)
+    try tokens.expect("RELEASED")
+    count = try tokens.amount()
+    try tokens.finish()
+    return Result.Ok(count)
+
+
+public class Info:
+    public queue: str
+    public running: bool
+    public capacity: int64
+    public attempts: int64
+    public backoff: int64
+    public ready: int64
+    public waiting: int64
+    public leased: int64
+    public dead: int64
+
+    public def size(self) -> int64:
+        return self.ready + self.waiting + self.leased + self.dead
+
+
+public def info(line: str) -> Result[Info, io.Error]:
+    mut tokens = fields(line)
+    try tokens.expect("INFO")
+    queue = try tokens.name()
+    status = try tokens.text()
+    if status != "running" and status != "paused":
+        return Result.Err(io.Error.InvalidData)
+    capacity = try tokens.positive()
+    attempts = try tokens.positive()
+    backoff = try tokens.amount()
+    ready = try tokens.amount()
+    waiting = try tokens.amount()
+    leased = try tokens.amount()
+    dead = try tokens.amount()
+    try tokens.finish()
+    return Result.Ok(
+        Info(
+            queue=queue,
+            running=status == "running",
+            capacity=capacity,
+            attempts=attempts,
+            backoff=backoff,
+            ready=ready,
+            waiting=waiting,
+            leased=leased,
+            dead=dead,
+        )
+    )
+
+
+public copy class Totals:
+    public now: int64
+    public accepted: int64
+    public copies: int64
+    public delivered: int64
+    public acked: int64
+    public expired: int64
+    public buried: int64
+    public dropped: int64
+    public retained: int64
+
+
+public def stats(line: str) -> Result[Totals, io.Error]:
+    mut tokens = fields(line)
+    try tokens.expect("STATS")
+    now = try tokens.amount()
+    accepted = try tokens.amount()
+    copies = try tokens.amount()
+    delivered = try tokens.amount()
+    acked = try tokens.amount()
+    expired = try tokens.amount()
+    buried = try tokens.amount()
+    dropped = try tokens.amount()
+    retained = try tokens.amount()
+    try tokens.finish()
+    return Result.Ok(
+        Totals(
+            now=now,
+            accepted=accepted,
+            copies=copies,
+            delivered=delivered,
+            acked=acked,
+            expired=expired,
+            buried=buried,
+            dropped=dropped,
+            retained=retained,
+        )
+    )

@@ -1,0 +1,353 @@
+ok
+ok
+run=1
+run=2
+run=3
+run=4
+run=5
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+ok
+id,name,state
+1,alpha-1,running
+2,alpha-2,finished
+3,beta-1,failed
+4,Beta-22,finished
+5,none,running
+id,name,state
+error: no such project
+error: syntax
+id,parent,depth,created,ended,duration,artefacts,state
+1,,0,10,,,0,running
+2,,0,20,75,55,0,finished
+3,1,1,30,70,40,0,failed
+4,3,2,40,60,20,0,finished
+5,,0,50,,,0,running
+id,metric.loss,metric.loss.first,metric.loss.last,metric.loss.min,metric.loss.max,metric.loss.sum,metric.loss.mean,metric.loss.count,metric.loss.nans
+1,1.5,4,1.5,1,4,8.5,2.125,4,2
+2,-1,3,-1,-1,3,3.25,0.65,5,0
+3,0.125,0.125,0.125,0.125,0.125,0.125,0.125,1,0
+4,,,,,,,,0,1
+5,,,,,,,,,
+id,metric.loss.first_step,metric.loss.last_step,metric.loss.min_step,metric.loss.max_step,metric.loss.std,metric.loss.median,metric.loss.area,metric.loss.slope
+1,0,8,4,0,1.138804,1.75,12.5,-0.248387
+2,0,31,31,0,1.3,0.5,25.875,-0.095985
+3,7,7,7,7,0,0.125,0,
+4,,,,,,,,
+5,,,,,,,,
+id,metric.loss.p0,metric.loss.p25,metric.loss.p50,metric.loss.p100,metric.loss.at(0),metric.loss.at(3),metric.loss.at(100),metric.loss.tail(1),metric.loss.tail(3),metric.loss.tail(1000)
+1,1,1,1.5,4,4,2,1.5,1.5,1.5,2.125
+2,-1,0.25,0.5,3,3,3,-1,-1,-0.083333,0.65
+3,0.125,0.125,0.125,0.125,,,0.125,0.125,0.125,0.125
+4,,,,,,,,,,
+5,,,,,,,,,,
+error: range
+error: no such field
+error: no such field
+error: syntax
+error: syntax
+error: range
+error: no such field
+x
+1.5
+id,name,state
+1,alpha-1,running
+2,alpha-2,finished
+id,name,state
+1,alpha-1,running
+2,alpha-2,finished
+id,name,state
+2,alpha-2,finished
+3,beta-1,failed
+5,none,running
+id,name,state
+1,alpha-1,running
+4,Beta-22,finished
+id,name,state
+1,alpha-1,running
+4,Beta-22,finished
+id,name,state
+id,name,state
+id,name,state
+3,beta-1,failed
+id,name,state
+1,alpha-1,running
+2,alpha-2,finished
+5,none,running
+id,name,state
+3,beta-1,failed
+4,Beta-22,finished
+id,name,state
+1,alpha-1,running
+2,alpha-2,finished
+id,name,state
+1,alpha-1,running
+2,alpha-2,finished
+3,beta-1,failed
+id,name,state
+id,name,state
+4,Beta-22,finished
+id,name,state
+id,name,state
+id,name,state
+1,alpha-1,running
+2,alpha-2,finished
+3,beta-1,failed
+4,Beta-22,finished
+id,name,state
+5,none,running
+id,name,state
+2,alpha-2,finished
+3,beta-1,failed
+id,name,state
+1,alpha-1,running
+3,beta-1,failed
+error: syntax
+id,name,state
+3,beta-1,failed
+id,a,b,c,d,e,f,g
+1,6.5,9,,-0.1,1,4,1
+a,b,c,d,e,f,g,h,i,j
+2.5,1.414214,,3,,-2.69897,x,one,2,Àb
+2.5,1.414214,,3,,-2.69897,x,2,2,Àb
+a,b,c,d,e,f,g,h,i,j,k
+,true,false,true,true,false,true,0.3,0.666667,0,1000000000000000013287555072
+error: syntax
+id,name,state
+1,alpha-1,running
+error: no such field
+error: no such function
+error: type
+error: type
+error: type
+error: type
+error: type
+error: type
+error: type
+error: type
+error: type
+error: no such field
+error: type
+column1,mix,column3,lr,low,n,mid,spread,name
+5,2,15,0.07775,-1,16,3,1.414214,alpha-1
+column1,column2,column3,column4,column5,column6,column7,name
+0,,,,,,,
+id
+1
+count
+5
+param.opt,count
+sgd,2
+adam,2
+,1
+param.opt,big,count
+sgd,true,2
+adam,false,1
+adam,,1
+,,1
+param.opt,n,lr,id,range
+adam,2,0.0055,2,1
+sgd,2,0.15,1,3
+,1,,5,0
+param.mix,column2,column3
+5,1,0.001
+five,1,0.2
+,3,0.11
+param.mix,count
+five,1
+5,1
+,3
+column1
+15
+error: no such field
+many,count
+false,4
+true,1
+error: duplicate
+error: duplicate
+error: duplicate
+column1,column2
+1,2
+1,2
+1,2
+1,2
+1,2
+error: no such field
+id,x
+4,0.2
+1,0.1
+2,0.01
+3,0.001
+5,
+id
+1
+4
+2
+3
+5
+id,name,state
+2,alpha-2,finished
+4,Beta-22,finished
+1,alpha-1,running
+5,none,running
+3,beta-1,failed
+id,name,state
+2,alpha-2,finished
+3,beta-1,failed
+1,alpha-1,running
+4,Beta-22,finished
+5,none,running
+name,id
+5,none
+4,Beta-22
+3,beta-1
+2,alpha-2
+1,alpha-1
+id,name,state
+3,beta-1,failed
+4,Beta-22,finished
+1,alpha-1,running
+2,alpha-2,finished
+5,none,running
+id,name,state
+4,Beta-22,finished
+3,beta-1,failed
+1,alpha-1,running
+2,alpha-2,finished
+5,none,running
+id,name,state
+1,alpha-1,running
+2,alpha-2,finished
+id,name,state
+4,Beta-22,finished
+5,none,running
+id,name,state
+id,name,state
+error: syntax
+error: syntax
+error: syntax
+error: syntax
+error: syntax
+error: syntax
+error: syntax
+error: syntax
+error: syntax
+error: syntax
+error: syntax
+a,b
+1000000001,1000000000000000000
+error: range
+id,name,state
+runs=5
+runs=3
+error: no such field
+error: no such project
+param,kind,runs,values,score,correlation
+big,groups,2,2,1,
+opt,groups,3,2,1,
+lr,rank,3,3,0.866025,-0.866025
+n,rank,3,2,0.5,0.5
+param,kind,runs,values,score,correlation
+big,groups,2,2,1,
+n,rank,3,2,0.866025,-0.866025
+opt,groups,3,2,0.866025,
+lr,rank,3,3,0.5,0.5
+param,kind,runs,values,score,correlation
+param,kind,runs,values,score,correlation
+error: no such field
+error: syntax
+param,kind,runs,values,score,correlation
+mix,groups,2,2,1,
+big,groups,3,2,0.866025,
+n,rank,3,2,0.866025,0.866025
+opt,groups,4,2,0.447214,
+lr,rank,4,4,0.4,-0.4
+field,run 1,run 2
+name,alpha-1,alpha-2
+state,running,finished
+duration,,55
+param.big,true,false
+param.lr,0.1,0.01
+param.n,4,16
+param.opt,sgd,adam
+tag.team,red,blue
+metric.acc,0.5,0.75
+metric.acc.min,0.5,0.75
+metric.acc.max,0.5,0.75
+metric.loss,1.5,-1
+metric.loss.min,1,-1
+metric.loss.max,4,3
+field,run 1,run 2,run 3,run 4
+name,alpha-1,alpha-2,beta-1,Beta-22
+state,running,finished,failed,finished
+duration,,55,40,20
+param.big,true,false,,true
+param.lr,0.1,0.01,0.001,0.2
+param.mix,,,5,five
+param.n,4,16,4,
+param.opt,sgd,adam,adam,sgd
+tag.team,red,blue,red,
+metric.loss,1.5,-1,0.125,
+metric.loss.min,1,-1,0.125,
+metric.loss.max,4,3,0.125,
+field,run 4
+metric.loss,
+metric.loss.min,
+metric.loss.max,
+error: duplicate
+error: no such run
+error: no such metric
+error: duplicate
+field,run 3,run 4
+name,beta-1,Beta-22
+state,failed,finished
+duration,40,20
+param.big,,true
+param.lr,0.001,0.2
+param.mix,5,five
+param.n,4,
+param.opt,adam,sgd
+tag.team,red,
+metric.acc,0.75,
+metric.acc.min,0.75,
+metric.acc.max,0.75,
+metric.loss,0.125,
+metric.loss.min,0.125,
+metric.loss.max,0.125,
+field,run 5,run 4
+name,none,Beta-22
+state,running,finished
+duration,,20
+param.big,,true
+param.lr,,0.2
+param.mix,,five
+param.opt,,sgd
+metric.loss,,
+metric.loss.min,,
+metric.loss.max,,
+error: syntax
+error: range
+status 0

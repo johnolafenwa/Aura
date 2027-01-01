@@ -1,0 +1,49 @@
+# Drives a parser object whose state is an enum.
+import sys
+
+
+enum State:
+    Outside
+    Word(start: int64)
+    Number(value: int64)
+
+
+class Scanner:
+    state: State
+    words: int64
+    letters: int64
+    total: int64
+
+    def feed(mut self, at: int64, code: uint8):
+        is_digit = code >= 48 and code <= 57
+        is_letter = code >= 97 and code <= 122
+        match mut self.state:
+            case State.Outside:
+                if is_digit:
+                    self.state = State.Number(value=(code - 48) as int64)
+                elif is_letter:
+                    self.state = State.Word(start=at)
+            case State.Word(start):
+                if not is_letter:
+                    self.words += 1
+                    self.letters += at - start
+                    self.state = State.Outside
+            case State.Number(value):
+                if is_digit:
+                    self.state = State.Number(value=value * 10 + (code - 48) as int64)
+                else:
+                    self.total += value
+                    self.state = State.Outside
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    text = "alpha 12 beta 7 gamma 305 x ".repeat(n // 28 + 1).to_bytes()
+    mut scanner = Scanner(state=State.Outside, words=0, letters=0, total=0)
+    for _ in range(4):
+        for at, code in enumerate(text):
+            scanner.feed(at, code)
+    print(
+        f"enum_state_machine n={n} words={scanner.words} letters={scanner.letters} total={scanner.total}"
+    )

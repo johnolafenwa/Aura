@@ -1,0 +1,23 @@
+# Chains lazy adapters on an endless generator.
+import sys
+from iter import Generator
+
+
+def naturals() -> Generator[int64]:
+    mut value = 0
+    while true:
+        yield value
+        value += 1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    offset = n % 5
+    picked = naturals().map(lambda value: value * value % 1009 + offset).filter(
+        lambda value: value % 2 == 1
+    )
+    mut total = 0
+    for value in picked.take(n):
+        total += value
+    print(f"generator_adapters n={n} total={total}")

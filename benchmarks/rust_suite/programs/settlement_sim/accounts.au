@@ -1,0 +1,118 @@
+# Value records retained in a town checkpoint.
+import base
+
+
+public copy class Labor:
+    public available: int64
+    public remaining: int64
+    public active: int64
+    public understaffed: int64
+    public insolvent: int64
+    public powerless: int64
+    public short: int64
+
+    public def data(self) -> list[int64]:
+        return [
+            self.available, self.remaining, self.active, self.understaffed,
+            self.insolvent, self.powerless, self.short,
+        ]
+
+
+public def hiring(workers: int64) -> Labor:
+    return Labor(
+        available=workers,
+        remaining=workers,
+        active=0,
+        understaffed=0,
+        insolvent=0,
+        powerless=0,
+        short=0,
+    )
+
+
+public copy class Order:
+    public item: int64
+    public units: int64
+    public deadline: int64
+    public reward: int64
+
+    public def pending(self) -> bool:
+        return self.units > 0
+
+
+public def vacant() -> Order:
+    return Order(item=0, units=0, deadline=0, reward=0)
+
+
+public copy class Report:
+    public day: int64
+    public people: int64
+    public money: int64
+    public health: int64
+    public morale: int64
+    public production: int64
+    public score: int64
+    public digest: int64
+
+    public def data(self) -> list[int64]:
+        return [
+            self.day, self.people, self.money, self.health, self.morale,
+            self.production, self.score, self.digest,
+        ]
+
+    public def text(self) -> str:
+        return base.comma(self.data())
+
+
+class Trend:
+    lowest: int64
+    highest: int64
+    total: int64
+    first: int64
+    last: int64
+    samples: int64
+
+    def observe(mut self, value: int64):
+        if self.samples == 0:
+            self.first = value
+            self.lowest = value
+            self.highest = value
+        else:
+            self.lowest = min(self.lowest, value)
+            self.highest = max(self.highest, value)
+        self.last = value
+        self.total += value
+        self.samples += 1
+
+    def render(self) -> str:
+        if self.samples == 0:
+            return "none"
+        average = self.total // self.samples
+        return base.comma([self.lowest, self.highest, average, self.last - self.first])
+
+
+public def trends(history: list[Report], count: int64) -> str:
+    if len(history) == 0:
+        return "none"
+    mut series: list[Trend] = []
+    for _ in range(6):
+        series.append(Trend(lowest=0, highest=0, total=0, first=0, last=0, samples=0))
+    first = max(0, len(history) - count)
+    for i in range(first, len(history)):
+        fields = history[i].data()
+        for metric in range(len(series)):
+            series[metric].observe(fields[metric + 1])
+    mut parts: list[str] = []
+    for item in series:
+        parts.append(item.render())
+    return " ".join(parts)
+
+
+public def recent(history: list[Report], count: int64) -> str:
+    if len(history) == 0:
+        return "none"
+    first = max(0, len(history) - count)
+    mut parts: list[str] = []
+    for i in range(first, len(history)):
+        parts.append(history[i].text())
+    return " ".join(parts)

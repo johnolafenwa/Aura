@@ -1,0 +1,209 @@
+# Plans how to store and load large models: which weights go into which file, and which
+# layers go on which device.
+#
+# Files are filled in order up to a limit, with an index in the layout that Hugging Face
+# uses. Devices get neighbouring layers, so that the fullest device holds as little as
+# possible, and the layers that do not fit stay on the CPU.
+import sys
+
+GIGABYTE = 1000000000
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Tensor:
+    name: str
+    size: int64
+
+
+# Adds a tensor of float16 numbers.
+def add(tensors: mut list[Tensor], name: own str, shape: list[int64]):
+    mut size = 2
+    for length in shape:
+        size *= length
+    tensors.append(Tensor(name=name, size=size))
+
+
+# A Llama-shaped model. One in three has experts instead of a single feed-forward block.
+def random_model(rng: mut Rng) -> list[Tensor]:
+    width = 256 * (4 + rng.next() % 21)
+    layers = 8 + rng.next() % 57
+    hidden = width * 8 // 3 // 64 * 64
+    heads = width // 128
+    shared = 1 + rng.next() % 4
+    experts = 8 if rng.next() % 3 == 0 else 1
+    vocabulary = 32000 + rng.next() % 4 * 32000
+    mut tensors: list[Tensor] = []
+    add(tensors, "model.embed_tokens.weight", [vocabulary, width])
+    for layer in range(layers):
+        start = f"model.layers.{layer}"
+        narrow = heads // shared * 128
+        add(tensors, f"{start}.self_attn.q_proj.weight", [width, width])
+        add(tensors, f"{start}.self_attn.k_proj.weight", [narrow, width])
+        add(tensors, f"{start}.self_attn.v_proj.weight", [narrow, width])
+        add(tensors, f"{start}.self_attn.o_proj.weight", [width, width])
+        if experts == 1:
+            add(tensors, f"{start}.mlp.gate_proj.weight", [hidden, width])
+            add(tensors, f"{start}.mlp.up_proj.weight", [hidden, width])
+            add(tensors, f"{start}.mlp.down_proj.weight", [width, hidden])
+        else:
+            add(tensors, f"{start}.block_sparse_moe.gate.weight", [experts, width])
+            for expert in range(experts):
+                part = f"{start}.block_sparse_moe.experts.{expert}"
+                add(tensors, f"{part}.w1.weight", [hidden, width])
+                add(tensors, f"{part}.w2.weight", [width, hidden])
+                add(tensors, f"{part}.w3.weight", [hidden, width])
+        add(tensors, f"{start}.input_layernorm.weight", [width])
+        add(tensors, f"{start}.post_attention_layernorm.weight", [width])
+    add(tensors, "model.norm.weight", [width])
+    add(tensors, "lm_head.weight", [vocabulary, width])
+    return tensors
+
+
+# The part of a model that has to stay on one device.
+def module_of(name: str) -> str:
+    parts = name.split(".")
+    if parts.len() > 2 and parts[1] == "layers":
+        return f"model.layers.{parts[2]}"
+    return name.clone()
+
+
+# The number of the file for each tensor.
+def plan_files(tensors: list[Tensor], limit: int64) -> list[int64]:
+    mut files: list[int64] = []
+    mut file = 0
+    mut filled = 0
+    for tensor in tensors:
+        if filled > 0 and filled + tensor.size > limit:
+            file += 1
+            filled = 0
+        filled += tensor.size
+        files.append(file)
+    return files
+
+
+def index_text(tensors: list[Tensor], files: list[int64], count: int64) -> str:
+    mut total = 0
+    mut entries: list[(str, int64)] = []
+    for tensor, file in zip(tensors, files):
+        total += tensor.size
+        entries.append((tensor.name.clone(), file))
+    entries.sort()
+    mut lines: list[str] = []
+    for name, file in entries:
+        lines.append(
+            f"    \"{name}\": \"model-{file + 1:05}-of-{count:05}.safetensors\""
+        )
+    body = ",\n".join(lines)
+    return f"{{\n  \"metadata\": {{\n    \"total_size\": {total}\n  }},\n  \"weight_map\": {{\n{body}\n  }}\n}}\n"
+
+
+# How many devices are needed when none holds more than `limit`.
+def devices_needed(sizes: list[int64], limit: int64) -> int64:
+    mut devices = 1
+    mut filled = 0
+    for size in sizes:
+        if filled + size > limit:
+            devices += 1
+            filled = 0
+        filled += size
+    return devices
+
+
+# The lowest limit for which the modules fit on the devices in order.
+def smallest_limit(sizes: list[int64], devices: int64) -> int64:
+    mut low = max(sizes)
+    mut high = sum(sizes)
+    while low < high:
+        middle = (low + high) // 2
+        if devices_needed(sizes, middle) <= devices:
+            high = middle
+        else:
+            low = middle + 1
+    return low
+
+
+class Plan:
+    # The device of each module. The CPU comes after the last device.
+    device_of: dict[str, int64]
+    fullest: int64
+    on_cpu: int64
+
+
+def plan_devices(tensors: list[Tensor], devices: int64, memory: int64) -> Plan:
+    mut sizes: dict[str, int64] = {}
+    for tensor in tensors:
+        module = module_of(tensor.name)
+        if module in sizes:
+            sizes[module] += tensor.size
+        else:
+            sizes[module] = tensor.size
+    limit = min(smallest_limit(sizes.values(), devices), memory)
+    mut plan = Plan(device_of={}, fullest=0, on_cpu=0)
+    mut device = 0
+    mut filled = 0
+    for name, size in sizes.items():
+        if device < devices and filled + size > limit:
+            device += 1
+            filled = 0
+        filled += size
+        plan.device_of[name.clone()] = device
+        if device < devices:
+            plan.fullest = max(plan.fullest, filled)
+        else:
+            plan.on_cpu += 1
+    return plan
+
+
+# How many files the devices open in all, when each opens the files that it needs.
+def count_opens(tensors: list[Tensor], files: list[int64], plan: Plan) -> int64:
+    mut opened: set[(int64, int64)] = {}
+    for tensor, file in zip(tensors, files):
+        opened.add((plan.device_of[module_of(tensor.name)], file))
+    return opened.len()
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    models = to_int(sys.args()[0])
+    mut rng = Rng(state=321)
+    mut tensor_count = 0
+    mut file_count = 0
+    mut opens = 0
+    mut on_cpu = 0
+    mut fullest = 0.0
+    mut checksum = 0
+    for _ in range(models):
+        tensors = random_model(rng)
+        limit = (2 + rng.next() % 8) * GIGABYTE
+        devices = 2 + rng.next() % 7
+        memory = (4 + rng.next() % 4 * 6) * GIGABYTE
+        files = plan_files(tensors, limit)
+        count = files[files.len() - 1] + 1
+        plan = plan_devices(tensors, devices, memory)
+        tensor_count += tensors.len()
+        file_count += count
+        opens += count_opens(tensors, files, plan)
+        on_cpu += plan.on_cpu
+        fullest += plan.fullest.to_float() / memory.to_float()
+        for byte in index_text(tensors, files, count).to_bytes():
+            checksum = (checksum * 31 + byte as int64) % 1000000007
+        for device in plan.device_of.values():
+            checksum = (checksum * 31 + device) % 1000000007
+    print(
+        f"shard_planner models={models} tensors={tensor_count} files={file_count} opens={opens} on_cpu={on_cpu} fullest={fullest / models.to_float():.4f} checksum={checksum}"
+    )

@@ -1,0 +1,66 @@
+# The random numbers of the whole program: the MINSTD generator. Each use has a
+# stream of its own, so that it can be made again from its seed, SPEC.md section 2.
+
+public MODULUS: int64 = 2147483647
+
+# What a stream is for.
+public CORPUS: int64 = 1
+public ORDER: int64 = 2
+public WEIGHTS: int64 = 3
+public DROPOUT: int64 = 4
+public SAMPLES: int64 = 5
+
+
+public class Rng:
+    public state: int64
+    invariant 0 <= self.state and self.state < MODULUS
+
+    public spec def is_valid(self) -> bool:
+        """The invariant, for loops that use a generator."""
+        return 0 <= self.state and self.state < MODULUS
+
+    public def next(mut self) -> int64:
+        ensures 0 <= result and result < MODULUS
+        self.state = self.state * 48271 % MODULUS
+        return self.state
+
+    public def below(mut self, count: int64) -> int64:
+        """A number from 0 to `count - 1`."""
+        requires count > 0
+        ensures 0 <= result and result < count
+        return self.next() % count
+
+    public def unit(mut self) -> float64:
+        """A number between 0 and 1."""
+        return self.next().to_float() / MODULUS.to_float()
+
+
+public def restored(state: int64) -> Rng:
+    """The generator that goes on after this number."""
+    ensures result.is_valid()
+    return Rng(state=state % MODULUS)
+
+
+public def stream(seed: int64, kind: int64, index: int64) -> Rng:
+    """The generator number `index` for one purpose. The first numbers of
+    close seeds are close together, so they are not used."""
+    ensures result.is_valid()
+    mut rng = Rng(state=(seed + kind * 1000003 + index * 7919) % (MODULUS - 1) + 1)
+    for _ in range(3):
+        invariant rng.is_valid()
+        _ = rng.next()
+    return rng
+
+
+public def shuffle(items: mut list[int64], rng: mut Rng):
+    """Puts the items in a random order."""
+    ensures len(items) == len(old(items))
+    size = len(items)
+    for step in range(1, size):
+        invariant len(items) == size and rng.is_valid()
+        i = size - step
+        j = rng.below(i + 1)
+        kept = items[i]
+        other = items[j]
+        items[i] = other
+        items[j] = kept

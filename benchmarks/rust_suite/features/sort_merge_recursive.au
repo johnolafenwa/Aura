@@ -1,0 +1,44 @@
+# Sorts a list with a hand-written recursive merge sort.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+def merge_sort(values: list[int64]) -> list[int64]:
+    if len(values) <= 1:
+        return values.copy()
+    middle = len(values) // 2
+    left = merge_sort(values[:middle])
+    right = merge_sort(values[middle:])
+    mut out: list[int64] = []
+    mut i = 0
+    mut j = 0
+    while i < len(left) and j < len(right):
+        if left[i] <= right[j]:
+            out.append(left[i])
+            i += 1
+        else:
+            out.append(right[j])
+            j += 1
+    out.extend(left[i:])
+    out.extend(right[j:])
+    return out
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 29
+    mut values: list[int64] = []
+    for _ in range(n):
+        seed = step(seed)
+        values.append(seed % 100000)
+    ordered = merge_sort(values)
+    mut check = 0
+    for i, value in enumerate(ordered):
+        check = (check * 31 + value * (i % 3)) % 1000000007
+    print(
+        f"sort_merge_recursive n={n} first={ordered[0]} last={ordered[-1]} check={check}"
+    )

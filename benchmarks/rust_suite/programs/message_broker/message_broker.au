@@ -1,0 +1,65 @@
+# Run a command file locally or drive the broker through a loopback socket.
+import client
+import io
+import net
+import script
+import syntax
+import sys
+import transport
+from client import Summary
+
+
+def request(destination: str, count: int64) -> Result[Summary, io.Error]:
+    requires 1 <= count and count <= 1000000
+    with stream = try net.connect(destination):
+        return client.run(stream, count)
+
+
+def benchmark(count: int64) -> Result[None, io.Error]:
+    requires 1 <= count and count <= 1000000
+    with TaskGroup() as group:
+        addresses = Queue[str](capacity=1)
+        server = group.start(transport.serve, addresses)
+        destination = try transport.address(addresses)
+        # Close the connection on completion or error so the server can
+        # finish reading, then collect the server's own result.
+        outcome = request(destination, count)
+        match own server.result():
+            case TaskResult.Ready(completion):
+                try completion
+            case TaskResult.Error(message):
+                return Result.Err(io.Error.Other(message=message))
+            case TaskResult.TimedOut:
+                return Result.Err(io.Error.TimedOut)
+            case TaskResult.Cancelled:
+                return Result.Err(io.Error.Cancelled)
+        summary = try outcome
+        summary.show()
+        return Result.Ok(None)
+
+
+def usage() -> int32:
+    eprint("usage: message_broker N | message_broker script FILE")
+    eprint("N is a count of events between 1 and 1000000")
+    return 2
+
+
+def main() -> int32:
+    arguments = sys.args()
+    if arguments.len() == 2 and arguments[0] == "script":
+        match script.execute(arguments[1]):
+            case Result.Ok(_):
+                return 0
+            case Result.Err(error):
+                eprint(error)
+                return 1
+    if arguments.len() == 1:
+        count = syntax.integer(arguments[0])
+        if 1 <= count and count <= 1000000:
+            match benchmark(count):
+                case Result.Ok(_):
+                    return 0
+                case Result.Err(error):
+                    eprint(error)
+                    return 1
+    return usage()

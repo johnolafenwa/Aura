@@ -1,0 +1,105 @@
+# A visiting ship takes a bounded quantity of each surplus. The master
+# sets prices from a separate stream so asking for a quote is free.
+import base
+import knowledge
+from charter import Charter
+from town import Town
+
+
+public def port(world: Town, rules: Charter, key: int64) -> list[int64]:
+    mut rng = base.Stream(state=key * 41 + world.day + 1)
+    bonus = 2 if world.known[knowledge.NAVIGATION] else 0
+    mut quotes: list[int64] = []
+    for item in rules.items:
+        price = item.base_price + rng.draw() % 16 - 6 + bonus
+        quotes.append(max(1, price))
+    return quotes
+
+
+def weight(item: int64) -> int64:
+    ensures 1 <= result <= 4
+    return 1 + item % 4
+
+
+class Packing:
+    capacity: int64
+    gains: list[int64]
+    selected: list[list[int64]]
+
+    def consider(mut self, item: int64, price: int64, available: int64):
+        """Evaluate all loads of this commodity against the previous optimum.
+
+        Keeping the incumbent for equal values favors earlier goods, then
+        smaller quantities. Save the winning count at every capacity.
+        """
+        mut next = self.gains[:]
+        mut counts = base.filled(self.capacity + 1, 0)
+        mass = weight(item)
+        for space in range(self.capacity + 1):
+            maximum = min(available, space // mass)
+            for copies in range(1, maximum + 1):
+                left = space - mass * copies
+                income = self.gains[left] + price * copies
+                if income > next[space]:
+                    next[space] = income
+                    counts[space] = copies
+        self.selected.append(counts)
+        self.gains = next
+
+    def total(self, discounted: bool) -> int64:
+        brokerage = 5 if discounted else 12
+        return max(0, self.gains[self.capacity] - brokerage)
+
+    def load(self) -> list[int64]:
+        mut cargo = base.filled(len(self.selected), 0)
+        mut space = self.capacity
+        for offset in range(len(self.selected)):
+            item = len(self.selected) - 1 - offset
+            copies = self.selected[item][space]
+            cargo[item] = copies
+            space -= copies * weight(item)
+        return cargo
+
+
+def manifest(
+    world: Town,
+    rules: Charter,
+    quotes: list[int64],
+    capacity: int64,
+) -> Packing:
+    mut packing = Packing(
+        capacity=capacity,
+        gains=base.filled(capacity + 1, 0),
+        selected=[],
+    )
+    for item in range(len(rules.items)):
+        surplus = max(0, world.stock[item] - rules.items[item].reserve)
+        packing.consider(item, quotes[item], surplus)
+    return packing
+
+
+def dispatch(world: mut Town, cargo: list[int64], income: int64):
+    world.money += income
+    world.fame += 1
+    for item in range(len(cargo)):
+        world.sold += cargo[item]
+        world.stock[item] -= cargo[item]
+
+
+public def ship(
+    world: mut Town,
+    rules: Charter,
+    key: int64,
+    capacity: int64,
+    apply: bool,
+) -> str:
+    prices = port(world, rules, key)
+    packing = manifest(world, rules, prices, capacity)
+    net = packing.total(world.known[knowledge.TRADE])
+    if net == 0:
+        empty = base.filled(len(rules.items), 0)
+        return f"net=0 cargo={base.comma(empty)}"
+    cargo = packing.load()
+    if apply:
+        dispatch(world, cargo, net)
+    return f"net={net} cargo={base.comma(cargo)}"

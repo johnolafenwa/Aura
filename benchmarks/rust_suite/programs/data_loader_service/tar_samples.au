@@ -1,0 +1,118 @@
+# Groups the files of a tar shard into samples, SPEC.md section 4.
+from json_input import Fields
+from json_input import parse_object
+from samples import Content
+from samples import Entry
+from tar_reader import TarFile
+from tar_reader import tar_files
+from token_file import Tokens
+from token_file import read_token_file
+
+
+class Part:
+    """One file of a sample."""
+    extension: str
+    start: int64
+    size: int64
+
+    def bytes(self, data: list[uint8]) -> list[uint8]:
+        return data[self.start:self.start + self.size]
+
+
+class Group:
+    """Neighbouring files with one key."""
+    key: str
+    parts: list[Part]
+
+    def has(self, extension: str) -> bool:
+        for part in self.parts:
+            if part.extension == extension:
+                return true
+        return false
+
+
+public def read_tar(data: list[uint8], limit: int64) -> Result[list[Entry], str]:
+    """The samples of a shard, or the way in which it is damaged. Tokens must
+    be below a limit."""
+    files: list[TarFile] = try tar_files(data)
+    mut entries: list[Entry] = []
+    for group in try groups_of(files):
+        match own read_group(data, group, limit):
+            case Result.Ok(entry):
+                entries.append(entry)
+            case Result.Err(_):
+                return Result.Err("format")
+    return Result.Ok(entries)
+
+
+def groups_of(files: list[TarFile]) -> Result[list[Group], str]:
+    mut groups: list[Group] = []
+    for file in files:
+        match own split_name(file.name):
+            case (str, str) as names:
+                key, extension = names
+                if groups.is_empty() or groups[-1].key != key:
+                    groups.append(Group(key=key, parts=[]))
+                last = len(groups) - 1
+                if groups[last].has(extension):
+                    return Result.Err("format")
+                groups[last].parts.append(
+                    Part(extension=extension, start=file.start, size=file.size)
+                )
+            case None:
+                pass
+    return Result.Ok(groups)
+
+
+def split_name(name: str) -> (str, str) | None:
+    """The key and the extension of a file, if it has both."""
+    mut folder = ""
+    mut last = name.clone()
+    match own name.rsplit_once("/"):
+        case (str, str) as parts:
+            before, after = parts
+            folder = before + "/"
+            last = after
+        case None:
+            pass
+    match own last.split_once("."):
+        case (str, str) as parts:
+            stem, extension = parts
+            if extension.byte_len() == 0:
+                return None
+            return (folder + stem, extension)
+        case None:
+            return None
+
+
+def read_group(data: list[uint8], group: Group, limit: int64) -> Result[Entry, str]:
+    """Makes a sample of the files with its key."""
+    if group.has("txt") == group.has("tok"):
+        return Result.Err("format")
+    mut prompt = ""
+    mut has_prompt = false
+    mut text = ""
+    mut ready = Tokens(prompt=0, ids=[])
+    for part in group.parts:
+        if part.extension == "txt":
+            match own str.from_bytes(part.bytes(data)):
+                case Result.Ok(found):
+                    text = found
+                case Result.Err(_):
+                    return Result.Err("format")
+        elif part.extension == "tok":
+            match own read_token_file(part.bytes(data), limit):
+                case Result.Ok(tokens):
+                    ready = tokens
+                case Result.Err(_):
+                    return Result.Err("format")
+        elif part.extension == "json":
+            mut fields: Fields = try parse_object(part.bytes(data))
+            if group.has("txt") and fields.has("prompt"):
+                prompt = try fields.text("prompt")
+                has_prompt = true
+    key = group.key.clone()
+    if group.has("tok"):
+        return Result.Ok(Entry(key=key, has_prompt=false, content=Content.Ready(ready)))
+    content = Content.Text(prompt, text)
+    return Result.Ok(Entry(key=key, has_prompt=has_prompt, content=content))

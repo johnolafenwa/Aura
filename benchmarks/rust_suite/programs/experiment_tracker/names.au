@@ -1,0 +1,26 @@
+# The names that several runs have between them, in ascending order.
+from tracker import Tracker
+
+
+public def parameter_names(tracker: Tracker, runs: list[int64]) -> list[str]:
+    mut seen = set[str]()
+    for run in runs:
+        for name in tracker.runs[run].parameters.keys():
+            seen.add(name.clone())
+    return sorted(seen)
+
+
+public def tag_names(tracker: Tracker, runs: list[int64]) -> list[str]:
+    mut seen = set[str]()
+    for run in runs:
+        for name in tracker.runs[run].tags.keys():
+            seen.add(name.clone())
+    return sorted(seen)
+
+
+public def metric_names(tracker: Tracker, runs: list[int64]) -> list[str]:
+    mut seen = set[str]()
+    for run in runs:
+        for name in tracker.runs[run].series.keys():
+            seen.add(name.clone())
+    return sorted(seen)

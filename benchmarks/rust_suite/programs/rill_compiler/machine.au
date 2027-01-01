@@ -1,0 +1,277 @@
+# Values below base belong to suspended callers. Call arguments already
+# lie in the first slots of the next frame. Return collapses the frame
+# to a single value and restores the caller's instruction pointer.
+import arithmetic
+import intrinsics
+from bytecode import Executable
+from bytecode import Routine
+from intrinsics import Builtin
+from opcodes import Op
+from syntax import Binary
+from syntax import Unary
+
+
+class Frame:
+    function: int64
+    next_pc: int64
+    base: int64
+    floor: int64
+    limit: int64
+
+
+class Machine:
+    words: list[int64]
+    callers: list[Frame]
+    function: int64
+    next_pc: int64
+    base: int64
+    floor: int64
+    limit: int64
+
+    def available(self) -> int64:
+        return self.words.len() - self.floor
+
+    def push(mut self, value: int64) -> Result[None, str]:
+        if self.words.len() >= self.limit:
+            return Result.Err("stack")
+        self.words.append(value)
+        return Result.Ok(None)
+
+    def take(mut self) -> Result[int64, str]:
+        if self.words.len() <= self.floor:
+            return Result.Err("stack")
+        return Result.Ok(self.words.pop())
+
+    def read(mut self, offset: int64) -> Result[None, str]:
+        if offset < 0 or offset >= self.floor - self.base:
+            return Result.Err("slot")
+        value = self.words[self.base + offset]
+        return self.push(value)
+
+    def write(mut self, offset: int64) -> Result[None, str]:
+        if offset < 0 or offset >= self.floor - self.base:
+            return Result.Err("slot")
+        value = try self.take()
+        self.words[self.base + offset] = value
+        return Result.Ok(None)
+
+    def save(mut self):
+        self.callers.append(
+            Frame(
+                function=self.function,
+                next_pc=self.next_pc,
+                base=self.base,
+                floor=self.floor,
+                limit=self.limit,
+            )
+        )
+
+    def enter(mut self, index: int64, routine: Routine) -> Result[None, str]:
+        if self.available() < routine.parameters:
+            return Result.Err("arity")
+        self.function = index
+        self.next_pc = 0
+        self.base = self.words.len() - routine.parameters
+        self.floor = self.base + routine.variables
+        self.limit = self.floor + routine.capacity
+        for _ in range(routine.parameters, routine.variables):
+            self.words.append(0)
+        return Result.Ok(None)
+
+    def invoke(mut self, program: Executable, index: int64) -> Result[None, str]:
+        if self.callers.len() >= 127:
+            return Result.Err("depth")
+        if index < 0 or index >= program.routines.len():
+            return Result.Err("unknown")
+        self.save()
+        return self.enter(index, program.routines[index])
+
+    def resume(mut self, value: int64) -> Result[None, str]:
+        if self.callers.is_empty():
+            return Result.Err("return")
+        while self.words.len() > self.base:
+            self.words.pop()
+        caller = self.callers.pop()
+        self.function = caller.function
+        self.next_pc = caller.next_pc
+        self.base = caller.base
+        self.floor = caller.floor
+        self.limit = caller.limit
+        return self.push(value)
+
+    def prefix(mut self, op: Unary) -> Result[None, str]:
+        value = try self.take()
+        return self.push(arithmetic.apply_prefix(op, value))
+
+    def pair(mut self, op: Binary) -> Result[int64, str]:
+        right = try self.take()
+        left = try self.take()
+        return arithmetic.evaluate(op, left, right)
+
+    def infix(mut self, op: Binary) -> Result[None, str]:
+        result_value = try self.pair(op)
+        return self.push(result_value)
+
+    def primitive(mut self, op: Builtin) -> Result[None, str]:
+        count = intrinsics.arity(op)
+        if self.available() < count:
+            return Result.Err("stack")
+        mut arguments: list[int64] = []
+        start = len(self.words) - count
+        for index in range(start, len(self.words)):
+            arguments.append(self.words[index])
+        for _ in range(count):
+            self.words.pop()
+        value = try intrinsics.evaluate(op, arguments)
+        return self.push(value)
+
+    def branch(mut self, target: int64, on_true: bool) -> Result[None, str]:
+        test = try self.take()
+        if (test != 0) == on_true:
+            self.next_pc = target
+        return Result.Ok(None)
+
+    def compare(mut self, op: Binary, target: int64) -> Result[None, str]:
+        test = try self.pair(op)
+        if test != 0:
+            self.next_pc = target
+        return Result.Ok(None)
+
+    def dispatch(
+        mut self,
+        program: Executable,
+        op: Op,
+        operand: int64,
+    ) -> Result[None, str]:
+        match op:
+            case Op.Constant:
+                return self.push(operand)
+            case Op.Read:
+                return self.read(operand)
+            case Op.Write:
+                return self.write(operand)
+            case Op.Negate:
+                return self.prefix(Unary.Negate)
+            case Op.Invert:
+                return self.prefix(Unary.Invert)
+            case Op.Identity:
+                return self.prefix(Unary.Positive)
+            case Op.Add:
+                return self.infix(Binary.Plus)
+            case Op.Sub:
+                return self.infix(Binary.Minus)
+            case Op.Mul:
+                return self.infix(Binary.Times)
+            case Op.Div:
+                return self.infix(Binary.Divide)
+            case Op.Rem:
+                return self.infix(Binary.Remainder)
+            case Op.Equal:
+                return self.infix(Binary.Same)
+            case Op.NotEqual:
+                return self.infix(Binary.Different)
+            case Op.Less:
+                return self.infix(Binary.Less)
+            case Op.Greater:
+                return self.infix(Binary.Greater)
+            case Op.AtMost:
+                return self.infix(Binary.AtMost)
+            case Op.AtLeast:
+                return self.infix(Binary.AtLeast)
+            case Op.And:
+                return self.infix(Binary.Both)
+            case Op.Or:
+                return self.infix(Binary.Either)
+            case Op.Jump:
+                self.next_pc = operand
+            case Op.TrueJump:
+                return self.branch(operand, true)
+            case Op.FalseJump:
+                return self.branch(operand, false)
+            case Op.EqualJump:
+                return self.compare(Binary.Same, operand)
+            case Op.NotEqualJump:
+                return self.compare(Binary.Different, operand)
+            case Op.LessJump:
+                return self.compare(Binary.Less, operand)
+            case Op.GreaterJump:
+                return self.compare(Binary.Greater, operand)
+            case Op.AtMostJump:
+                return self.compare(Binary.AtMost, operand)
+            case Op.AtLeastJump:
+                return self.compare(Binary.AtLeast, operand)
+            case Op.Call:
+                return self.invoke(program, operand)
+            case Op.Abs:
+                return self.primitive(Builtin.Abs)
+            case Op.Min:
+                return self.primitive(Builtin.Min)
+            case Op.Max:
+                return self.primitive(Builtin.Max)
+            case Op.Clamp:
+                return self.primitive(Builtin.Clamp)
+            case Op.Sign:
+                return self.primitive(Builtin.Sign)
+            case Op.Gcd:
+                return self.primitive(Builtin.Gcd)
+            case Op.Pow:
+                return self.primitive(Builtin.Pow)
+            case Op.Even:
+                return self.primitive(Builtin.Even)
+            case Op.Number:
+                return self.primitive(Builtin.Number)
+            case Op.PrintInteger:
+                value = try self.take()
+                print(value)
+            case Op.PrintBoolean:
+                value = try self.take()
+                print(value != 0)
+            case Op.Assert:
+                test = try self.take()
+                if test == 0:
+                    return Result.Err("assertion")
+            case Op.Return:
+                return Result.Err("return")
+        return Result.Ok(None)
+
+    def execute(mut self, program: Executable) -> Result[int64, str]:
+        while true:
+            pc = self.next_pc
+            index = self.function
+            if pc < 0 or pc >= program.routines[index].instructions.len():
+                return Result.Err("return")
+            op = program.routines[index].instructions[pc].op
+            operand = program.routines[index].instructions[pc].operand
+            self.next_pc += 1
+            if op == Op.Return:
+                if self.available() != 1:
+                    return Result.Err("stack")
+                value = try self.take()
+                if self.callers.is_empty():
+                    return Result.Ok(value)
+                try self.resume(value)
+            else:
+                try self.dispatch(program, op, operand)
+        return Result.Err("return")
+
+
+public def run(
+    program: Executable,
+    index: int64,
+    args: list[int64],
+) -> Result[int64, str]:
+    if index < 0 or index >= program.routines.len():
+        return Result.Err("unknown")
+    if args.len() != program.routines[index].parameters:
+        return Result.Err("arity")
+    mut vm = Machine(
+        words=[value for value in args],
+        callers=[],
+        function=index,
+        next_pc=0,
+        base=0,
+        floor=0,
+        limit=0,
+    )
+    try vm.enter(index, program.routines[index])
+    return vm.execute(program)

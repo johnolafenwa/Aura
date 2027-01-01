@@ -1,0 +1,22 @@
+# Yields pairs from a generator and unpacks them in the loop.
+import sys
+from iter import Generator
+
+
+def pairs(count: int64) -> Generator[(int64, float64)]:
+    mut seed = 7
+    for i in range(count):
+        seed = seed * 48271 % 2147483647
+        yield (i, (seed % 100).to_float())
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut total = 0.0
+    mut heavy = 0
+    for i, weight in pairs(n):
+        total += (i % 10).to_float() * weight
+        if weight > 90.0:
+            heavy += i
+    print(f"generator_of_tuples n={n} total={total:.1f} heavy={heavy}")

@@ -1,0 +1,228 @@
+# Research costs, prerequisite links and council policies.
+import goods
+
+public MINING: int64 = 0
+public MASONRY: int64 = 1
+public WEAVING: int64 = 2
+public MEDICINE: int64 = 3
+public TRADE: int64 = 4
+public GUARD: int64 = 5
+public STEAM: int64 = 6
+public LETTERS: int64 = 7
+public OPTICS: int64 = 8
+public IRRIGATION: int64 = 9
+public SANITATION: int64 = 10
+public CHARTER: int64 = 11
+public NAVIGATION: int64 = 12
+public ENGINEERING: int64 = 13
+public ACADEMY: int64 = 14
+
+public BALANCED: int64 = 0
+public GROWTH: int64 = 1
+public INDUSTRY: int64 = 2
+public WELFARE: int64 = 3
+public DEFENSE: int64 = 4
+public LEARNING: int64 = 5
+
+
+public class Discovery:
+    public name: str
+    public science: int64
+    public coins: int64
+    public prerequisite: int64
+    public supplies: goods.Parcel
+    public prestige: int64
+
+
+public class Policy:
+    public name: str
+    public tax: int64
+    public mood: int64
+    public defense: int64
+    public industry: int64
+    public education: int64
+    public migration: int64
+
+
+public def discoveries() -> list[Discovery]:
+    return [
+        Discovery(
+            name="mining",
+            science=16,
+            coins=9,
+            prerequisite=-1,
+            supplies=goods.Parcel(item=goods.WOOD, units=3),
+            prestige=2,
+        ),
+        Discovery(
+            name="masonry",
+            science=24,
+            coins=10,
+            prerequisite=MINING,
+            supplies=goods.Parcel(item=goods.STONE, units=4),
+            prestige=3,
+        ),
+        Discovery(
+            name="weaving",
+            science=22,
+            coins=9,
+            prerequisite=-1,
+            supplies=goods.Parcel(item=goods.FIBER, units=5),
+            prestige=2,
+        ),
+        Discovery(
+            name="medicine",
+            science=30,
+            coins=12,
+            prerequisite=-1,
+            supplies=goods.Parcel(item=goods.HERBS, units=6),
+            prestige=3,
+        ),
+        Discovery(
+            name="trade",
+            science=36,
+            coins=15,
+            prerequisite=-1,
+            supplies=goods.Parcel(item=goods.CLOTH, units=2),
+            prestige=4,
+        ),
+        Discovery(
+            name="guard",
+            science=42,
+            coins=16,
+            prerequisite=MINING,
+            supplies=goods.Parcel(item=goods.IRON, units=4),
+            prestige=5,
+        ),
+        Discovery(
+            name="steam",
+            science=56,
+            coins=24,
+            prerequisite=MASONRY,
+            supplies=goods.Parcel(item=goods.COAL, units=6),
+            prestige=5,
+        ),
+        Discovery(
+            name="letters",
+            science=40,
+            coins=18,
+            prerequisite=WEAVING,
+            supplies=goods.Parcel(item=goods.CLOTH, units=4),
+            prestige=4,
+        ),
+        Discovery(
+            name="optics",
+            science=64,
+            coins=25,
+            prerequisite=STEAM,
+            supplies=goods.Parcel(item=goods.GLASS, units=3),
+            prestige=6,
+        ),
+        Discovery(
+            name="irrigation",
+            science=60,
+            coins=20,
+            prerequisite=MASONRY,
+            supplies=goods.Parcel(item=goods.TOOLS, units=4),
+            prestige=5,
+        ),
+        Discovery(
+            name="sanitation",
+            science=54,
+            coins=20,
+            prerequisite=MEDICINE,
+            supplies=goods.Parcel(item=goods.TONIC, units=3),
+            prestige=6,
+        ),
+        Discovery(
+            name="charter",
+            science=82,
+            coins=30,
+            prerequisite=TRADE,
+            supplies=goods.Parcel(item=goods.BOOKS, units=3),
+            prestige=8,
+        ),
+        Discovery(
+            name="navigation",
+            science=76,
+            coins=26,
+            prerequisite=OPTICS,
+            supplies=goods.Parcel(item=goods.GLASS, units=4),
+            prestige=7,
+        ),
+        Discovery(
+            name="engineering",
+            science=96,
+            coins=30,
+            prerequisite=STEAM,
+            supplies=goods.Parcel(item=goods.BRICKS, units=8),
+            prestige=9,
+        ),
+        Discovery(
+            name="academy",
+            science=120,
+            coins=40,
+            prerequisite=LETTERS,
+            supplies=goods.Parcel(item=goods.BOOKS, units=5),
+            prestige=12,
+        ),
+    ]
+
+
+public def policies() -> list[Policy]:
+    return [
+        Policy(
+            name="balanced",
+            tax=6,
+            mood=0,
+            defense=0,
+            industry=0,
+            education=0,
+            migration=0,
+        ),
+        Policy(
+            name="growth",
+            tax=4,
+            mood=1,
+            defense=0,
+            industry=0,
+            education=0,
+            migration=2,
+        ),
+        Policy(
+            name="industry",
+            tax=7,
+            mood=-1,
+            defense=0,
+            industry=1,
+            education=0,
+            migration=0,
+        ),
+        Policy(
+            name="welfare",
+            tax=3,
+            mood=3,
+            defense=0,
+            industry=0,
+            education=0,
+            migration=1,
+        ),
+        Policy(
+            name="defense",
+            tax=7,
+            mood=-1,
+            defense=6,
+            industry=0,
+            education=0,
+            migration=0,
+        ),
+        Policy(
+            name="learning",
+            tax=5,
+            mood=0,
+            defense=0,
+            industry=0,
+            education=3,
+            migration=0,
+        ),
+    ]

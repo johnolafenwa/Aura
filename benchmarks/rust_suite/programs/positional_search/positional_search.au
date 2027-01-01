@@ -1,0 +1,63 @@
+# The script console and seeded client own an engine for the lifetime of
+# the invocation. Only explicit publication makes a change persistent.
+import commands
+import io
+import protocol
+import sys
+import workload
+
+
+class Script:
+    path: str
+    directory: str
+
+    def run(self) -> Result[None, io.Error]:
+        mut engine = try commands.start(self.directory, false)
+        return engine.script(self.path)
+
+
+class Benchmark:
+    count: int64
+    directory: str
+
+    def run(self) -> Result[None, io.Error]:
+        mut engine = try commands.start(self.directory, true)
+        line = try workload.run(engine, self.count)
+        print(line)
+        return Result.Ok(None)
+
+
+def parse(args: list[str]) -> Script | Benchmark | None:
+    if args.len() == 3 and args[0] == "script":
+        return Script(
+            path=args[1].clone(),
+            directory=args[2].clone(),
+        )
+    if args.len() == 2:
+        count = protocol.decimal(args[0])
+        if 1 <= count <= 100000:
+            return Benchmark(
+                count=count,
+                directory=args[1].clone(),
+            )
+    return None
+
+
+def outcome(result: Result[None, io.Error]) -> int32:
+    match result:
+        case Result.Ok(_):
+            return 0
+        case Result.Err(error):
+            eprint(error)
+            return 1
+
+
+def main() -> int32:
+    match own parse(sys.args()):
+        case Script as script:
+            return outcome(script.run())
+        case Benchmark as benchmark:
+            return outcome(benchmark.run())
+        case None:
+            eprint("usage: positional_search N DIR | script FILE DIR")
+            return 2

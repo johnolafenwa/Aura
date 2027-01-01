@@ -1,0 +1,259 @@
+# A collection with its points and indexes, and what each change does to it.
+# SPEC.md sections 4 and 5.
+import hnsw
+import ivf
+import points
+import postings
+import quantizer
+import values
+from faults import Fault
+from hnsw import Hnsw
+from ivf import Ivf
+from operations import Assignment
+from operations import Change
+from operations import IndexKind
+from points import Point
+from points import Points
+from postings import FieldIndex
+from quantizer import Quantizer
+from schema import Schema
+
+
+public class Collection:
+    public schema: Schema
+    public points: Points
+    # For each field its index, if it has one.
+    public indexes: list[FieldIndex | None]
+    public quantizer: Quantizer | None
+    public ivf: Ivf | None
+    public hnsw: Hnsw | None
+
+    public def dead(self) -> int64:
+        """The slots whose points are gone."""
+        return self.points.slots() - self.points.live()
+
+    # Checks. A change that passes can be logged and then made.
+
+    public def check(self, change: Change) -> Result[None, Fault]:
+        """Whether a change can be made to this collection."""
+        match change:
+            case Change.IndexField(field):
+                try self.check_field(field)
+                return error_if(self.indexes[field] is not None, Fault.Exists)
+            case Change.IndexHnsw(_):
+                return error_if(self.hnsw is not None, Fault.Exists)
+            case Change.IndexIvf(_):
+                return error_if(self.ivf is not None, Fault.Exists)
+            case Change.IndexQuantized:
+                return error_if(self.quantizer is not None, Fault.Exists)
+            case Change.DropIndex(kind):
+                return self.check_drop(kind)
+            case Change.Put(added):
+                for point in added:
+                    if len(point.vector) != self.schema.dim:
+                        return Result.Err(Fault.Dimension)
+                return Result.Ok(None)
+            case Change.Set(assignments, ids):
+                for assignment in assignments:
+                    try self.check_field(assignment.field)
+                    type = self.schema.fields[assignment.field].type
+                    if not values.fits(assignment.value, type):
+                        return Result.Err(Fault.Type)
+                return self.check_ids(ids)
+            case Change.Delete(ids):
+                return self.check_ids(ids)
+            case Change.Compact:
+                return Result.Ok(None)
+            case Change.Create(_) | Change.Drop:
+                return Result.Err(Fault.Exists)
+
+    def check_field(self, field: int64) -> Result[None, Fault]:
+        is_missing = field < 0 or field >= len(self.schema.fields)
+        return error_if(is_missing, Fault.NoField)
+
+    def check_drop(self, kind: IndexKind) -> Result[None, Fault]:
+        match kind:
+            case IndexKind.Field(field):
+                try self.check_field(field)
+                return error_if(self.indexes[field] is None, Fault.NoIndex)
+            case IndexKind.Hnsw:
+                return error_if(self.hnsw is None, Fault.NoIndex)
+            case IndexKind.Ivf:
+                return error_if(self.ivf is None, Fault.NoIndex)
+            case IndexKind.Quantized:
+                return error_if(self.quantizer is None, Fault.NoIndex)
+
+    def check_ids(self, ids: list[int64]) -> Result[None, Fault]:
+        for id in ids:
+            _ = try self.points.find(id)
+        return Result.Ok(None)
+
+    # Changes.
+
+    public def apply(mut self, change: Change):
+        """Makes a change that passes `check`."""
+        match change:
+            case Change.IndexField(field):
+                index = self.built_index(field)
+                self.indexes[field] = index
+            case Change.IndexHnsw(options):
+                self.hnsw = hnsw.build_hnsw(self.points, options)
+            case Change.IndexIvf(options):
+                self.ivf = ivf.build_ivf(self.points, options)
+            case Change.IndexQuantized:
+                self.quantizer = quantizer.build_quantizer(self.points)
+            case Change.DropIndex(kind):
+                self.drop_index(kind)
+            case Change.Put(added):
+                for point in added:
+                    self.put(point)
+            case Change.Set(assignments, ids):
+                self.set_fields(assignments, ids)
+            case Change.Delete(ids):
+                for id in ids:
+                    self.kill_id(id)
+            case Change.Compact:
+                self.compact()
+            case Change.Create(_) | Change.Drop:
+                pass
+
+    # Indexes.
+
+    public def built_index(self, field: int64) -> FieldIndex:
+        """An index of a field over the live points."""
+        mut index = postings.new_index(self.schema.fields[field].type)
+        for slot in self.points.live_slots():
+            postings.index_add(index, self.points.columns[field].value(slot), slot)
+        return index
+
+    def drop_index(mut self, kind: IndexKind):
+        match kind:
+            case IndexKind.Field(field):
+                self.indexes[field] = None
+            case IndexKind.Hnsw:
+                self.hnsw = None
+            case IndexKind.Ivf:
+                self.ivf = None
+            case IndexKind.Quantized:
+                self.quantizer = None
+
+    # Points.
+
+    def put(mut self, point: Point):
+        """Adds a point. A live one with its id dies first."""
+        if len(point.vector) != self.points.vectors.dim:
+            # Not after `check`, but the proof of `add` needs to know.
+            return
+        self.kill_id(point.id)
+        slot = self.points.slots()
+        self.points.add(point)
+        for field in range(len(self.indexes)):
+            self.index_value(field, slot)
+        if self.quantizer is not None:
+            self.quantizer.add(point.vector)
+        if self.ivf is not None:
+            self.ivf.add(self.points, slot)
+        if self.hnsw is not None:
+            self.hnsw.add(self.points, slot)
+
+    def kill_id(mut self, id: int64):
+        """Makes the slot of a live point dead, if there is one with this id.
+        It stays in the HNSW index and in the quantizer."""
+        slot = match self.points.places.get(id):
+            case Lookup.Found(place): place
+            case Lookup.Missing: -1
+        if slot < 0:
+            return
+        for field in range(len(self.indexes)):
+            self.unindex_value(field, slot)
+        if self.ivf is not None:
+            self.ivf.remove(self.points, slot)
+        self.points.kill(slot)
+
+    def index_value(mut self, field: int64, slot: int64):
+        """Adds a slot to the index of a field, if there is one."""
+        if self.indexes[field] is None:
+            return
+        value = self.points.columns[field].value(slot)
+        match mut self.indexes[field]:
+            case FieldIndex as index:
+                postings.index_add(index, value, slot)
+            case None:
+                pass
+
+    def unindex_value(mut self, field: int64, slot: int64):
+        """Undoes `index_value`."""
+        if self.indexes[field] is None:
+            return
+        value = self.points.columns[field].value(slot)
+        match mut self.indexes[field]:
+            case FieldIndex as index:
+                postings.index_remove(index, value, slot)
+            case None:
+                pass
+
+    def set_fields(mut self, assignments: list[Assignment], ids: list[int64]):
+        """Changes some fields of live points."""
+        for id in ids:
+            match self.points.places.get(id):
+                case Lookup.Found(slot):
+                    for assignment in assignments:
+                        self.set_value(assignment, slot)
+                case Lookup.Missing:
+                    pass
+
+    def set_value(mut self, assignment: Assignment, slot: int64):
+        field = assignment.field
+        self.unindex_value(field, slot)
+        self.points.columns[field].put(slot, assignment.value)
+        self.index_value(field, slot)
+
+    public def compact(mut self):
+        """Moves the live points together in the order of their ids and builds
+        all indexes again."""
+        mut kept = points.new_points(self.schema)
+        for id in sorted(self.points.places.keys()):
+            match self.points.places.get(id):
+                case Lookup.Found(slot):
+                    point = self.points.point(slot)
+                    # Always so, but the proof of `add` needs to know.
+                    if len(point.vector) == kept.vectors.dim:
+                        kept.add(point)
+                case Lookup.Missing:
+                    pass
+        self.points = kept
+        for field in range(len(self.indexes)):
+            if self.indexes[field] is not None:
+                index = self.built_index(field)
+                self.indexes[field] = index
+        if self.quantizer is not None:
+            self.quantizer = quantizer.build_quantizer(self.points)
+        if self.ivf is not None:
+            options = self.ivf.options
+            self.ivf = ivf.build_ivf(self.points, options)
+        if self.hnsw is not None:
+            options = self.hnsw.options
+            self.hnsw = hnsw.build_hnsw(self.points, options)
+
+
+def error_if(is_wrong: bool, fault: Fault) -> Result[None, Fault]:
+    ensures result.is_err() == is_wrong
+    if is_wrong:
+        return Result.Err(fault)
+    return Result.Ok(None)
+
+
+public def new_collection(schema: own Schema) -> Collection:
+    """A collection without points and indexes."""
+    empty = points.new_points(schema)
+    mut indexes: list[FieldIndex | None] = []
+    for _ in range(len(schema.fields)):
+        indexes.append(None)
+    return Collection(
+        schema=schema,
+        points=empty,
+        indexes=indexes,
+        quantizer=None,
+        ivf=None,
+        hnsw=None,
+    )

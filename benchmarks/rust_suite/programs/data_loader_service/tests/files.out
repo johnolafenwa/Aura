@@ -1,0 +1,241 @@
+> write a.txt one\ntwo\t\\three\x00\xff
+16 a89ba21f
+> crc a.txt
+16 a89ba21f
+> flip a.txt 0 32
+16 bfa4d962
+> cut a.txt 3
+3 4221c011
+> cut a.txt 99
+3 4221c011
+> write empty.txt 
+0 00000000
+> crc empty.txt
+0 00000000
+> write a.txt bad\q
+error: usage write
+> write a.txt bad\x1
+error: usage write
+> crc none.txt
+error: io none.txt
+> flip a.txt 3 1
+error: usage flip
+> flip a.txt 1 256
+error: usage flip
+> flip a.txt x 1
+error: usage flip
+> remove a.txt
+> remove a.txt
+error: io a.txt
+> write none/a.txt x
+error: io none/a.txt
+> crc
+error: usage crc
+> bogus
+error: usage bogus
+> bogus 1 2
+error: usage bogus
+> vocab v.txt 4242 1200
+1200 5b4f98ae
+> vocab small.txt 7 300
+300 5127595f
+> vocab bytes.txt 7 256
+256 1525c2dd
+> vocab big.txt 9 65000
+1514 cd6f2f00
+> vocab x.txt 0 300
+error: usage vocab
+> vocab x.txt 1 255
+error: usage vocab
+> encode v.txt Doucitrém laigén naidiwél castél wai\ntin
+68 111 117 266 382 109 471 649 1139 597 10 413
+> encode v.txt 
+
+> encode bytes.txt Aé\x00
+65 195 169 0
+> encode v.txt \xff
+error: usage encode
+> decode v.txt 68 111 1000 256 257 700 1200 1201 99999
+"Do fétbabetrenis"
+> decode v.txt 195 169 195 40 240 159 152 128 240 159 152 34 92 10
+"é�(😀���\"\\\n"
+> decode v.txt
+""
+> decode bytes.txt 1x
+error: usage decode
+> encode none.txt x
+error: io none.txt
+> crc small.txt
+1500 5127595f
+> cut small.txt 2000
+1500 5127595f
+> encode small.txt x
+120
+> vocab small.txt 7 300
+300 5127595f
+> flip small.txt 0 1
+1500 8218e8d6
+> encode small.txt x
+error: vocab small.txt
+> write tiny.txt QQ==\n
+5 166eaec2
+> encode tiny.txt x
+error: vocab tiny.txt
+> write good.jsonl {"id":"a","text":"wai tin"}\n{"text":"x","prompt":"why?","more":[1,{"a":null}]}\n {"text":"\\u00e9\\ud83d\\ude00","text":"second"} \n{"prompt":"","text":""}
+150 e32588e1
+> samples jsonl good.jsonl v.txt
+a 0 2
+1 4 5
+2 0 4
+3 0 0
+> samples tar good.jsonl v.txt
+error: shard good.jsonl: truncated
+> samples text good.jsonl v.txt
+error: usage samples
+> samples jsonl empty.txt v.txt
+> write bad.jsonl {"text":"x"}\n\n
+14 917ed5b3
+> samples jsonl bad.jsonl v.txt
+error: shard bad.jsonl: format
+> write bad.jsonl {"id":1,"text":"x"}
+19 19e83902
+> samples jsonl bad.jsonl v.txt
+error: shard bad.jsonl: format
+> write bad.jsonl {"id":"1","text":"x","prompt":null}
+35 80048c4f
+> samples jsonl bad.jsonl v.txt
+error: shard bad.jsonl: format
+> write bad.jsonl {"id":"1"}
+10 f618c8f3
+> samples jsonl bad.jsonl v.txt
+error: shard bad.jsonl: format
+> write bad.jsonl {"id":"1","text":"x",}
+22 7c7efb0b
+> samples jsonl bad.jsonl v.txt
+error: shard bad.jsonl: format
+> write bad.jsonl {"text":"\xff"}
+12 e2695674
+> samples jsonl bad.jsonl v.txt
+error: shard bad.jsonl: format
+> write bad.jsonl {"text":"\\ud800"}
+17 2526417f
+> samples jsonl bad.jsonl v.txt
+error: shard bad.jsonl: format
+> write bad.jsonl [1]
+3 4c2f32b8
+> samples jsonl bad.jsonl v.txt
+error: shard bad.jsonl: format
+> make books jsonl prose 11 3 4
+3 12 7b8a4fb2
+> manifest books.json
+books jsonl 3 12
+books-00000.jsonl 1385 a1abede6 4
+books-00001.jsonl 1758 79d2ca49 4
+books-00002.jsonl 1120 cf7ae3bc 4
+> samples jsonl books-00001.jsonl v.txt
+books-000004 0 152
+books-000005 0 53
+books-000006 0 168
+books-000007 0 56
+> make chat tar chat 12 2 3
+2 6 5438fa2a
+> manifest chat.json
+chat tar 2 6
+chat-00000.tar 7168 e3c90aa5 3
+chat-00001.tar 7168 0d87fe0f 3
+> entries chat-00000.tar
+216 0ec87a8d chat-000000.txt
+71 533ec062 chat-000000.json
+61 af40f2ab chat-000001.txt
+50 820e7821 chat-000001.json
+35 d76c25e0 chat-000002.txt
+66 f3be2212 chat-000002.json
+> samples tar chat-00001.tar v.txt
+chat-000003 12 82
+chat-000004 10 49
+chat-000005 18 73
+> make code tok code 13 2 3 v.txt
+2 6 90828338
+> entries code-00001.tar
+86 d1b47591 code-000003.tok
+114 343fe13e code-000004.tok
+93 9b48029c code-000005.tok
+> samples tar code-00001.tar v.txt
+code-000003 0 60
+code-000004 0 82
+code-000005 0 66
+> verify code.json v.txt
+code-00000.tar ok
+code-00001.tar ok
+2 good, 0 bad
+> verify books.json v.txt
+books-00000.jsonl ok
+books-00001.jsonl ok
+books-00002.jsonl ok
+3 good, 0 bad
+> make code tok code 13 2 3
+error: usage make
+> make books jsonl prose 11 3 4 v.txt
+error: usage make
+> make bad/name jsonl prose 11 3 4
+error: usage make
+> make books jsonl verse 11 3 4
+error: usage make
+> make books jsonl prose 11 0 4
+error: usage make
+> make lost tok code 13 2 3 none.txt
+error: io none.txt
+> shard mine tar 2 good.jsonl
+2 4 555b9828
+> manifest mine.json
+mine tar 2 4
+mine-00000.tar 4096 0b7a4370 2
+mine-00001.tar 3584 24e7cf37 2
+> entries mine-00000.tar
+7 0ed60b1b a.txt
+1 8cdc1683 1.txt
+17 f4a607d8 1.json
+> entries mine-00001.tar
+6 b61f1169 2.txt
+0 00000000 3.txt
+13 886a1ef9 3.json
+> samples tar mine-00000.tar v.txt
+a 0 2
+1 4 5
+> shard mine jsonl 3 good.jsonl
+2 4 ff502997
+> crc mine-00000.jsonl
+127 2032f635
+> crc mine-00001.jsonl
+24 f4546cee
+> shard mine tok 9 good.jsonl v.txt
+1 4 609c47d7
+> samples tar mine-00000.tar v.txt
+a 0 2
+1 4 5
+2 0 4
+3 0 0
+> shard mine jsonl 3 bad.jsonl
+error: shard bad.jsonl: format
+> shard mine jsonl 3 empty.txt
+error: shard empty.txt: samples
+> shard mine jsonl 3 none.jsonl
+error: io none.jsonl
+> shard mine jsonl 0 good.jsonl
+error: usage shard
+> write long.jsonl {"id":"a-very-long-name-that-goes-on-and-on-and-on-and-on-and-on-and-on-and-on-and-on-and-on-and-on-and-on-and-on/é","text":"long"}\n
+133 ebd9da17
+> shard long tar 1 long.jsonl
+1 1 6575480b
+> entries long-00000.tar
+4 3b97a968 a-very-long-name-that-goes-on-and-on-and-on-and-on-and-on-and-on-and-on-and-on-and-on-and-on-and-on-and-on___.txt
+> samples tar long-00000.tar v.txt
+a-very-long-name-that-goes-on-and-on-and-on-and-on-and-on-and-on-and-on-and-on-and-on-and-on-and-on-and-on___ 0 2
+> write crlf.txt AA==\nAQ==\nAg==\nAw==\nBA==\nBQ==\nBg==\nBw==\nCA==\nCQ==\nCg==\nCw==\nDA==\nDQ==\nDg==\nDw==\nEA==\nEQ==\nEg==\nEw==\nFA==\nFQ==\nFg==\nFw==\nGA==\nGQ==\nGg==\nGw==\nHA==\nHQ==\nHg==\nHw==\nIA==\nIQ==\nIg==\nIw==\nJA==\nJQ==\nJg==\nJw==\nKA==\nKQ==\nKg==\nKw==\nLA==\nLQ==\nLg==\nLw==\nMA==\nMQ==\nMg==\nMw==\nNA==\nNQ==\nNg==\nNw==\nOA==\nOQ==\nOg==\nOw==\nPA==\nPQ==\nPg==\nPw==\nQA==\nQQ==\nQg==\nQw==\nRA==\nRQ==\nRg==\nRw==\nSA==\nSQ==\nSg==\nSw==\nTA==\nTQ==\nTg==\nTw==\nUA==\nUQ==\nUg==\nUw==\nVA==\nVQ==\nVg==\nVw==\nWA==\nWQ==\nWg==\nWw==\nXA==\nXQ==\nXg==\nXw==\nYA==\nYQ==\nYg==\nYw==\nZA==\nZQ==\nZg==\nZw==\naA==\naQ==\nag==\naw==\nbA==\nbQ==\nbg==\nbw==\ncA==\ncQ==\ncg==\ncw==\ndA==\ndQ==\ndg==\ndw==\neA==\neQ==\neg==\new==\nfA==\nfQ==\nfg==\nfw==\ngA==\ngQ==\ngg==\ngw==\nhA==\nhQ==\nhg==\nhw==\niA==\niQ==\nig==\niw==\njA==\njQ==\njg==\njw==\nkA==\nkQ==\nkg==\nkw==\nlA==\nlQ==\nlg==\nlw==\nmA==\nmQ==\nmg==\nmw==\nnA==\nnQ==\nng==\nnw==\noA==\noQ==\nog==\now==\npA==\npQ==\npg==\npw==\nqA==\nqQ==\nqg==\nqw==\nrA==\nrQ==\nrg==\nrw==\nsA==\nsQ==\nsg==\nsw==\ntA==\ntQ==\ntg==\ntw==\nuA==\nuQ==\nug==\nuw==\nvA==\nvQ==\nvg==\nvw==\nwA==\nwQ==\nwg==\nww==\nxA==\nxQ==\nxg==\nxw==\nyA==\nyQ==\nyg==\nyw==\nzA==\nzQ==\nzg==\nzw==\n0A==\n0Q==\n0g==\n0w==\n1A==\n1Q==\n1g==\n1w==\n2A==\n2Q==\n2g==\n2w==\n3A==\n3Q==\n3g==\n3w==\n4A==\n4Q==\n4g==\n4w==\n5A==\n5Q==\n5g==\n5w==\n6A==\n6Q==\n6g==\n6w==\n7A==\n7Q==\n7g==\n7w==\n8A==\n8Q==\n8g==\n8w==\n9A==\n9Q==\n9g==\n9w==\n+A==\n+Q==\n+g==\n+w==\n/A==\n/Q==\n/g==\n/w==\nd2Fp\x0d\n
+1286 f6c77536
+> encode crlf.txt wai
+error: vocab crlf.txt
+> write crlf.txt AA==\nAQ==\nAg==\nAw==\nBA==\nBQ==\nBg==\nBw==\nCA==\nCQ==\nCg==\nCw==\nDA==\nDQ==\nDg==\nDw==\nEA==\nEQ==\nEg==\nEw==\nFA==\nFQ==\nFg==\nFw==\nGA==\nGQ==\nGg==\nGw==\nHA==\nHQ==\nHg==\nHw==\nIA==\nIQ==\nIg==\nIw==\nJA==\nJQ==\nJg==\nJw==\nKA==\nKQ==\nKg==\nKw==\nLA==\nLQ==\nLg==\nLw==\nMA==\nMQ==\nMg==\nMw==\nNA==\nNQ==\nNg==\nNw==\nOA==\nOQ==\nOg==\nOw==\nPA==\nPQ==\nPg==\nPw==\nQA==\nQQ==\nQg==\nQw==\nRA==\nRQ==\nRg==\nRw==\nSA==\nSQ==\nSg==\nSw==\nTA==\nTQ==\nTg==\nTw==\nUA==\nUQ==\nUg==\nUw==\nVA==\nVQ==\nVg==\nVw==\nWA==\nWQ==\nWg==\nWw==\nXA==\nXQ==\nXg==\nXw==\nYA==\nYQ==\nYg==\nYw==\nZA==\nZQ==\nZg==\nZw==\naA==\naQ==\nag==\naw==\nbA==\nbQ==\nbg==\nbw==\ncA==\ncQ==\ncg==\ncw==\ndA==\ndQ==\ndg==\ndw==\neA==\neQ==\neg==\new==\nfA==\nfQ==\nfg==\nfw==\ngA==\ngQ==\ngg==\ngw==\nhA==\nhQ==\nhg==\nhw==\niA==\niQ==\nig==\niw==\njA==\njQ==\njg==\njw==\nkA==\nkQ==\nkg==\nkw==\nlA==\nlQ==\nlg==\nlw==\nmA==\nmQ==\nmg==\nmw==\nnA==\nnQ==\nng==\nnw==\noA==\noQ==\nog==\now==\npA==\npQ==\npg==\npw==\nqA==\nqQ==\nqg==\nqw==\nrA==\nrQ==\nrg==\nrw==\nsA==\nsQ==\nsg==\nsw==\ntA==\ntQ==\ntg==\ntw==\nuA==\nuQ==\nug==\nuw==\nvA==\nvQ==\nvg==\nvw==\nwA==\nwQ==\nwg==\nww==\nxA==\nxQ==\nxg==\nxw==\nyA==\nyQ==\nyg==\nyw==\nzA==\nzQ==\nzg==\nzw==\n0A==\n0Q==\n0g==\n0w==\n1A==\n1Q==\n1g==\n1w==\n2A==\n2Q==\n2g==\n2w==\n3A==\n3Q==\n3g==\n3w==\n4A==\n4Q==\n4g==\n4w==\n5A==\n5Q==\n5g==\n5w==\n6A==\n6Q==\n6g==\n6w==\n7A==\n7Q==\n7g==\n7w==\n8A==\n8Q==\n8g==\n8w==\n9A==\n9Q==\n9g==\n9w==\n+A==\n+Q==\n+g==\n+w==\n/A==\n/Q==\n/g==\n/w==\nd2Fp\n
+1285 ef5d885a
+> encode crlf.txt wai
+256

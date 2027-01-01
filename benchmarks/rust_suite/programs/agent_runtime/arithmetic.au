@@ -1,0 +1,166 @@
+# The arithmetic of expressions, SPEC.md section 5.
+from faults import Problem
+from faults import expression_problem
+from faults import type_problem
+from syntax import Operator
+from values import Value
+from values import rounded
+
+LEAST: int64 = -9223372036854775808
+MOST: int64 = 9223372036854775807
+
+
+def overflow() -> Problem:
+    return expression_problem("overflow")
+
+
+def float_value(number: float64) -> Result[Value, Problem]:
+    found = rounded(number)
+    if found is None:
+        return Result.Err(overflow())
+    return Result.Ok(Value.Float(found))
+
+
+def int_value(number: int64 | None) -> Result[Value, Problem]:
+    if number is None:
+        return Result.Err(overflow())
+    return Result.Ok(Value.Int(number))
+
+
+# Ints. None stands for a result that does not fit.
+
+
+public def sum_of(left: int64, right: int64) -> int64 | None:
+    ensures result is None or result == left + right
+    if right >= 0 and left > MOST - right:
+        return None
+    if right < 0 and left < LEAST - right:
+        return None
+    return left + right
+
+
+def difference_of(left: int64, right: int64) -> int64 | None:
+    ensures result is None or result == left - right
+    if right >= 0 and left < LEAST + right:
+        return None
+    if right < 0 and left > MOST + right:
+        return None
+    return left - right
+
+
+def product_of(left: int64, right: int64) -> int64 | None:
+    wide = (left as int128) * (right as int128)
+    if wide < (LEAST as int128) or wide > (MOST as int128):
+        return None
+    return wide as int64
+
+
+def quotient_of(left: int64, right: int64) -> int64 | None:
+    """The floor of the quotient."""
+    requires right != 0
+    if left == LEAST and right == -1:
+        return None
+    return left // right
+
+
+def remainder_of(left: int64, right: int64) -> int64:
+    """What is left, with the sign of the right side."""
+    requires right != 0
+    if right == -1:
+        return 0
+    return left % right
+
+
+# Values.
+
+
+public def add(left: Value, right: Value) -> Result[Value, Problem]:
+    """`+` of two numbers, two texts or two lists."""
+    match left:
+        case Value.Text(a):
+            return match right:
+                case Value.Text(b): Result.Ok(Value.Text(a + b))
+                case _: Result.Err(type_problem())
+        case Value.List(a):
+            return match right:
+                case Value.List(b): Result.Ok(Value.List(a + b))
+                case _: Result.Err(type_problem())
+        case _:
+            return calculate(Operator.Add, left, right)
+
+
+public def negate(value: Value) -> Result[Value, Problem]:
+    match value:
+        case Value.Int(number):
+            if number == LEAST:
+                return Result.Err(overflow())
+            return Result.Ok(Value.Int(-number))
+        case Value.Float(number):
+            return float_value(-number)
+        case _:
+            return Result.Err(type_problem())
+
+
+public def calculate(
+    operator: Operator,
+    left: Value,
+    right: Value,
+) -> Result[Value, Problem]:
+    """An operator between two numbers."""
+    match left:
+        case Value.Int(a):
+            match right:
+                case Value.Int(b):
+                    return with_ints(operator, a, b)
+                case Value.Float(b):
+                    return with_floats(operator, a.to_float(), b)
+                case _:
+                    return Result.Err(type_problem())
+        case Value.Float(a):
+            match right:
+                case Value.Int(b):
+                    return with_floats(operator, a, b.to_float())
+                case Value.Float(b):
+                    return with_floats(operator, a, b)
+                case _:
+                    return Result.Err(type_problem())
+        case _:
+            return Result.Err(type_problem())
+
+
+def with_ints(operator: Operator, left: int64, right: int64) -> Result[Value, Problem]:
+    match operator:
+        case Operator.Add:
+            return int_value(sum_of(left, right))
+        case Operator.Subtract:
+            return int_value(difference_of(left, right))
+        case Operator.Multiply:
+            return int_value(product_of(left, right))
+        case Operator.Divide:
+            if right == 0:
+                return Result.Err(expression_problem("divide"))
+            return int_value(quotient_of(left, right))
+        case Operator.Remainder:
+            if right == 0:
+                return Result.Err(expression_problem("divide"))
+            return Result.Ok(Value.Int(remainder_of(left, right)))
+
+
+def with_floats(
+    operator: Operator,
+    left: float64,
+    right: float64,
+) -> Result[Value, Problem]:
+    match operator:
+        case Operator.Add:
+            return float_value(left + right)
+        case Operator.Subtract:
+            return float_value(left - right)
+        case Operator.Multiply:
+            return float_value(left * right)
+        case Operator.Divide:
+            if right == 0.0:
+                return Result.Err(expression_problem("divide"))
+            return float_value(left / right)
+        case Operator.Remainder:
+            return Result.Err(type_problem())

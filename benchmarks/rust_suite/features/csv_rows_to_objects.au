@@ -1,0 +1,39 @@
+# Reads CSV text into objects and groups them.
+import csv
+import sys
+
+
+class Sale:
+    city: str
+    units: int64
+    price: float64
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    lines = [f"city{i % 20},{i % 7},{(i % 100).to_float() / 4.0}" for i in range(n)]
+    text = "\n".join(lines)
+    mut sales: list[Sale] = []
+    match own csv.parse(text):
+        case Result.Ok(rows):
+            for row in rows:
+                sales.append(
+                    Sale(
+                        city=row[0].clone(),
+                        units=parse_int64(row[1]).unwrap_or(0),
+                        price=parse_float64(row[2]).unwrap_or(0.0),
+                    )
+                )
+        case Result.Err(_):
+            print("bad text")
+    mut by_city: dict[str, float64] = {}
+    for sale in sales:
+        spent = sale.units.to_float() * sale.price
+        if sale.city in by_city:
+            by_city[sale.city] += spent
+        else:
+            by_city[sale.city.clone()] = spent
+    print(
+        f"csv_rows_to_objects n={n} rows={len(sales)} cities={len(by_city)} first={by_city['city0']:.2f}"
+    )

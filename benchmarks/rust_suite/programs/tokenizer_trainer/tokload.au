@@ -1,0 +1,528 @@
+# Reads a tokenizer.json and checks it in the order of SPEC.md section 9:
+# `format` for a file that is not a tokenizer, `unsupported` for one that
+# needs what this program does not do.
+from bytelevel import ByteChars, new_byte_chars
+from faults import Fault
+from jsontext import Json, parse_json
+from pretokenize import PATTERN
+from specials import is_special_name, MAX_SPECIALS
+from vocabulary import Vocabulary, pair_key, rank_table
+
+public MISSING: int64 = 0
+public NULL: int64 = 1
+public FALSE: int64 = 2
+public TRUE: int64 = 3
+public TEXT: int64 = 4
+public INTEGER: int64 = 5
+public OTHER: int64 = 6
+
+
+public def kind_of(value: Json) -> int64:
+    ensures 1 <= result and result <= 6
+    match value:
+        case Json.Null:
+            return NULL
+        case Json.Bool(flag):
+            if flag:
+                return TRUE
+            return FALSE
+        case Json.Text(_):
+            return TEXT
+        case Json.Integer(_):
+            return INTEGER
+        case _:
+            return OTHER
+
+
+public def member_kind(fields: dict[str, Json], key: str) -> int64:
+    """What kind of value a member has, or MISSING."""
+    ensures 0 <= result and result <= 6
+    match fields.lookup(key):
+        case Lookup.Found(value):
+            return kind_of(value)
+        case Lookup.Missing:
+            return MISSING
+
+
+public def member_text(fields: dict[str, Json], key: str) -> str | None:
+    match fields.lookup(key):
+        case Lookup.Found(value):
+            match value:
+                case Json.Text(text):
+                    return text.clone()
+                case _:
+                    return None
+        case Lookup.Missing:
+            return None
+
+
+public def member_integer(fields: dict[str, Json], key: str) -> int64 | None:
+    match fields.lookup(key):
+        case Lookup.Found(value):
+            match value:
+                case Json.Integer(number):
+                    return number
+                case _:
+                    return None
+        case Lookup.Missing:
+            return None
+
+
+public def missing_or(fields: dict[str, Json], key: str, allowed: int64) -> bool:
+    kind = member_kind(fields, key)
+    return kind == MISSING or kind == allowed
+
+
+public def has_type(fields: dict[str, Json], name: str) -> bool:
+    match member_text(fields, "type"):
+        case str as found:
+            return found == name
+        case None:
+            return false
+
+
+def model_options_supported(model: dict[str, Json]) -> bool:
+    """Check 3."""
+    if not missing_or(model, "dropout", NULL) or not missing_or(
+        model,
+        "unk_token",
+        NULL,
+    ):
+        return false
+    for key in ["continuing_subword_prefix", "end_of_word_suffix"]:
+        kind = member_kind(model, key)
+        if kind != MISSING and kind != NULL:
+            match member_text(model, key):
+                case str as text:
+                    if text != "":
+                        return false
+                case None:
+                    return false
+    return missing_or(model, "byte_fallback", FALSE) and missing_or(
+        model,
+        "ignore_merges",
+        FALSE,
+    )
+
+
+def pattern_supported(split: dict[str, Json]) -> bool:
+    """The `pattern` of a split: `Regex` is the expression, as a string or as
+    an object with it under `pattern`."""
+    match split.lookup("pattern"):
+        case Lookup.Found(pattern):
+            match pattern:
+                case Json.Object(inner):
+                    match member_text(inner, "Regex"):
+                        case str as text:
+                            return text == PATTERN
+                        case None:
+                            pass
+                    match inner.lookup("Regex"):
+                        case Lookup.Found(regex):
+                            match regex:
+                                case Json.Object(parts):
+                                    match member_text(parts, "pattern"):
+                                        case str as text:
+                                            return text == PATTERN
+                                        case None:
+                                            return false
+                                case _:
+                                    return false
+                        case Lookup.Missing:
+                            return false
+                case _:
+                    return false
+        case Lookup.Missing:
+            return false
+
+
+def is_split(value: Json) -> bool:
+    match value:
+        case Json.Object(split):
+            if not has_type(split, "Split"):
+                return false
+            match member_text(split, "behavior"):
+                case str as behavior:
+                    if behavior != "Isolated":
+                        return false
+                case None:
+                    return false
+            return missing_or(split, "invert", FALSE) and pattern_supported(split)
+        case _:
+            return false
+
+
+def is_byte_level(value: Json) -> bool:
+    match value:
+        case Json.Object(level):
+            return has_type(level, "ByteLevel") and missing_or(
+                level,
+                "add_prefix_space",
+                FALSE,
+            ) and member_kind(level, "use_regex") == FALSE
+        case _:
+            return false
+
+
+def pre_tokenizer_supported(root: dict[str, Json], model: dict[str, Json]) -> bool:
+    """Check 5."""
+    match root.lookup("pre_tokenizer"):
+        case Lookup.Found(value):
+            match value:
+                case Json.Object(sequence):
+                    if not has_type(sequence, "Sequence"):
+                        return false
+                    match sequence.lookup("pretokenizers"):
+                        case Lookup.Found(list_value):
+                            match list_value:
+                                case Json.List(steps):
+                                    if len(steps) == 1:
+                                        return is_split(steps[0]) and member_kind(
+                                            model,
+                                            "byte_level",
+                                        ) == TRUE
+                                    if len(steps) == 2:
+                                        return is_split(steps[0]) and is_byte_level(
+                                            steps[1]
+                                        )
+                                    return false
+                                case _:
+                                    return false
+                        case Lookup.Missing:
+                            return false
+                case _:
+                    return false
+        case Lookup.Missing:
+            return false
+
+
+def decoder_supported(root: dict[str, Json]) -> bool:
+    """Check 6."""
+    match root.lookup("decoder"):
+        case Lookup.Found(value):
+            match value:
+                case Json.Object(decoder):
+                    return has_type(decoder, "ByteLevel")
+                case _:
+                    return false
+        case Lookup.Missing:
+            return false
+
+
+public class Names:
+    """The vocabulary of a file: each key's id, and the keys by id."""
+    public ids: dict[str, int64]
+    public keys: list[str]
+
+
+def read_vocab(model: dict[str, Json]) -> Result[Names, Fault]:
+    """Check 7: the ids are 0 to n - 1, each once."""
+    match model.lookup("vocab"):
+        case Lookup.Found(value):
+            match value:
+                case Json.Object(members):
+                    size = len(members)
+                    mut keys: list[str] = []
+                    for _ in range(size):
+                        keys.append("")
+                    mut taken: list[bool] = []
+                    for _ in range(size):
+                        taken.append(false)
+                    mut ids: dict[str, int64] = {}
+                    for key, id_value in members.items():
+                        match id_value:
+                            case Json.Integer(id):
+                                if id < 0 or id >= size or id >= len(taken) or taken[
+                                    id
+                                ]:
+                                    return Result.Err(Fault.Format)
+                                taken[id] = true
+                                keys[id] = key.clone()
+                                ids[key.clone()] = id
+                            case _:
+                                return Result.Err(Fault.Format)
+                    return Result.Ok(Names(ids=ids, keys=keys))
+                case _:
+                    return Result.Err(Fault.Format)
+        case Lookup.Missing:
+            return Result.Err(Fault.Format)
+
+
+public class Added:
+    public names: list[list[uint8]]
+    public ids: list[int64]
+
+
+def read_added(root: dict[str, Json], names: Names) -> Result[Added, Fault]:
+    """Check 8, an element at a time."""
+    mut found = Added(names=[], ids=[])
+    match root.lookup("added_tokens"):
+        case Lookup.Found(value):
+            match value:
+                case Json.List(items):
+                    for item in items:
+                        match item:
+                            case Json.Object(token):
+                                try check_added(token, names, found)
+                            case _:
+                                return Result.Err(Fault.Format)
+                case _:
+                    return Result.Err(Fault.Format)
+        case Lookup.Missing:
+            pass
+    if len(found.ids) > MAX_SPECIALS:
+        return Result.Err(Fault.Unsupported)
+    return Result.Ok(found)
+
+
+def check_added(
+    token: dict[str, Json],
+    names: Names,
+    found: mut Added,
+) -> Result[None, Fault]:
+    match member_integer(token, "id"):
+        case int64 as id:
+            match member_text(token, "content"):
+                case str as content:
+                    if member_kind(token, "special") != TRUE or not is_special_name(
+                        content.to_bytes()
+                    ):
+                        return Result.Err(Fault.Unsupported)
+                    for key in ["single_word", "lstrip", "rstrip", "normalized"]:
+                        if not missing_or(token, key, FALSE):
+                            return Result.Err(Fault.Unsupported)
+                    match names.ids.lookup(content):
+                        case Lookup.Found(known):
+                            if known != id:
+                                return Result.Err(Fault.Format)
+                        case Lookup.Missing:
+                            return Result.Err(Fault.Format)
+                    name = content.to_bytes()
+                    for other in found.names:
+                        if other == name:
+                            return Result.Err(Fault.Format)
+                    found.names.append(name)
+                    found.ids.append(id)
+                    return Result.Ok(None)
+                case None:
+                    return Result.Err(Fault.Format)
+        case None:
+            return Result.Err(Fault.Format)
+
+
+def token_bytes(
+    names: Names,
+    added: Added,
+    chars: ByteChars,
+) -> Result[list[list[uint8]], Fault]:
+    """Check 9: the bytes of every token, by id."""
+    mut special: list[bool] = []
+    for _ in range(len(names.keys)):
+        special.append(false)
+    for id in added.ids:
+        if 0 <= id and id < len(special):
+            special[id] = true
+    mut tokens: list[list[uint8]] = []
+    for id in range(len(names.keys)):
+        if special[id]:
+            tokens.append(names.keys[id].to_bytes())
+            continue
+        match own chars.decode(names.keys[id]):
+            case list[uint8] as data:
+                tokens.append(data)
+            case None:
+                return Result.Err(Fault.Format)
+    return Result.Ok(tokens)
+
+
+def byte_ids(names: Names, chars: ByteChars) -> Result[list[int64], Fault]:
+    """Check 9: each byte alone is a token."""
+    mut found: list[int64] = []
+    for byte in range(256):
+        match own str.from_bytes(chars.encode([byte as uint8])):
+            case Result.Ok(key):
+                match names.ids.lookup(key):
+                    case Lookup.Found(id):
+                        found.append(id)
+                    case Lookup.Missing:
+                        return Result.Err(Fault.Format)
+            case Result.Err(_):
+                return Result.Err(Fault.Format)
+    return Result.Ok(found)
+
+
+public class Merges:
+    public left: list[int64]
+    public right: list[int64]
+    public result: list[int64]
+
+
+def plain_id(names: Names, special: list[bool], key: str) -> int64:
+    """The id of a key that is not special, or -1."""
+    match names.ids.lookup(key):
+        case Lookup.Found(id):
+            if 0 <= id and id < len(special) and not special[id]:
+                return id
+            return -1
+        case Lookup.Missing:
+            return -1
+
+
+def merge_parts(item: Json) -> list[str] | None:
+    """The two tokens of a merge, written `"a b"` or `["a", "b"]`."""
+    match item:
+        case Json.Text(text):
+            parts = text.split(" ")
+            if len(parts) != 2:
+                return None
+            return parts
+        case Json.List(pair):
+            if len(pair) != 2:
+                return None
+            mut parts: list[str] = []
+            for part in pair:
+                match part:
+                    case Json.Text(text):
+                        parts.append(text.clone())
+                    case _:
+                        return None
+            return parts
+        case _:
+            return None
+
+
+def read_merges(
+    model: dict[str, Json],
+    names: Names,
+    special: list[bool],
+) -> Result[Merges, Fault]:
+    """Check 10."""
+    mut merges = Merges(left=[], right=[], result=[])
+    mut seen: set[int64] = set[int64]()
+    match model.lookup("merges"):
+        case Lookup.Found(value):
+            match value:
+                case Json.List(items):
+                    for item in items:
+                        match own merge_parts(item):
+                            case list[str] as parts:
+                                left = plain_id(names, special, parts[0])
+                                right = plain_id(names, special, parts[1])
+                                if left < 0 or right < 0:
+                                    return Result.Err(Fault.Format)
+                                match names.ids.lookup(parts[0] + parts[1]):
+                                    case Lookup.Found(joined):
+                                        key = pair_key(left, right)
+                                        if key in seen:
+                                            return Result.Err(Fault.Format)
+                                        seen.add(key)
+                                        merges.left.append(left)
+                                        merges.right.append(right)
+                                        merges.result.append(joined)
+                                    case Lookup.Missing:
+                                        return Result.Err(Fault.Format)
+                            case None:
+                                return Result.Err(Fault.Format)
+                case _:
+                    return Result.Err(Fault.Format)
+        case Lookup.Missing:
+            return Result.Err(Fault.Format)
+    return Result.Ok(merges)
+
+
+def check_components(root: dict[str, Json]) -> Result[None, Fault]:
+    """Checks 2 to 6."""
+    match root.lookup("model"):
+        case Lookup.Found(model_value):
+            match model_value:
+                case Json.Object(model):
+                    match member_text(model, "type"):
+                        case str as kind:
+                            if kind != "BPE":
+                                return Result.Err(Fault.Unsupported)
+                        case None:
+                            return Result.Err(Fault.Format)
+                    if not model_options_supported(model):
+                        return Result.Err(Fault.Unsupported)
+                    if not missing_or(root, "normalizer", NULL) or not missing_or(
+                        root,
+                        "post_processor",
+                        NULL,
+                    ):
+                        return Result.Err(Fault.Unsupported)
+                    if not pre_tokenizer_supported(root, model):
+                        return Result.Err(Fault.Unsupported)
+                    if not decoder_supported(root):
+                        return Result.Err(Fault.Unsupported)
+                    return Result.Ok(None)
+                case _:
+                    return Result.Err(Fault.Format)
+        case Lookup.Missing:
+            return Result.Err(Fault.Format)
+
+
+def build(root: dict[str, Json]) -> Result[Vocabulary, Fault]:
+    """Checks 7 to 10, once the components are known to be right."""
+    match root.lookup("model"):
+        case Lookup.Found(model_value):
+            match model_value:
+                case Json.Object(model):
+                    names = try read_vocab(model)
+                    added = try read_added(root, names)
+                    chars = new_byte_chars()
+                    tokens = try token_bytes(names, added, chars)
+                    bytes = try byte_ids(names, chars)
+                    mut special: list[bool] = []
+                    for _ in range(len(tokens)):
+                        special.append(false)
+                    for id in added.ids:
+                        if 0 <= id and id < len(special):
+                            special[id] = true
+                    merges = try read_merges(model, names, special)
+                    return Result.Ok(assemble(tokens, special, added, bytes, merges))
+                case _:
+                    return Result.Err(Fault.Format)
+        case Lookup.Missing:
+            return Result.Err(Fault.Format)
+
+
+def assemble(
+    tokens: list[list[uint8]],
+    special: list[bool],
+    added: Added,
+    bytes: list[int64],
+    merges: Merges,
+) -> Vocabulary:
+    """The vocabulary, with the special tokens in the order of their ids."""
+    mut special_names: list[list[uint8]] = []
+    mut special_ids: list[int64] = []
+    for id in range(len(tokens)):
+        if special[id]:
+            special_ids.append(id)
+            special_names.append(tokens[id].copy())
+    ranks = rank_table(merges.left, merges.right)
+    return Vocabulary(
+        tokens=tokens.copy(),
+        special=special.copy(),
+        special_names=special_names,
+        special_ids=special_ids,
+        byte_ids=bytes.copy(),
+        merge_left=merges.left.copy(),
+        merge_right=merges.right.copy(),
+        merge_result=merges.result.copy(),
+        ranks=ranks,
+    )
+
+
+public def load_tokenizer(data: list[uint8]) -> Result[Vocabulary, Fault]:
+    """The vocabulary of a tokenizer file's bytes."""
+    match own parse_json(data.copy()):
+        case Result.Ok(value):
+            match value:
+                case Json.Object(root):
+                    try check_components(root)
+                    return build(root)
+                case _:
+                    return Result.Err(Fault.Format)
+        case Result.Err(_):
+            return Result.Err(Fault.Format)

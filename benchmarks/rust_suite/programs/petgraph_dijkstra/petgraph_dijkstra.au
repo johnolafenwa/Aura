@@ -1,0 +1,116 @@
+# Shortest paths from several starts in a random graph and in a grid, the two
+# graphs of petgraph's own Dijkstra benchmark with seeded weights.
+import sys
+from collections import Heap
+
+STARTS = 8
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+copy class Arc:
+    target: int64
+    weight: int64
+
+
+# Ordered by distance, then by node.
+copy class Visit:
+    distance: int64
+    node: int64
+
+
+impl Ord for Visit
+
+
+class Graph:
+    arcs: list[list[Arc]]
+
+    def connect(mut self, a: int64, b: int64, weight: int64):
+        self.arcs[a].append(Arc(target=b, weight=weight))
+        self.arcs[b].append(Arc(target=a, weight=weight))
+
+
+def empty_graph(nodes: int64) -> Graph:
+    mut arcs: list[list[Arc]] = []
+    for _ in range(nodes):
+        arcs.append(list[Arc]())
+    return Graph(arcs=arcs)
+
+
+def random_graph(nodes: int64, rng: mut Rng) -> Graph:
+    mut graph = empty_graph(nodes)
+    for _ in range(nodes * 5):
+        a = rng.next() % nodes
+        b = rng.next() % nodes
+        graph.connect(a, b, 1 + rng.next() % 100)
+    return graph
+
+
+def grid_graph(side: int64, rng: mut Rng) -> Graph:
+    mut graph = empty_graph(side * side)
+    for row in range(side):
+        for column in range(side):
+            node = row * side + column
+            if row > 0:
+                graph.connect(node, node - side, 1 + rng.next() % 10)
+            if column > 0:
+                graph.connect(node, node - 1, 1 + rng.next() % 10)
+    return graph
+
+
+# The distance to each node, or -1 for a node that cannot be reached.
+def distances(graph: Graph, start: int64) -> list[int64]:
+    mut best = [-1 for _ in graph.arcs]
+    mut heap = Heap[Visit]()
+    best[start] = 0
+    heap.push(Visit(distance=0, node=start))
+    while heap.len() > 0:
+        visit = heap.pop()
+        if visit.distance > best[visit.node]:
+            continue
+        for arc in graph.arcs[visit.node]:
+            next = visit.distance + arc.weight
+            if best[arc.target] < 0 or next < best[arc.target]:
+                best[arc.target] = next
+                heap.push(Visit(distance=next, node=arc.target))
+    return best
+
+
+def total(graph: Graph) -> (int64, int64, int64):
+    nodes = graph.arcs.len()
+    mut reached = 0
+    mut sum = 0
+    mut farthest = 0
+    for start in range(STARTS):
+        for distance in distances(graph, start * nodes // STARTS):
+            if distance >= 0:
+                reached += 1
+                sum += distance
+                farthest = max(farthest, distance)
+    return (reached, sum, farthest)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    nodes = to_int(sys.args()[0])
+    side = to_int(sys.args()[1])
+    mut rng = Rng(state=71)
+    reached, sum, farthest = total(random_graph(nodes, rng))
+    grid_reached, grid_sum, grid_farthest = total(grid_graph(side, rng))
+    print(
+        f"petgraph_dijkstra nodes={nodes} reached={reached} sum={sum} farthest={farthest} side={side} grid_reached={grid_reached} grid_sum={grid_sum} grid_farthest={grid_farthest}"
+    )

@@ -1,0 +1,229 @@
+# Emit stack instructions in left-to-right evaluation order. Branches
+# consume their condition. The two arms of a value expression leave a word.
+import arithmetic
+import code
+from bound import Action
+from bound import Expr
+from bound import Fork
+from bound import Operands
+from bound import Region
+from bound import Repeat
+from bound import Selection
+from bound import Site
+from bound import Target
+from bound import Term
+from code import Instruction
+from code import Listing
+from syntax import Binary
+from syntax import Type
+from syntax import Unary
+
+
+class LoopTargets:
+    header: int64
+    exit: int64
+
+
+class Emitter:
+    instructions: list[Instruction]
+    addresses: list[int64]
+    loops: list[LoopTargets]
+
+    def label(mut self) -> int64:
+        index = self.addresses.len()
+        self.addresses.append(-1)
+        return index
+
+    def mark(mut self, label: int64):
+        self.addresses[label] = len(self.instructions)
+
+    def emit(mut self, instruction: own Instruction):
+        self.instructions.append(instruction)
+
+    def jump(mut self, target: int64):
+        self.emit(Instruction.Jump(target))
+
+    def branch_value(mut self, test: bool, target: int64):
+        if test:
+            self.emit(Instruction.IfTrue(target))
+        else:
+            self.emit(Instruction.IfFalse(target))
+
+    def invoke(mut self, site: Site):
+        for arg in site.arguments:
+            self.expression(arg)
+        match site.target:
+            case Target.Procedure(index):
+                self.emit(Instruction.Call(index))
+            case Target.Primitive(op):
+                self.emit(Instruction.BuiltinCall(op))
+
+    def selection(mut self, choice: Selection):
+        alternative = self.label()
+        end = self.label()
+        self.test(choice.test, false, alternative)
+        self.expression(choice.yes)
+        self.jump(end)
+        self.mark(alternative)
+        self.expression(choice.no)
+        self.mark(end)
+
+    def logical_value(mut self, pair: Operands, short_value: bool):
+        short = self.label()
+        end = self.label()
+        self.test(pair.left, short_value, short)
+        self.expression(pair.right)
+        self.jump(end)
+        self.mark(short)
+        self.emit(Instruction.Push(Type.Boolean, arithmetic.flag(short_value)))
+        self.mark(end)
+
+    def pair(mut self, op: Binary, operands: Operands):
+        if op == Binary.Both:
+            self.logical_value(operands, false)
+        elif op == Binary.Either:
+            self.logical_value(operands, true)
+        else:
+            self.expression(operands.left)
+            self.expression(operands.right)
+            self.emit(Instruction.Infix(op))
+
+    def expression(mut self, value: Expr):
+        match value.term:
+            case Term.Immediate(n):
+                self.emit(Instruction.Push(value.kind, n))
+            case Term.Load(slot):
+                self.emit(Instruction.Read(slot))
+            case Term.Prefix(op, inner):
+                self.expression(inner)
+                self.emit(Instruction.Prefix(op))
+            case Term.Infix(op, operands):
+                self.pair(op, operands)
+            case Term.Select(choice):
+                self.selection(choice)
+            case Term.Invoke(site):
+                self.invoke(site)
+
+    def comparison(mut self, op: Binary, pair: Operands, sense: bool, target: int64):
+        self.expression(pair.left)
+        self.expression(pair.right)
+        if sense:
+            self.emit(Instruction.Compare(op, target))
+        else:
+            match arithmetic.inverse(op):
+                case Binary as inverse:
+                    self.emit(Instruction.Compare(inverse, target))
+                case None:
+                    self.emit(Instruction.Infix(op))
+                    self.branch_value(false, target)
+
+    def logical_test(
+        mut self,
+        pair: Operands,
+        short_value: bool,
+        sense: bool,
+        target: int64,
+    ):
+        # If the left side decides the requested branch, both operands
+        # can share the destination. Otherwise jump over the second test.
+        if sense == short_value:
+            self.test(pair.left, sense, target)
+            self.test(pair.right, sense, target)
+        else:
+            skip = self.label()
+            self.test(pair.left, short_value, skip)
+            self.test(pair.right, sense, target)
+            self.mark(skip)
+
+    def test(mut self, expr: Expr, sense: bool, target: int64):
+        match expr.term:
+            case Term.Immediate(value):
+                if (value != 0) == sense:
+                    self.jump(target)
+                return
+            case Term.Prefix(op, inner):
+                if op == Unary.Invert:
+                    self.test(inner, not sense, target)
+                    return
+            case Term.Infix(op, pair):
+                if op == Binary.Both:
+                    self.logical_test(pair, false, sense, target)
+                    return
+                if op == Binary.Either:
+                    self.logical_test(pair, true, sense, target)
+                    return
+                if code.is_comparison(op):
+                    self.comparison(op, pair, sense, target)
+                    return
+            case _:
+                pass
+        self.expression(expr)
+        self.branch_value(sense, target)
+
+    def branch(mut self, branch: Fork):
+        otherwise = self.label()
+        self.test(branch.condition, false, otherwise)
+        self.region(branch.yes)
+        if branch.no.actions.is_empty():
+            self.mark(otherwise)
+            return
+        if branch.yes.returns:
+            self.mark(otherwise)
+            self.region(branch.no)
+            return
+        end = self.label()
+        self.jump(end)
+        self.mark(otherwise)
+        self.region(branch.no)
+        self.mark(end)
+
+    def repeat(mut self, loop_body: Repeat):
+        header = self.label()
+        exit = self.label()
+        self.loops.append(LoopTargets(header=header, exit=exit))
+        self.mark(header)
+        self.test(loop_body.condition, false, exit)
+        self.region(loop_body.body)
+        self.jump(header)
+        self.mark(exit)
+        _ = self.loops.pop()
+
+    def action(mut self, action: Action):
+        match action:
+            case Action.Initialize(slot, _, initial):
+                self.expression(initial)
+                self.emit(Instruction.Write(slot))
+            case Action.Store(slot, value):
+                self.expression(value)
+                self.emit(Instruction.Write(slot))
+            case Action.Emit(value):
+                self.expression(value)
+                self.emit(Instruction.Output(value.kind))
+            case Action.Require(condition):
+                self.expression(condition)
+                self.emit(Instruction.Assert)
+            case Action.Return(value):
+                self.expression(value)
+                self.emit(Instruction.Return)
+            case Action.Branch(branch):
+                self.branch(branch)
+            case Action.Repeat(loop_body):
+                self.repeat(loop_body)
+            case Action.Exit:
+                target = self.loops[-1].exit
+                self.jump(target)
+            case Action.Next:
+                target = self.loops[-1].header
+                self.jump(target)
+            case Action.Scope(body):
+                self.region(body)
+
+    def region(mut self, body: Region):
+        for item in body.actions:
+            self.action(item)
+
+
+public def generate(body: Region) -> Listing:
+    mut emitter = Emitter(instructions=[], addresses=[], loops=[])
+    emitter.region(body)
+    return Listing(code=emitter.instructions, addresses=emitter.addresses)

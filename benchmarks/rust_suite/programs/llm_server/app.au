@@ -1,0 +1,266 @@
+# The server without its network: takes requests, asks the engine, and hands out
+# answers. The HTTP server and the scripts both use it.
+import json
+import api_answer
+import api_request
+import monitor
+import problems
+from api_answer import Exchange
+from api_request import Ask
+from api_request import Input
+from engine import Engine
+from engine import Entry
+from engine import Settings
+from faults import Fault
+from jobs import Made
+from jobs import Order
+from jobs import Reason
+from problems import Problem
+from sampler import Options
+
+CHAT_PATH = "/v1/chat/completions"
+TEXT_PATH = "/v1/completions"
+JSON_TYPE = "application/json"
+
+
+public class Answer:
+    """A whole answer."""
+    public status: int64
+    public type: str
+    public body: str
+
+
+public enum Reply:
+    """What the server does with a request at once."""
+    Now(answer: Answer)
+    # The answer comes from the steps that follow.
+    Later(is_streamed: bool)
+
+
+public enum Output:
+    """What a step gives a client."""
+    Events(texts: list[str], is_last: bool)
+    Whole(answer: Answer)
+
+
+public class Delivery:
+    public number: int64
+    public output: Output
+
+
+public class App:
+    public engine: Engine
+    # When the server started, in seconds since 1970.
+    started: int64
+    # How many requests came so far.
+    count: int64
+    exchanges: dict[int64, Exchange]
+
+    public def restart(mut self, settings: Settings) -> Result[None, Fault]:
+        """Drops all requests and starts again, with request number 1."""
+        try self.engine.restart(settings)
+        self.exchanges = {}
+        self.count = 0
+        return Result.Ok(None)
+
+    public def next_number(mut self) -> int64:
+        """Counts a request. Its number is its name from then on."""
+        ensures result == self.count
+        self.count += 1
+        return self.count
+
+    public def handle(
+        mut self,
+        number: int64,
+        method: str,
+        target: str,
+        body: list[uint8],
+        now: int64,
+    ) -> Reply:
+        """Answers a request or passes it to the engine. `now` is in
+        milliseconds."""
+        path = target.split("?")[0].clone()
+        match own self.route(number, method, path, body, now):
+            case Result.Ok(reply):
+                match reply:
+                    case Reply.Now(answer):
+                        self.engine.stats.answered(answer.status)
+                    case Reply.Later(_):
+                        pass
+                return reply
+            case Result.Err(problem):
+                return Reply.Now(self.refuse(problem))
+
+    public def refuse(mut self, problem: Problem) -> Answer:
+        """The answer to a request with a problem."""
+        self.engine.stats.answered(problem.status)
+        return json_answer(problem.status, problem.body())
+
+    def route(
+        mut self,
+        number: int64,
+        method: str,
+        path: str,
+        body: list[uint8],
+        now: int64,
+    ) -> Result[Reply, Problem]:
+        wanted = method_for(path)
+        if wanted == "":
+            text = f"there is no `{path}`"
+            return Result.Err(problems.plain_problem(404, "not_found", text))
+        if wanted != method:
+            text = f"`{path}` does not take {method}"
+            return Result.Err(problems.plain_problem(405, "method_not_allowed", text))
+        if path == "/health":
+            return Result.Ok(Reply.Now(json_answer(200, "{\"status\":\"ok\"}")))
+        if path == "/v1/models":
+            return Result.Ok(Reply.Now(json_answer(200, self.models_body())))
+        if path == "/metrics":
+            page = monitor.page(self.engine.stats, self.engine.load())
+            type = "text/plain; version=0.0.4"
+            return Result.Ok(Reply.Now(Answer(status=200, type=type, body=page)))
+        is_chat = path == CHAT_PATH
+        ask = try api_request.read_ask(body, is_chat)
+        return self.ask_engine(number, ask, is_chat, now)
+
+    def models_body(self) -> str:
+        model: dict[str, json.Value] = {
+            "created": json.Value.Int(self.started),
+            "id": json.Value.String(self.engine.weights.config.name.clone()),
+            "object": json.Value.String("model"),
+            "owned_by": json.Value.String("local"),
+        }
+        return json.dumps(
+            json.Value.Object(
+                {
+                    "data": json.Value.Array([json.Value.Object(model)]),
+                    "object": json.Value.String("list"),
+                }
+            )
+        )
+
+    def ask_engine(
+        mut self,
+        number: int64,
+        ask: Ask,
+        is_chat: bool,
+        now: int64,
+    ) -> Result[Reply, Problem]:
+        """Checks what depends on the model, and lets the request wait."""
+        if ask.model != self.engine.weights.config.name:
+            return Result.Err(problems.no_model(ask.model))
+        order = self.make_order(ask)
+        try self.check_length(len(order.prompt), order.max_tokens, is_chat)
+        match self.engine.submit(number, order, now):
+            case Entry.QueueFull:
+                text = "the server has too many waiting requests"
+                return Result.Err(problems.plain_problem(429, "queue_full", text))
+            case Entry.UserQueueFull:
+                text = "this user has too many waiting requests"
+                return Result.Err(problems.plain_problem(429, "user_queue_full", text))
+            case Entry.Accepted:
+                self.exchanges[number] = api_answer.new_exchange(
+                    number,
+                    is_chat,
+                    ask.is_streamed,
+                    ask.with_usage,
+                    self.started,
+                    ask.model,
+                )
+                return Result.Ok(Reply.Later(ask.is_streamed))
+
+    def make_order(self, ask: Ask) -> Order:
+        ensures result.seed >= 0
+        return Order(
+            user=ask.user.clone(),
+            prompt=self.prompt_tokens(ask.input),
+            max_tokens=ask.max_tokens,
+            options=Options(
+                temperature=ask.options.temperature,
+                top_k=ask.options.top_k,
+                top_p=ask.options.top_p,
+                penalty=ask.options.penalty,
+            ),
+            seed=ask.seed,
+            stops=ask.stops.copy(),
+        )
+
+    def prompt_tokens(self, input: Input) -> list[int64]:
+        """What the model reads. Only this puts special tokens in a prompt."""
+        view tokenizer = self.engine.tokenizer
+        mut tokens = [tokenizer.begin()]
+        match input:
+            case Input.Text(prompt):
+                tokens.extend(tokenizer.encode(prompt))
+            case Input.Chat(messages):
+                for message in messages:
+                    tokens.append(tokenizer.role_token(message.role))
+                    tokens.extend(tokenizer.encode(message.text))
+                    tokens.append(tokenizer.end())
+                tokens.append(tokenizer.assistant())
+        return tokens
+
+    def check_length(
+        self,
+        prompt: int64,
+        max_tokens: int64,
+        is_chat: bool,
+    ) -> Result[None, Problem]:
+        context = self.engine.weights.config.context
+        if prompt + max_tokens <= context:
+            return Result.Ok(None)
+        field = "messages" if is_chat else "prompt"
+        text = f"the prompt has {prompt} tokens and max_tokens is {max_tokens}, but the context holds {context}"
+        return Result.Err(
+            problems.field_problem("context_length_exceeded", field, text)
+        )
+
+    public def step(mut self, now: int64) -> list[Delivery]:
+        """Runs one step and returns what the clients get from it."""
+        mut found: list[Delivery] = []
+        for made in self.engine.step(now):
+            match own self.output_of(made):
+                case Output as output:
+                    found.append(Delivery(number=made.number, output=output))
+                case None:
+                    pass
+            if made.reason is not None:
+                _ = self.exchanges.remove(made.number)
+        return found
+
+    def output_of(mut self, made: Made) -> Output | None:
+        view mut exchange = self.exchanges[made.number]
+        if exchange.is_streamed:
+            events = exchange.events(made)
+            if events.is_empty():
+                return None
+            return Output.Events(events, made.reason is not None)
+        exchange.add(made.text)
+        match made.reason:
+            case Reason as reason:
+                body = exchange.body(reason, made.usage)
+                return Output.Whole(json_answer(200, body))
+            case None:
+                return None
+
+    public def cancel(mut self, number: int64) -> bool:
+        """Drops a request. False if it does not wait or run."""
+        _ = self.exchanges.remove(number)
+        return self.engine.cancel(number)
+
+
+public def new_app(engine: own Engine, started: int64) -> App:
+    return App(engine=engine, started=started, count=0, exchanges={})
+
+
+public def json_answer(status: int64, body: own str) -> Answer:
+    return Answer(status=status, type=JSON_TYPE.clone(), body=body)
+
+
+def method_for(path: str) -> str:
+    """The method that a path takes, or nothing if there is no such path."""
+    if path == "/health" or path == "/v1/models" or path == "/metrics":
+        return "GET"
+    if path == CHAT_PATH or path == TEXT_PATH:
+        return "POST"
+    return ""

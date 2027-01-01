@@ -1,0 +1,89 @@
+documents=80 bytes=10706 hash=6789bc48d17c9522
+vocabulary=43 train=72/8298 validation=8/1066
+train-00000.tok documents=16 tokens=2018 hash=ad74fb765c442887
+train-00001.tok documents=18 tokens=2029 hash=bd299528513a0b14
+train-00002.tok documents=19 tokens=2012 hash=f8d72ba9a56ef637
+train-00003.tok documents=16 tokens=2077 hash=a223a6779c83c38a
+train-00004.tok documents=3 tokens=162 hash=5a905cc7fa84f23c
+validation-00000.tok documents=8 tokens=1066 hash=3b1fd8a970795e50
+bytes=147
+new
+{"epoch":0,"event":"step","loss":3.778,"norm":1.00,"rate":0.01995070,"step":1,"tokens":128}
+{"epoch":0,"event":"step","loss":3.159,"norm":0.44,"rate":0.00650000,"step":20,"tokens":2560}
+{"epoch":0,"event":"step","loss":3.058,"norm":0.46,"rate":0.00200000,"step":30,"tokens":3840}
+{"event":"stop","reason":"steps","step":30}
+{"event":"checkpoint","kept":[30],"step":30}
+"                              " tokens=30 stop=length
+"                                                            " tokens=60 stop=length
+"é" tokens=1 stop=end
+"é" tokens=1 stop=end
+"speo éasnfdsBorief.aulbl   doe" tokens=30 stop=length
+"iDboo  tl.ehwhrteo" tokens=18 stop=end
+"e. lh a    p  o  t hhur   hamr   o o  bhee u o  v  deo t esht  o e  l r         " tokens=80 stop=length
+"cPuSBlKrh. Wbd! l!mRRGKvllRKDK" tokens=30 stop=length
+"                              " tokens=30 stop=length
+"te tt t    t  e  e eeet   etet" tokens=30 stop=length
+"é" tokens=1 stop=end
+"                              " tokens=30 stop=length
+"eh uu ue e seeo  oehhhue  huéh" tokens=30 stop=length
+" heeh  to eoh t  teeoeohhhto o" tokens=30 stop=length
+" " tokens=1 stop=length
+error: character: U+0079
+error: character: U+005A
+"                                                                                                                                                                                                                                                                                                            " tokens=300 stop=length
+"aléSbu. l sréhsm? icf" tokens=21 stop=end
+error: usage
+error: usage
+error: usage
+error: usage
+error: usage
+error: usage
+error: usage
+error: usage
+error: usage
+error: usage
+error: usage
+"   " tokens=3 stop=length
+error: usage
+step=30 epoch=0 position=240 dropout=1804328958 tokens=3840 clipped=1 evaluations=0 best=- best_step=0 best_checkpoint=0 bad=0 finished=true
+closed
+error: closed
+events=6 partial=0 checkpoint=1 start=1 step=3 stop=1
+step first=1:3.778 last=30:3.058 lowest=30:3.058
+bytes=0
+events=0 partial=0
+bytes=18
+events=1 partial=0 start=1
+bytes=17
+events=0 partial=1
+bytes=30
+events=1 partial=1 start=1
+bytes=193
+events=6 partial=0 alpha=1 start=1 step=3 zeta=1
+step first=1:2.000 last=3:1.500 lowest=2:1.500
+bytes=32
+error: log: line 1
+bytes=43
+error: log: line 1
+bytes=26
+error: log: line 1
+bytes=14
+error: log: line 1
+bytes=21
+error: log: line 1
+bytes=11
+error: log: line 1
+bytes=3
+error: log: line 1
+bytes=1
+error: log: line 1
+bytes=19
+error: log: line 2
+bytes=88
+events=2 partial=0 evaluation=2
+evaluation first=7:-0.250 last=8:1000.000 lowest=7:-0.250
+bytes=36
+error: log: line 1
+removed
+error: io: log.jsonl
+error: io: log.jsonl

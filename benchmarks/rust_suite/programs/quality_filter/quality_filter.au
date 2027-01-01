@@ -1,0 +1,267 @@
+# Picks the web pages worth training a language model on, with the rules of Gopher and C4.
+#
+# Pages are dropped when they are too short, repeat themselves, or look like lists,
+# code or tables. Menus and notices are then cut from the pages that are kept.
+import sys
+
+STARTS = [
+    "b",
+    "br",
+    "c",
+    "d",
+    "f",
+    "gl",
+    "h",
+    "k",
+    "l",
+    "m",
+    "n",
+    "p",
+    "s",
+    "st",
+    "t",
+    "w",
+]
+MIDDLES = ["a", "e", "i", "o", "u", "ai", "ee", "ou"]
+STOP_WORDS = ["the", "of", "and", "to", "that", "with", "have", "be"]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def make_words(rng: mut Rng) -> list[str]:
+    mut words = STOP_WORDS.copy()
+    for _ in range(3000):
+        mut word = ""
+        for _syllable in range(1 + rng.next() % 3):
+            r = rng.next()
+            word += STARTS[r % 16] + MIDDLES[r // 16 % 8]
+        words.append(word)
+    return words
+
+
+# One word in four is a stop word. Early words of the rest are common.
+def phrase(words: list[str], count: int64, rng: mut Rng) -> str:
+    mut parts: list[str] = []
+    for _ in range(count):
+        among = 8 if rng.next() % 4 == 0 else 1 + rng.next() % words.len()
+        parts.append(words[rng.next() % among].clone())
+    return " ".join(parts)
+
+
+def make_prose(words: list[str], rng: mut Rng) -> str:
+    mut lines: list[str] = []
+    for _ in range(3 + rng.next() % 12):
+        style = rng.next() % 12
+        length = 6 + rng.next() % 20
+        text = phrase(words, length, rng)
+        line = text[:1].to_upper() + text[1:]
+        if style == 0:
+            lines.append("Home - About - Contact")
+        elif style == 1:
+            lines.append("Please enable JavaScript to use this page.")
+        elif style == 2:
+            lines.append("Read our Terms of Use before you post here.")
+        elif style == 3:
+            lines.append(line)
+        elif style == 4:
+            lines.append("  " + line + "?")
+        elif style == 5:
+            lines.append("")
+        else:
+            lines.append(line + ". " + phrase(words, 8, rng) + ".")
+    return "\n".join(lines)
+
+
+def make_page(words: list[str], rng: mut Rng) -> str:
+    style = rng.next() % 16
+    if style == 0:
+        return phrase(words, 20, rng) + "."
+    if style > 8:
+        return make_prose(words, rng)
+    mut lines: list[str] = []
+    repeated = phrase(words, 7, rng)
+    for i in range(20 + rng.next() % 20):
+        text = phrase(words, 5, rng)
+        if style == 1:
+            lines.append("- " + text)
+        elif style == 2:
+            lines.append(f"if ({text}) {{ return {i}; }}")
+        elif style == 3:
+            lines.append(
+                f"{rng.next() % 1000} {rng.next() % 1000} 17.5 total {rng.next() % 100}"
+            )
+        elif style == 4:
+            lines.append(f"{repeated} {i % 7}.")
+        elif style == 5:
+            lines.append(repeated + "." if i % 2 == 0 else text + ".")
+        elif style == 6:
+            lines.append(text + "..." if i % 2 == 0 else text + ".")
+        elif style == 7:
+            lines.append(f"#{text} #new")
+        else:
+            lines.append("buy now " + text + " buy now.")
+    return "\n".join(lines)
+
+
+# Whether more than `limit` of `total` things are so.
+def share_above(part: int64, total: int64, limit: float64) -> bool:
+    return part.to_float() > total.to_float() * limit
+
+
+def has_letter(word: str) -> bool:
+    for byte in word.to_bytes():
+        if byte >= 97 and byte <= 122 or byte >= 65 and byte <= 90:
+            return true
+    return false
+
+
+# Gopher's rules about words and lines. Returns the first one that fails.
+def failed_rule(page: str, words: list[str], lines: list[str]) -> str | None:
+    if words.len() < 50:
+        return "short"
+    mut letters = 0
+    mut with_letter = 0
+    mut stop_words = 0
+    for word in words:
+        letters += word.len()
+        if has_letter(word):
+            with_letter += 1
+        if word.to_lower() in STOP_WORDS:
+            stop_words += 1
+    if letters < words.len() * 3 or letters > words.len() * 10:
+        return "word_length"
+    if share_above(
+        page.count("#") + page.count("...") + page.count("…"),
+        words.len(),
+        0.1,
+    ):
+        return "symbols"
+    mut bullets = 0
+    mut cut_off = 0
+    for line in lines:
+        if line.starts_with("- ") or line.starts_with("* "):
+            bullets += 1
+        if line.ends_with("...") or line.ends_with("…"):
+            cut_off += 1
+    if share_above(bullets, lines.len(), 0.9):
+        return "bullets"
+    if share_above(cut_off, lines.len(), 0.3):
+        return "ellipsis"
+    if not share_above(with_letter, words.len(), 0.8):
+        return "numbers"
+    if stop_words < 2:
+        return "stop_words"
+    return None
+
+
+# Gopher's rules about text that repeats itself.
+def failed_repetition(words: list[str], lines: list[str]) -> str | None:
+    mut different: set[str] = {}
+    for line in lines:
+        different.add(line.clone())
+    if share_above(lines.len() - different.len(), lines.len(), 0.3):
+        return "repeated_lines"
+    mut pairs: dict[str, int64] = {}
+    mut most = 0
+    for i in range(words.len() - 1):
+        pair = words[i] + " " + words[i + 1]
+        match mut pairs.lookup(pair):
+            case Lookup.Found(count):
+                count += 1
+                most = max(most, count)
+            case Lookup.Missing:
+                pairs[pair] = 1
+    if share_above(most, words.len(), 0.05):
+        return "repeated_words"
+    mut runs: set[str] = {}
+    for i in range(words.len() - 4):
+        runs.add(" ".join(words[i:i + 5]))
+    if share_above(words.len() - 4 - runs.len(), words.len(), 0.3):
+        return "repeated_runs"
+    return None
+
+
+# C4's rules for lines: keep whole sentences, and drop menus and notices.
+def clean(lines: list[str]) -> str:
+    mut kept: list[str] = []
+    for line in lines:
+        if not (line.ends_with(".") or line.ends_with("?") or line.ends_with("!")):
+            continue
+        if line.ends_with("...") or line.split_whitespace().len() < 5:
+            continue
+        lower = line.to_lower()
+        if lower.contains("javascript") or lower.contains("terms of use"):
+            continue
+        kept.append(line.clone())
+    return "\n".join(kept)
+
+
+enum Verdict:
+    Kept(str)
+    Dropped(str)
+
+
+def judge(page: str) -> Verdict:
+    words = page.split_whitespace()
+    lines = [line.trim() for line in page.lines() if line.trim() != ""]
+    match own failed_rule(page, words, lines):
+        case str as reason:
+            return Verdict.Dropped(reason)
+        case None:
+            pass
+    match own failed_repetition(words, lines):
+        case str as reason:
+            return Verdict.Dropped(reason)
+        case None:
+            pass
+    if page.contains("{"):
+        return Verdict.Dropped("code")
+    text = clean(lines)
+    if text.count(".") + text.count("?") + text.count("!") < 5:
+        return Verdict.Dropped("few_sentences")
+    return Verdict.Kept(text)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=349)
+    words = make_words(rng)
+    pages = [make_page(words, rng) for _ in range(count)]
+    mut size = 0
+    mut kept = 0
+    mut kept_size = 0
+    mut checksum = 0
+    mut dropped: dict[str, int64] = {}
+    for page in pages:
+        size += page.byte_len()
+        match own judge(page):
+            case Verdict.Kept(text):
+                kept += 1
+                kept_size += text.byte_len()
+                for byte in text.to_bytes():
+                    checksum = (checksum * 31 + byte as int64) % 1000000007
+            case Verdict.Dropped(reason):
+                match mut dropped.lookup(reason):
+                    case Lookup.Found(times):
+                        times += 1
+                    case Lookup.Missing:
+                        dropped[reason] = 1
+    reasons = [f"{reason}:{times}" for reason, times in sorted(dropped.items())]
+    print(
+        f"quality_filter pages={count} bytes={size} kept={kept} kept_bytes={kept_size} dropped={','.join(reasons)} checksum={checksum}"
+    )

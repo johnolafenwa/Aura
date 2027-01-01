@@ -1,0 +1,328 @@
+# Per-evaluation storage. The syntax tree is shared across runs, the
+# captured scopes and mutable object identities are local to one run.
+import ascii
+import ordered
+import pattern
+import values
+from values import Exit, Value
+
+
+public copy class Closure:
+    public expression: int64
+    public environment: int64
+
+
+public class Entry:
+    public key: str
+    public value: Value
+
+
+public class Record:
+    public prototype: int64
+    public entries: list[Entry]
+
+    public def find(self, key: str) -> int64:
+        for index in range(len(self.entries)):
+            if self.entries[index].key == key:
+                return index
+        return -1
+
+    public def put(mut self, key: str, value: own Value):
+        index = self.find(key)
+        if index >= 0:
+            self.entries[index].value = value
+        else:
+            self.entries.append(Entry(key=key.clone(), value=value))
+
+    public def remove(mut self, key: str):
+        index = self.find(key)
+        if index >= 0:
+            _ = self.entries.pop(index)
+
+    public def keys(self) -> list[str]:
+        mut keys: list[str] = []
+        for entry in self.entries:
+            keys.append(entry.key.clone())
+        return keys
+
+
+def resize(entries: mut list[Value], length: int64) -> Result[None, Exit]:
+    if length < 0 or length > 100000:
+        return Result.Err(Exit.Fault("range"))
+    while len(entries) > length:
+        _ = entries.pop()
+    while len(entries) < length:
+        entries.append(Value.Undefined)
+    return Result.Ok(None)
+
+
+def numeric_keys(length: int64) -> list[str]:
+    mut names: list[str] = []
+    for i in range(length):
+        names.append(f"{i}")
+    return names
+
+
+def indexed(key: str, length: int64) -> bool:
+    if key == "length":
+        return true
+    index = ascii.index(key)
+    return index >= 0 and index < length
+
+
+def read_string(text: str, key: str) -> Value:
+    if key == "length":
+        return Value.Number(len(text))
+    index = ascii.index(key)
+    if index >= 0 and index < len(text):
+        return Value.Text(text[index:index + 1])
+    return Value.Undefined
+
+
+def read_array(entries: list[Value], key: str) -> Value:
+    if key == "length":
+        return Value.Number(len(entries))
+    index = ascii.index(key)
+    if index >= 0 and index < len(entries):
+        return values.duplicate(entries[index])
+    return Value.Undefined
+
+
+def write_array(
+    entries: mut list[Value],
+    key: str,
+    value: own Value,
+) -> Result[None, Exit]:
+    if key == "length":
+        length = try values.numeric(value)
+        return resize(entries, length)
+    index = ascii.index(key)
+    if index < 0:
+        return Result.Err(Exit.Fault("type"))
+    if index >= len(entries):
+        try resize(entries, index + 1)
+    entries[index] = value
+    return Result.Ok(None)
+
+
+public class Heap:
+    public patterns: list[pattern.Pattern]
+    public collections: list[ordered.Collection]
+    public arrays: list[list[Value]]
+    public objects: list[Record]
+    public functions: list[Closure]
+
+    public def register(mut self, compiled: own pattern.Pattern) -> Value:
+        index = len(self.patterns)
+        self.patterns.append(compiled)
+        return Value.Pattern(index)
+
+    public def collection(mut self, entries: own ordered.Collection) -> Value:
+        index = len(self.collections)
+        self.collections.append(entries)
+        return Value.Collection(index)
+
+    public def pairs(mut self, index: int64) -> list[Value]:
+        mut result: list[Value] = []
+        # In 0.19 a method in the range bound keeps self locked in MIR.
+        size = self.collections[index].size()
+        for i in range(size):
+            key = values.duplicate(self.collections[index].entries[i].key)
+            value = values.duplicate(self.collections[index].entries[i].value)
+            result.append(self.array([key, value]))
+        return result
+
+    public def close(mut self, expression: int64, environment: int64) -> Value:
+        index = len(self.functions)
+        self.functions.append(Closure(expression=expression, environment=environment))
+        return Value.Function(index)
+
+    public def array(mut self, entries: own list[Value]) -> Value:
+        index = len(self.arrays)
+        self.arrays.append(entries)
+        return Value.Array(index)
+
+    public def object(mut self, prototype: int64 = -1) -> int64:
+        index = len(self.objects)
+        self.objects.append(Record(prototype=prototype, entries=[]))
+        return index
+
+    public def join(self, entries: list[Value], separator: str) -> str:
+        mut pieces: list[str] = []
+        for item in entries:
+            if values.nullish(item):
+                pieces.append("")
+            else:
+                pieces.append(self.text(item))
+        return separator.join(pieces)
+
+    public def text(self, value: Value) -> str:
+        match value:
+            case Value.Undefined:
+                return "undefined"
+            case Value.Null:
+                return "null"
+            case Value.Flag(b):
+                return "true" if b else "false"
+            case Value.Number(n):
+                return f"{n}"
+            case Value.Text(text):
+                return text.clone()
+            case Value.Array(id):
+                return self.join(self.arrays[id], ",")
+            case Value.Object(_):
+                return "[object Object]"
+            case Value.Pattern(id):
+                return self.patterns[id].display()
+            case Value.Collection(id):
+                return self.collections[id].display()
+            case Value.Function(_):
+                return "[function]"
+            case Value.Native(_):
+                return "[function]"
+            case Value.Namespace(_):
+                return "[object Object]"
+
+    public def text_arg(self, args: list[Value], index: int64, fallback: str) -> str:
+        if index < len(args):
+            return self.text(args[index])
+        return fallback.clone()
+
+    def holder(self, start: int64, key: str) -> int64:
+        mut current = start
+        while current >= 0:
+            if self.objects[current].find(key) >= 0:
+                return current
+            current = self.objects[current].prototype
+        return -1
+
+    def read_member(self, index: int64, key: str) -> Value:
+        mut current = index
+        while current >= 0:
+            view object = self.objects[current]
+            slot = object.find(key)
+            if slot >= 0:
+                return values.duplicate(object.entries[slot].value)
+            current = object.prototype
+        return Value.Undefined
+
+    public def get(self, target: Value, key: str) -> Result[Value, Exit]:
+        match target:
+            case Value.Object(id):
+                return Result.Ok(self.read_member(id, key))
+            case Value.Array(id):
+                return Result.Ok(read_array(self.arrays[id], key))
+            case Value.Text(text):
+                return Result.Ok(read_string(text, key))
+            case Value.Pattern(id):
+                if key == "source":
+                    return Result.Ok(Value.Text(self.patterns[id].source.clone()))
+                if key == "flags":
+                    return Result.Ok(Value.Text(self.patterns[id].flags.clone()))
+                return Result.Ok(Value.Undefined)
+            case Value.Collection(id):
+                if key == "size":
+                    return Result.Ok(Value.Number(self.collections[id].size()))
+                return Result.Ok(Value.Undefined)
+            case Value.Namespace(name):
+                return Result.Ok(Value.Native(f"{name}.{key}"))
+            case Value.Native(name):
+                if name == "String" and key == "fromCharCode":
+                    return Result.Ok(Value.Native("String.fromCharCode"))
+                return Result.Err(Exit.Fault("type"))
+            case _:
+                return Result.Err(Exit.Fault("type"))
+
+    public def set(
+        mut self,
+        target: Value,
+        key: str,
+        value: own Value,
+    ) -> Result[None, Exit]:
+        match target:
+            case Value.Object(id):
+                self.objects[id].put(key, value)
+                return Result.Ok(None)
+            case Value.Array(id):
+                return write_array(self.arrays[id], key, value)
+            case _:
+                return Result.Err(Exit.Fault("type"))
+
+    public def contains(
+        self,
+        target: Value,
+        key: str,
+        own_only: bool,
+    ) -> Result[bool, Exit]:
+        match target:
+            case Value.Object(id):
+                if own_only:
+                    return Result.Ok(self.objects[id].find(key) >= 0)
+                return Result.Ok(self.holder(id, key) >= 0)
+            case Value.Array(id):
+                return Result.Ok(indexed(key, len(self.arrays[id])))
+            case Value.Pattern(_):
+                return Result.Ok(key == "source" or key == "flags")
+            case Value.Collection(_):
+                return Result.Ok(key == "size" and not own_only)
+            case Value.Text(text):
+                return Result.Ok(indexed(key, len(text)))
+            case _:
+                return Result.Err(Exit.Fault("type"))
+
+    public def remove(mut self, target: Value, key: str) -> Result[None, Exit]:
+        match target:
+            case Value.Object(id):
+                self.objects[id].remove(key)
+                return Result.Ok(None)
+            case Value.Array(id):
+                index = ascii.index(key)
+                if index >= 0 and index < len(self.arrays[id]):
+                    self.arrays[id][index] = Value.Undefined
+                return Result.Ok(None)
+            case _:
+                return Result.Err(Exit.Fault("type"))
+
+    public def keys(self, target: Value) -> Result[list[str], Exit]:
+        match target:
+            case Value.Object(id):
+                return Result.Ok(self.objects[id].keys())
+            case Value.Array(id):
+                return Result.Ok(numeric_keys(len(self.arrays[id])))
+            case Value.Pattern(_):
+                return Result.Ok([])
+            case Value.Collection(_):
+                return Result.Ok([])
+            case Value.Text(text):
+                return Result.Ok(numeric_keys(len(text)))
+            case _:
+                return Result.Err(Exit.Fault("type"))
+
+    public def iterable(
+        mut self,
+        source: Value,
+        keys: bool,
+    ) -> Result[list[Value], Exit]:
+        mut result: list[Value] = []
+        if keys:
+            names = try self.keys(source)
+            for name in names:
+                result.append(Value.Text(name.clone()))
+            return Result.Ok(result)
+        match source:
+            case Value.Collection(id):
+                if self.collections[id].is_map:
+                    return Result.Ok(self.pairs(id))
+                return Result.Ok(self.collections[id].contents())
+            case Value.Array(id):
+                return Result.Ok(values.copied(self.arrays[id]))
+            case Value.Text(text):
+                for i in range(len(text)):
+                    result.append(Value.Text(text[i:i + 1]))
+                return Result.Ok(result)
+            case _:
+                return Result.Err(Exit.Fault("type"))
+
+
+public def empty() -> Heap:
+    return Heap(arrays=[], objects=[], functions=[], collections=[], patterns=[])

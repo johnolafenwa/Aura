@@ -1,0 +1,25 @@
+# Opens and closes a small resource object in a loop.
+import sync
+import sys
+
+
+class Slot:
+    used: sync.AtomicInt
+    size: int64
+
+    def __exit__(mut self) -> None:
+        _ = self.used.add(-self.size)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    used = sync.AtomicInt(0)
+    mut peak = 0
+    mut total = 0
+    for i in range(n):
+        with slot = Slot(used=used, size=i % 9):
+            now = slot.used.add(slot.size)
+            peak = max(peak, now)
+            total += now
+    print(f"with_block_cleanup n={n} peak={peak} total={total} left={used.load()}")

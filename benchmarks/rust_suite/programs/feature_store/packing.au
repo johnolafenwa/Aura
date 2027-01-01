@@ -1,0 +1,100 @@
+# Numbers of a few bits one after the other, SPEC.md section 7. They fill bytes
+# from the lowest bit up.
+from binary import Cursor
+from binary import corrupt
+from faults import Fault
+
+# The most bits that a packed number has. Stored values are at most 10^18 in
+# size, so no two of them are further apart.
+public WIDEST: int64 = 62
+
+
+public def width_of(largest: int64) -> int64:
+    """The number of bits that `largest` needs, which is below 2^62."""
+    ensures 0 <= result and result <= 62
+    mut width = 0
+    # The smallest number that does not fit `width` bits.
+    mut bound = 1
+    while width < 62 and bound <= largest:
+        invariant 0 <= width and width <= 62 and bound >= 1
+        decreases 62 - width
+        bound = bound * 2
+        width += 1
+    return width
+
+
+public def packed_size(count: int64, width: int64) -> int64:
+    """The bytes that `count` numbers of `width` bits take."""
+    requires 0 <= count and count <= 1000000000
+    requires 0 <= width and width <= 62
+    ensures result * 8 >= count * width and result * 8 < count * width + 8
+    return (count * width + 7) // 8
+
+
+public def pack(data: mut list[uint8], values: list[int64], base: int64, width: int64):
+    """Adds the low `width` bits of how far each value is above `base`."""
+    requires 0 <= width and width <= 62
+    # Bits that do not fill a byte yet. There are fewer than 8 between values.
+    mut open: uint128 = 0
+    mut used: int64 = 0
+    for value in values:
+        open = open | (((value - base) as uint128) << (used as uint128))
+        used += width
+        while used >= 8:
+            data.append((open & 0xFF) as uint8)
+            open = open >> 8
+            used -= 8
+    if used > 0:
+        data.append((open & 0xFF) as uint8)
+
+
+public def unpack(
+    cursor: mut Cursor,
+    count: int64,
+    width: int64,
+) -> Result[list[int64], Fault]:
+    """Reads `count` numbers of `width` bits."""
+    requires 0 <= count and count <= 1000000000
+    if width < 0 or width > WIDEST:
+        return Result.Err(corrupt())
+    data = try cursor.take(packed_size(count, width))
+    if width == 0:
+        return Result.Ok([0] * count)
+    mask = ((1 as uint128) << (width as uint128)) - 1
+    mut found = list[int64].with_capacity(count)
+    mut open: uint128 = 0
+    mut used: int64 = 0
+    mut next = 0
+    for _ in range(count):
+        while used < width:
+            open = open | ((data[next] as uint128) << (used as uint128))
+            next += 1
+            used += 8
+        found.append((open & mask) as int64)
+        open = open >> (width as uint128)
+        used -= width
+    if open != 0:
+        return Result.Err(corrupt())
+    return Result.Ok(found)
+
+
+public def pack_flags(data: mut list[uint8], flags: list[bool]):
+    """One bit for each flag."""
+    mut open: int64 = 0
+    mut bit: int64 = 1
+    for flag in flags:
+        if flag:
+            open += bit
+        bit = bit * 2
+        if bit == 256:
+            data.append(open as uint8)
+            open = 0
+            bit = 1
+    if bit > 1:
+        data.append(open as uint8)
+
+
+public def unpack_flags(cursor: mut Cursor, count: int64) -> Result[list[bool], Fault]:
+    requires 0 <= count and count <= 1000000000
+    bits = try unpack(cursor, count, 1)
+    return Result.Ok([bit == 1 for bit in bits])

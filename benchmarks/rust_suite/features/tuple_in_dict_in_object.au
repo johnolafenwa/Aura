@@ -1,0 +1,41 @@
+# An object keeps a dictionary of (first seen, times seen) pairs.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Tracker:
+    seen: dict[int64, (int64, int64)]
+    clock: int64
+
+    def visit(mut self, page: int64):
+        self.clock += 1
+        match self.seen.get(page):
+            case Lookup.Found(pair):
+                self.seen[page] = (pair[0], pair[1] + 1)
+            case Lookup.Missing:
+                self.seen[page] = (self.clock, 1)
+
+    def score(self, page: int64) -> int64:
+        match self.seen.get(page):
+            case Lookup.Found(pair):
+                return pair[0] % 10 + pair[1]
+            case Lookup.Missing:
+                return 0
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    pages = n // 4 + 1
+    mut seed = 37
+    mut tracker = Tracker(seen={}, clock=0)
+    for _ in range(n):
+        seed = step(seed)
+        tracker.visit(seed % pages)
+    mut total = 0
+    for page in range(pages):
+        total += tracker.score(page)
+    print(f"tuple_in_dict_in_object n={n} pages={len(tracker.seen)} total={total}")

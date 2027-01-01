@@ -1,0 +1,128 @@
+# Stores float32 numbers as float16 and as bfloat16, reads them back, and measures the loss.
+#
+# Rounding is to the nearest number that the format has, and ties go to the even one. The
+# numbers include ties, some too large for float16, and some too small for its full precision.
+import math
+import sys
+import time
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+# A 16-bit format: a sign, an exponent, and `fraction_bits` bits after the binary point.
+class Format:
+    name: str
+    fraction_bits: int64
+    # The exponent of the smallest number with full precision.
+    lowest: int64
+    # The bits that stand for infinity.
+    infinity: int64
+
+    def pack(self, value: float32) -> uint16:
+        sign = 32768 if value < 0.0 else 0
+        size = abs(value) as float64
+        if size == 0.0:
+            return sign as uint16
+        exponent = max(math.floor(math.log2(size)), self.lowest)
+        step = math.pow(2.0, (exponent - self.fraction_bits).to_float())
+        fraction = round(size / step)
+        # A fraction that rounds up to the next power of two carries into the exponent.
+        bits = ((exponent - self.lowest) << self.fraction_bits) + fraction
+        return (sign | min(bits, self.infinity)) as uint16
+
+    def unpack(self, packed: uint16) -> float32:
+        bits = packed as int64
+        size = bits & 32767
+        one = 1 << self.fraction_bits
+        field = size >> self.fraction_bits
+        mut fraction = size & one - 1
+        mut exponent = self.lowest - self.fraction_bits
+        if field > 0:
+            fraction += one
+            exponent += field - 1
+        mut value = math.inf
+        if size < self.infinity:
+            value = fraction.to_float() * math.pow(2.0, exponent.to_float())
+        return (-value if bits >= 32768 else value) as float32
+
+
+# One number in four has few bits, so that it lies halfway between two results.
+def random_values(count: int64, rng: mut Rng) -> list[float32]:
+    mut values = list[float32].with_capacity(count)
+    for _ in range(count):
+        mut fraction = rng.next() % 8388608
+        draw = rng.next()
+        if draw % 8 == 0:
+            fraction = fraction // 4096 * 4096
+        elif draw % 8 == 1:
+            fraction = fraction // 32768 * 32768
+        size = (8388608 + fraction).to_float() * math.pow(
+            2.0,
+            (draw // 16 % 44 - 50).to_float(),
+        )
+        values.append((size if draw // 8 % 2 == 0 else -size) as float32)
+    return values
+
+
+class Loss:
+    infinite: int64
+    zeros: int64
+    exact: int64
+    error: float64
+    checksum: int64
+
+
+def measure(
+    values: list[float32],
+    packed: list[uint16],
+    restored: list[float32],
+) -> Loss:
+    mut loss = Loss(infinite=0, zeros=0, exact=0, error=0.0, checksum=0)
+    for i in range(values.len()):
+        value = values[i] as float64
+        other = restored[i] as float64
+        if other == value:
+            loss.exact += 1
+        elif other == 0.0:
+            loss.zeros += 1
+        elif abs(other) == math.inf:
+            loss.infinite += 1
+        else:
+            loss.error += abs((other - value) / value)
+        loss.checksum = (loss.checksum * 31 + packed[i] as int64) % 1000000007
+    return loss
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=318)
+    values = random_values(count, rng)
+    formats = [
+        Format(name="f16", fraction_bits=10, lowest=-14, infinity=31744),
+        Format(name="bf16", fraction_bits=7, lowest=-126, infinity=32640),
+    ]
+    started = time.monotonic()
+    mut line = f"half_floats values={count}"
+    for format in formats:
+        packed = [format.pack(value) for value in values]
+        restored = [format.unpack(bits) for bits in packed]
+        loss = measure(values, packed, restored)
+        mean = loss.error / count.to_float() * 1000.0
+        line += f" {format.name}_exact={loss.exact} {format.name}_infinite={loss.infinite} {format.name}_zeros={loss.zeros} {format.name}_error={mean:.4f} {format.name}_checksum={loss.checksum}"
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    print(line)

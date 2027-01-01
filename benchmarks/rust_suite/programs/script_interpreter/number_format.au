@@ -1,0 +1,53 @@
+# Integral formatting in bases 2 through 36. The runtime has no
+# floating-point values, so fixed-point formatting adds zeroes only.
+import values
+from values import Exit, Value
+
+
+def digit(value: int64) -> str:
+    if value < 10:
+        return chr(48 + value)
+    return chr(87 + value)
+
+
+def magnitude(number: int64, radix: int64) -> str:
+    if number == 0:
+        return "0"
+    mut remaining = number
+    mut digits: list[str] = []
+    while remaining > 0:
+        digits.append(digit(remaining % radix))
+        remaining = remaining // radix
+    digits.reverse()
+    return "".join(digits)
+
+
+def to_base(number: int64, args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 0, 1)
+    radix = try values.numeric_argument(args, 0, 10)
+    if radix < 2 or radix > 36:
+        return Result.Err(Exit.Fault("range"))
+    text = magnitude(abs(number), radix)
+    if number < 0:
+        return Result.Ok(Value.Text("-" + text))
+    return Result.Ok(Value.Text(text))
+
+
+def fixed(number: int64, args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 0, 1)
+    places = try values.numeric_argument(args, 0, 0)
+    if places < 0 or places > 20:
+        return Result.Err(Exit.Fault("range"))
+    if places == 0:
+        return Result.Ok(Value.Text(f"{number}"))
+    zeroes = "00000000000000000000"
+    fraction = zeroes[:places]
+    return Result.Ok(Value.Text(f"{number}.{fraction}"))
+
+
+public def method(number: int64, name: str, args: list[Value]) -> Result[Value, Exit]:
+    if name == "toString":
+        return to_base(number, args)
+    if name == "toFixed":
+        return fixed(number, args)
+    return Result.Err(Exit.Fault("type"))

@@ -1,0 +1,243 @@
+# The definitions that are in force, and how they are found, SPEC.md sections 5
+# and 8.
+from columns import Type
+from faults import Fault
+from faults import Trouble
+from faults import fault
+from printing import entity_text
+from printing import service_text
+from printing import source_text
+from printing import view_text
+from syntax import Definition
+from syntax import Entity
+from syntax import Field
+from syntax import Making
+from syntax import Output
+from syntax import Service
+from syntax import Source
+from syntax import View
+from typing import Scope
+from typing import aggregate_type
+from typing import check
+from typing import new_scope
+
+
+public class KnownView:
+    """A view and the types of its outputs."""
+    public view: View
+    public types: list[Type]
+
+
+public class Registry:
+    """All definitions, each kind in the order in which they came."""
+    public entities: list[Entity]
+    public sources: list[Source]
+    public views: list[KnownView]
+    public services: list[Service]
+
+    public def entity_type(self, name: str) -> Result[Type, Fault]:
+        for entity in self.entities:
+            if entity.name == name:
+                return Result.Ok(entity.type)
+        return Result.Err(fault(Trouble.Unknown))
+
+    public def source_place(self, name: str) -> int64:
+        """The position of a source, or -1."""
+        ensures -1 <= result and result < len(self.sources)
+        for i in range(len(self.sources)):
+            if self.sources[i].name == name:
+                return i
+        return -1
+
+    public def view_place(self, name: str, version: int64) -> int64:
+        """The position of a version of a view, or -1. Version 0 is the newest
+        one."""
+        ensures -1 <= result and result < len(self.views)
+        mut found = -1
+        mut newest = 0
+        for i in range(len(self.views)):
+            invariant -1 <= found and found < len(self.views)
+            view view = self.views[i].view
+            if view.name != name:
+                continue
+            if view.version == version or (version == 0 and view.version > newest):
+                found = i
+                newest = view.version
+        return found
+
+    public def service_place(self, name: str) -> int64:
+        """The position of a service, or -1."""
+        ensures -1 <= result and result < len(self.services)
+        for i in range(len(self.services)):
+            if self.services[i].name == name:
+                return i
+        return -1
+
+    public def install(mut self, definition: own Definition) -> Result[None, Fault]:
+        """Puts a definition in force. The caller checked it, or the journal
+        holds it, which only takes what was checked."""
+        match own definition:
+            case Definition.OfEntity(entity):
+                self.entities.append(entity)
+            case Definition.OfSource(source):
+                self.sources.append(source)
+            case Definition.OfView(view):
+                types = try self.view_types(view)
+                self.views.append(KnownView(view=view, types=types))
+            case Definition.OfService(service):
+                # The views that it uses must be there.
+                _ = try answers_of(self, service)
+                place = self.service_place(service.name)
+                if place < 0:
+                    self.services.append(service)
+                else:
+                    self.services[place] = service
+        return Result.Ok(None)
+
+    public def source_columns(self, source: Source) -> Result[list[Field], Fault]:
+        """The columns of a source, as its files have them, but for `late`."""
+        mut found: list[Field] = []
+        for entity in source.entities:
+            type = try self.entity_type(entity.entity)
+            found.append(Field(name=entity.column.clone(), type=type, required=true))
+        found.append(Field(name=source.time.clone(), type=Type.Time, required=true))
+        for key in source.key:
+            found.append(Field(name=key.name.clone(), type=key.type, required=true))
+        for field in source.fields:
+            found.append(
+                Field(name=field.name.clone(), type=field.type, required=field.required)
+            )
+        return Result.Ok(found)
+
+    public def field_scope(self, source: Source) -> Result[Scope, Fault]:
+        """What a feature can be made of."""
+        mut scope = new_scope()
+        for field in try self.source_columns(source):
+            if field.name != source.time:
+                scope.add(field.name.clone(), field.type)
+        return Result.Ok(scope)
+
+    public def view_types(self, view: View) -> Result[list[Type], Fault]:
+        """The types of a view's outputs, when the view is right."""
+        place = self.source_place(view.source)
+        if place < 0:
+            return Result.Err(fault(Trouble.Unknown))
+        fields = try self.field_scope(self.sources[place])
+        mut scope = new_scope()
+        for output in view.outputs:
+            type = try output_type(output, fields, scope)
+            scope.add(output.name.clone(), type)
+        return Result.Ok(scope.types)
+
+    public def view_columns(self, place: int64) -> Result[list[Field], Fault]:
+        """The columns of a view's rows."""
+        requires 0 <= place and place < len(self.views)
+        view known = self.views[place]
+        entity = known.view.entity.clone()
+        type = try self.entity_type(entity)
+        mut found = [Field(name=entity, type=type, required=true)]
+        found.append(Field(name="time", type=Type.Time, required=true))
+        for i in range(len(known.view.outputs)):
+            name = known.view.outputs[i].name.clone()
+            found.append(Field(name=name, type=known.types[i], required=false))
+        return Result.Ok(found)
+
+    public def texts(self) -> list[str]:
+        """The canonical text of every definition."""
+        mut found: list[str] = []
+        for entity in self.entities:
+            found.append(entity_text(entity))
+        for source in self.sources:
+            found.append(source_text(source))
+        for known in self.views:
+            found.append(view_text(known.view))
+        for service in self.services:
+            found.append(service_text(service))
+        return found
+
+
+public def new_registry() -> Registry:
+    return Registry(entities=[], sources=[], views=[], services=[])
+
+
+public def output_type(
+    output: Output,
+    fields: Scope,
+    scope: Scope,
+) -> Result[Type, Fault]:
+    """The type of one output of a view. `fields` are those of the events, and
+    `scope` holds the outputs before it."""
+    match output.making:
+        case Making.Feature(aggregate):
+            mut type = Type.Int
+            if aggregate.field != "":
+                type = try fields.type_of(aggregate.field)
+            return aggregate_type(aggregate, type)
+        case Making.Derived(value):
+            return check(value, scope)
+
+
+# What a service answers.
+
+
+public class Answer:
+    """An output of a service. `view` and `place` say where a feature is: the
+    position of the view in the registry and of the output in the view. A
+    derived value has -1 for both."""
+    public column: str
+    # The name in expressions.
+    public name: str
+    public type: Type
+    public view: int64
+    public place: int64
+
+
+public def answers_of(
+    registry: Registry,
+    service: Service,
+) -> Result[list[Answer], Fault]:
+    """The outputs of a service in their order."""
+    mut found: list[Answer] = []
+    mut scope = new_scope()
+    for used in service.uses:
+        at = registry.view_place(used.view, used.version)
+        if at < 0:
+            return Result.Err(fault(Trouble.Unknown))
+        view known = registry.views[at]
+        mut places: list[int64] = []
+        for chosen in used.chosen:
+            place = output_place(known.view, chosen)
+            if place < 0:
+                return Result.Err(fault(Trouble.Unknown))
+            places.append(place)
+        if places.is_empty():
+            places = [place for place in range(len(known.view.outputs))]
+        for place in places:
+            name = f"{used.view}.{known.view.outputs[place].name}"
+            column = f"{used.view}__{known.view.outputs[place].name}"
+            type = known.types[place]
+            scope.add(name.clone(), type)
+            found.append(
+                Answer(column=column, name=name, type=type, view=at, place=place)
+            )
+    for output in service.derived:
+        match output.making:
+            case Making.Derived(value):
+                type = try check(value, scope)
+                name = output.name.clone()
+                scope.add(name.clone(), type)
+                found.append(
+                    Answer(column=name.clone(), name=name, type=type, view=-1, place=-1)
+                )
+            case Making.Feature(_):
+                pass
+    return Result.Ok(found)
+
+
+public def output_place(view: View, name: str) -> int64:
+    """The position of an output in a view, or -1."""
+    ensures -1 <= result and result < len(view.outputs)
+    for i in range(len(view.outputs)):
+        if view.outputs[i].name == name:
+            return i
+    return -1

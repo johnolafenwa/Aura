@@ -1,0 +1,84 @@
+# Losses and gradients of batches, and how good a model is on text that it was not
+# trained on, SPEC.md sections 7 and 9.
+from loader import Batch
+from model import Dropout
+from model import Model
+from model import no_dropout
+from operators import cross_entropy
+from tape import new_tape
+
+
+public class BatchLoss:
+    """The mean loss of a batch, and its slopes for each parameter."""
+    public loss: float64
+    public gradients: list[Array[float32]]
+
+
+public def loss_and_gradients(
+    model: Model,
+    batch: Batch,
+    dropout: mut Dropout,
+    share: float64,
+) -> BatchLoss:
+    """Goes to the loss of a batch and back. The gradients are multiplied by
+    `share`."""
+    requires model.is_ready()
+    ensures len(result.gradients) == len(model.weights)
+    mut tape = new_tape()
+    scores = model.forward(tape, batch.inputs, model.config.context, dropout)
+    loss = tape.loss(scores, batch.targets.copy())
+    value = tape.value(loss)[0] as float64
+    gradients = tape.slopes(share as float32, len(model.weights))
+    return BatchLoss(loss=value, gradients=gradients)
+
+
+public class Evaluation:
+    public loss: float64
+    # How many tokens were guessed, and of how many.
+    public right: int64
+    public tokens: int64
+
+    public def accuracy(self) -> float64:
+        return self.right.to_float() / max(1, self.tokens).to_float()
+
+
+public def best_column(scores: Array[float32], row: int64) -> int64:
+    """The token with the highest score in a row, the first of equal ones."""
+    ensures result >= 0
+    mut best = 0
+    for column in range(1, scores.shape()[1]):
+        invariant best >= 0
+        if scores[row, column] > scores[row, best]:
+            best = column
+    return best
+
+
+def count_right(scores: Array[float32], targets: list[int64]) -> int64:
+    mut right = 0
+    for row in range(len(targets)):
+        if best_column(scores, row) == targets[row]:
+            right += 1
+    return right
+
+
+public def evaluate(model: Model, batches: list[Batch]) -> Evaluation:
+    """The mean loss over all tokens, without dropout."""
+    requires model.is_ready()
+    mut total = 0.0
+    mut right = 0
+    mut tokens = 0
+    mut dropout = no_dropout()
+    for batch in batches:
+        invariant model.is_ready() and dropout.rng.is_valid()
+        mut tape = new_tape()
+        place = model.forward(tape, batch.inputs, model.config.context, dropout)
+        scores = tape.value(place)
+        losses = cross_entropy(scores, batch.targets)
+        total += sum(losses.each)
+        right += count_right(scores, batch.targets)
+        tokens += len(batch.targets)
+    return Evaluation(
+        loss=total / max(1, tokens).to_float(),
+        right=right,
+        tokens=tokens,
+    )

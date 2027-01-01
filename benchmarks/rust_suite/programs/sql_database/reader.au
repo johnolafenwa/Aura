@@ -1,0 +1,98 @@
+# The tokens of one statement, read from left to right by the parser.
+import tokens
+from faults import Fault
+from tokens import Kind
+from tokens import Token
+
+
+public class Reader:
+    """The tokens of a statement and a position in them."""
+    text: str
+    found: list[Token]
+    # Always below `len(found)`. As a class invariant, 0.19.0 cannot prove that
+    # at a call through the parser's field.
+    at: int64
+
+    public def peek(self) -> Kind:
+        return self.found[self.at].kind
+
+    public def number(self) -> int64:
+        """The value of the next token, if it is a number."""
+        return self.found[self.at].number
+
+    public def word(self) -> str:
+        """The name or the contents of the next token."""
+        return self.found[self.at].text.clone()
+
+    public def start(self) -> int64:
+        return self.found[self.at].start
+
+    public def kind_after(self, count: int64) -> Kind:
+        """The kind of the token `count` places on."""
+        requires 0 <= count and count <= 2
+        if self.at + count < len(self.found):
+            return self.found[self.at + count].kind
+        return Kind.End
+
+    public def step(mut self):
+        """Moves past a token. The last token, `End`, stays."""
+        if self.at + 1 < len(self.found):
+            self.at += 1
+
+    public def accept(mut self, kind: Kind) -> bool:
+        """Takes the next token if it is of this kind."""
+        if self.peek() != kind:
+            return false
+        self.step()
+        return true
+
+    public def expect(mut self, kind: Kind) -> Result[None, Fault]:
+        if self.accept(kind):
+            return Result.Ok(None)
+        return Result.Err(Fault.Syntax)
+
+    public def name(mut self) -> Result[str, Fault]:
+        if self.peek() != Kind.Name:
+            return Result.Err(Fault.Syntax)
+        found = self.found[self.at].text.clone()
+        self.step()
+        return Result.Ok(found)
+
+    public def optional_alias(mut self) -> Result[str, Fault]:
+        """`[AS] name`, or an empty text when there is no alias."""
+        if self.accept(Kind.As):
+            return self.name()
+        if self.peek() == Kind.Name:
+            return self.name()
+        return Result.Ok("")
+
+    public def names(mut self) -> Result[list[str], Fault]:
+        """`(name, ...)`."""
+        mut found: list[str] = []
+        try self.expect(Kind.Open)
+        while true:
+            found.append(try self.name())
+            if not self.accept(Kind.Comma):
+                break
+        try self.expect(Kind.Close)
+        return Result.Ok(found)
+
+    public def text_from(self, start: int64) -> str:
+        """The statement's text from `start` to the end of the last token read."""
+        if self.at == 0:
+            return ""
+        end = self.found[self.at - 1].end
+        match own str.from_bytes(self.text.to_bytes()[start:end]):
+            case Result.Ok(text):
+                return text
+            case Result.Err(_):
+                # Tokens begin and end between characters.
+                return ""
+
+
+public def read(text: str) -> Result[Reader, Fault]:
+    """A reader at the first token of `text`."""
+    found = try tokens.split(text)
+    if found.is_empty():
+        return Result.Err(Fault.Syntax)
+    return Result.Ok(Reader(text=text.clone(), found=found, at=0))

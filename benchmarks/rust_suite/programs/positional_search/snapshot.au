@@ -1,0 +1,146 @@
+# Canonical text snapshot. Keep a count and a running digest as bytes
+# pass through the writer, then close before replacing the public file.
+import fs
+import io
+import protocol
+from archive import Archive
+from postings import Dictionary
+from postings import Term
+
+
+public def path(directory: str) -> str:
+    return directory + "/index.txt"
+
+
+def temporary(directory: str) -> str:
+    return directory + "/index.tmp"
+
+
+public class Summary:
+    public hash: int64
+    public bytes: int64
+    public versions: int64
+    public searches: int64
+    public postings: int64
+
+    public def account(mut self, line: str) -> Result[None, io.Error]:
+        previous = self.hash
+        if previous < 0 or previous >= 1000000007:
+            return Result.Err(io.Error.InvalidData)
+        self.hash = protocol.digest(previous, line + "\n")
+        self.bytes += line.byte_len() + 1
+        return Result.Ok(None)
+
+    public def trailer(self) -> str:
+        return f"END {self.versions} {self.searches} {self.postings} {self.hash}"
+
+
+public def summary() -> Summary:
+    return Summary(hash=17, bytes=0, versions=0, searches=0, postings=0)
+
+
+class Writer:
+    counts: Summary
+    pending: list[str]
+
+    def flush(mut self, file: mut fs.File) -> Result[None, io.Error]:
+        if self.pending.is_empty():
+            return Result.Ok(None)
+        block = "\n".join(self.pending) + "\n"
+        try file.write_all(block)
+        self.pending = []
+        return Result.Ok(None)
+
+    def line(mut self, file: mut fs.File, text: str) -> Result[None, io.Error]:
+        try self.counts.account(text)
+        self.pending.append(text.clone())
+        if self.pending.len() >= 256:
+            try self.flush(file)
+        return Result.Ok(None)
+
+    def documents(
+        mut self,
+        file: mut fs.File,
+        store: Archive,
+    ) -> Result[None, io.Error]:
+        for i, history in enumerate(store.records):
+            for j, revision in enumerate(history.versions):
+                text = revision.serialize(i + 1, j + 1)
+                try self.line(file, text)
+                self.counts.versions += 1
+        return Result.Ok(None)
+
+    def searches(
+        mut self,
+        file: mut fs.File,
+        store: Archive,
+    ) -> Result[None, io.Error]:
+        for name in sorted(store.searches.keys()):
+            query = store.searches[name].clone()
+            try self.line(file, f"S {name} {query}")
+            self.counts.searches += 1
+        return Result.Ok(None)
+
+    def term(
+        mut self,
+        file: mut fs.File,
+        term: Term,
+    ) -> Result[None, io.Error]:
+        for id in sorted(term.documents.keys()):
+            text = term.documents[id].serialize(term.word, id)
+            try self.line(file, text)
+            self.counts.postings += 1
+        return Result.Ok(None)
+
+    def dictionary(
+        mut self,
+        file: mut fs.File,
+        index: Dictionary,
+    ) -> Result[None, io.Error]:
+        for word in index.words():
+            slot = index.slots[word]
+            try self.term(file, index.terms[slot])
+        return Result.Ok(None)
+
+    def finish(mut self, file: mut fs.File) -> Result[int64, io.Error]:
+        try self.flush(file)
+        trailer = self.counts.trailer() + "\n"
+        try file.write_all(trailer)
+        try file.flush()
+        return Result.Ok(self.counts.bytes + trailer.byte_len())
+
+
+def write(
+    file: mut fs.File,
+    store: Archive,
+    generation: int64,
+) -> Result[int64, io.Error]:
+    mut writer = Writer(counts=summary(), pending=[])
+    try writer.line(file, f"ARCHIVE 1 {generation}")
+    try writer.documents(file, store)
+    try writer.searches(file, store)
+    try writer.dictionary(file, store.index)
+    return writer.finish(file)
+
+
+def prepare(
+    file: str,
+    store: Archive,
+    generation: int64,
+) -> Result[int64, io.Error]:
+    with sink = try fs.create(file):
+        return write(sink, store, generation)
+
+
+public def publish(
+    directory: str,
+    store: mut Archive,
+) -> Result[str, io.Error]:
+    next = store.generation + 1
+    staged = temporary(directory)
+    size = try prepare(staged, store, next)
+    if (try fs.metadata(staged)).size != size:
+        return Result.Err(io.Error.InvalidData)
+    try fs.rename(staged, path(directory))
+    store.generation = next
+    return Result.Ok(f"ok {next}")

@@ -1,0 +1,11 @@
+dim batch = 8, one = 1, rows = 16, cols = 16, first = 6, second = 12, size = 3, side = 3;
+dim halfrows = rows / 2, halfcols = cols / 2, down = 2, across = 2;
+dim quarterrows = 4, quartercols = 4, flat = second * quarterrows * quartercols, classes = 4;
+
+fn loss(images: [batch, one, rows, cols], labels: [batch], k1: [first, one, size, side], b1: [first], k2: [second, first, size, side], b2: [second], w: [flat, classes]) -> [] {
+    let a = relu(conv(images, k1, rows, cols, 1, 1) + b1);
+    let p = max_over(reshape(a, [batch, first, halfrows, down, halfcols, across]), down, across);
+    let c = relu(conv(p, k2, quarterrows, quartercols, 2, 1) + b2);
+    let scores = log_softmax(reshape(c, [batch, flat]) @ w, classes);
+    return -mean(sum(scores * one_hot(labels, classes), classes));
+}

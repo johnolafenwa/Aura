@@ -1,0 +1,4 @@
+entity e: int;
+source s { entity e = e; time t; field i: int; field d: dec; field b: bool; field x: str; }
+view v version 3 { from s; by e; every 1h; ttl 2h; feature f = count() over 1h; }
+view v version 2 { from s; by e; every 1h; ttl 2h; feature f = count() over 1h; }

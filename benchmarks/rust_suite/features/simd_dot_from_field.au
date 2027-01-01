@@ -1,0 +1,31 @@
+# Multiplies vectors kept in an object, eight numbers at a time.
+import sys
+from simd import F32x8
+
+
+class Store:
+    data: list[float32]
+    width: int64
+
+    def score(self, row: int64, query: list[float32]) -> float32:
+        mut total = F32x8.splat(0.0)
+        for i in range(0, self.width, 8):
+            total = total + F32x8.load(self.data, row * self.width + i) * F32x8.load(
+                query,
+                i,
+            )
+        return total.sum()
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    store = Store(
+        data=[((i * 7) % 13) as float32 / 8.0 for i in range(64 * 256)],
+        width=256,
+    )
+    query: list[float32] = [(i % 5) as float32 / 4.0 for i in range(256)]
+    mut total = 0.0
+    for i in range(n):
+        total += store.score(i % 64, query) as float64
+    print(f"simd_dot_from_field n={n} total={total:.3f}")

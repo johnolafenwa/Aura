@@ -1,0 +1,24 @@
+{
+  "seed": "9ac04050c5663736cae9c6f8c4b59c4a48745940",
+  "machine_learning": {
+    "tokenizers": ["wordpiece_encode", "unigram_viterbi_segment", "bpe_vocabulary_training", "streaming_utf8_detokenizer"],
+    "data_loading": ["length_bucketed_batches", "tabular_normalise_and_encode", "mask_and_pad_collator", "weighted_source_mixing"],
+    "weight_files": ["half_precision_shard_reader", "block_int8_quantiser", "low_rank_adapter_merge", "shard_placement_planner"],
+    "batching_and_scheduling": ["continuous_batching_simulator", "prefix_sharing_cache_blocks", "deadline_priority_queue", "speculative_decoding_simulator"],
+    "model_serving": ["event_stream_chunk_parser", "rate_limited_request_router", "top_k_top_p_sampler", "stop_sequence_matcher"],
+    "cpu_tensor_maths": ["conv2d_and_pooling", "masked_softmax_attention", "layer_norm_gelu_block", "strided_broadcast_and_reduce"],
+    "training_loops": ["two_layer_network_backprop", "logistic_regression_adam", "scalar_autograd_graph", "gradient_boosted_stumps"],
+    "vector_search": ["inverted_file_index", "navigable_small_world_graph", "product_quantisation_search", "filtered_cosine_top_k"],
+    "agent_tools": ["tool_call_schema_checker", "patch_hunk_applier", "conversation_memory_trimmer", "plan_graph_executor"]
+  },
+  "general": {
+    "databases": ["b_tree_index", "log_structured_merge_store", "write_ahead_log_replay", "snapshot_visibility_checker"],
+    "networking": ["http_request_head_parser", "dns_message_codec", "longest_prefix_routes", "stream_reassembly"],
+    "text": ["config_file_parser", "ranked_inverted_index", "text_table_layout", "spelling_corrector"],
+    "simulation": ["bank_queue_events", "cloth_springs", "epidemic_on_a_network", "road_traffic_cells"],
+    "language_tools": ["pratt_parser_and_folding", "linear_scan_registers", "type_unification", "stack_machine"],
+    "geometry_and_games": ["convex_hull_and_containment", "quadtree_neighbours", "sudoku_solver", "chess_move_counter"],
+    "business": ["stock_allocation", "payroll_run", "recurring_calendar", "invoice_matching"],
+    "codecs": ["sliding_window_compressor", "base32_with_checksum", "sha256_tree", "tagged_field_codec"]
+  }
+}

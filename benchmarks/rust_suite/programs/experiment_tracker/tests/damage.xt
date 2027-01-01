@@ -1,0 +1,8 @@
+# Damaged points are only noticed for the rows that they are needed for.
+project p; start p "one"; start p "two"; start p "three";
+log 1 step 1 m = 2; log 1 step 2 m = 3; log 2 step 1 m = 1; log 2 step 2 m = 5; log 3 step 1 n = 5;
+checkpoint; damage "store/segment-000001.col" 9; reopen;
+runs p select id, metric.m.std; runs p select id, metric.m.std as s limit 0; runs p select id, metric.m.std as s order id desc limit 2; runs p select id, metric.m.std as s order id limit 1 offset 1;
+runs p select id, metric.m.std as s order s limit 0; runs p select id order metric.m.std limit 1; runs p select sum(metric.m.std) limit 0; runs p select sum(metric.m.std);
+runs p group metric.m is missing as none select none, metric.m.std limit 1 offset 1; runs p group metric.m is missing as none select metric.m.std as s, count(metric.m.std) as c limit 1 offset 1;
+runs p where id > 1 select id, metric.m.std; runs p where metric.m.std > 1 limit 0; runs p group metric.m.std limit 0;

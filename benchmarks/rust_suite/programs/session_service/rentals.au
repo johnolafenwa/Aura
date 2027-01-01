@@ -1,0 +1,218 @@
+# A reservation becomes a loan only on collection. The stored rate and
+# bond remain in effect even after the catalogue price changes.
+import faults
+import input
+from desk import Desk
+from faults import Fault
+from input import Form
+from records import Rental
+
+
+def owned_index(store: Desk, form: Form) -> Result[int64, Fault]:
+    id = try form.row("rental", store.rentals.len())
+    try form.authorize(store.rentals[id - 1].user)
+    return Result.Ok(id - 1)
+
+
+def editable_index(store: Desk, form: Form, state: str) -> Result[int64, Fault]:
+    index = try owned_index(store, form)
+    view rental = store.rentals[index]
+    if rental.state != state:
+        return Result.Err(faults.conflict("state"))
+    try form.revision(rental.revision)
+    return Result.Ok(index)
+
+
+def cancel(store: mut Desk, form: Form) -> Result[str, Fault]:
+    index = try editable_index(store, form, "held")
+    user = store.rentals[index].user
+    item = store.rentals[index].item
+    depot = store.rentals[index].depot
+    qty = store.rentals[index].quantity
+    refund = store.rentals[index].rent + store.rentals[index].bond
+    store.post(user, "cancel", refund)
+    store.items[item - 1].depots[depot - 1].held -= qty
+    store.items[item - 1].depots[depot - 1].free += qty
+    store.movement(item, depot, "cancel", qty)
+    store.rentals[index].state = "cancelled"
+    store.rentals[index].refund = refund
+    store.rentals[index].revision += 1
+    return Result.Ok(f"refund={refund}")
+
+
+def collect(store: mut Desk, form: Form) -> Result[str, Fault]:
+    index = try editable_index(store, form, "held")
+    item = store.rentals[index].item
+    depot = store.rentals[index].depot
+    qty = store.rentals[index].quantity
+    due = store.day + store.rentals[index].days
+    store.items[item - 1].depots[depot - 1].held -= qty
+    store.items[item - 1].depots[depot - 1].checked_out += qty
+    store.movement(item, depot, "collect", qty)
+    store.rentals[index].state = "out"
+    store.rentals[index].due = due
+    store.rentals[index].revision += 1
+    return Result.Ok(f"due={due}")
+
+
+def extend_loan(store: mut Desk, form: Form) -> Result[str, Fault]:
+    index = try editable_index(store, form, "out")
+    days = try form.days()
+    if store.rentals[index].due < store.day:
+        return Result.Err(faults.conflict("overdue"))
+    user = store.rentals[index].user
+    qty = store.rentals[index].quantity
+    charge = store.rentals[index].rate * qty * days
+    due = store.rentals[index].due + days
+    try store.debit(user, "extend", charge)
+    store.rentals[index].rent += charge
+    store.rentals[index].days += days
+    store.rentals[index].due = due
+    store.rentals[index].revision += 1
+    return Result.Ok(f"due={due} charge={charge}")
+
+
+class Settlement:
+    user: int64
+    item: int64
+    depot: int64
+    good: int64
+    damaged: int64
+    lost: int64
+    fee: int64
+    refund: int64
+    points: int64
+
+    def move_units(self, store: mut Desk):
+        i = self.item - 1
+        d = self.depot - 1
+        quantity = self.good + self.damaged + self.lost
+        store.items[i].depots[d].checked_out -= quantity
+        if self.good > 0:
+            store.items[i].depots[d].free += self.good
+            store.movement(self.item, self.depot, "good", self.good)
+        if self.damaged > 0:
+            store.items[i].depots[d].repair += self.damaged
+            store.movement(self.item, self.depot, "damage", self.damaged)
+            _ = store.open_ticket(
+                self.item,
+                self.depot,
+                self.damaged,
+                "damaged",
+            )
+        if self.lost > 0:
+            store.movement(self.item, self.depot, "lost", self.lost)
+
+    def close(self, store: mut Desk, index: int64):
+        store.post(self.user, "return", self.refund)
+        store.users[self.user - 1].points += self.points
+        store.rentals[index].state = "returned"
+        store.rentals[index].revision += 1
+        store.rentals[index].points = self.points
+        store.rentals[index].refund = self.refund
+
+    def response(self) -> str:
+        return f"refund={self.refund} fee={self.fee}"
+
+
+def assess(
+    rental: Rental,
+    day: int64,
+    damaged: int64,
+    lost: int64,
+) -> Result[Settlement, Fault]:
+    if damaged + lost > rental.quantity:
+        return Result.Err(faults.outside())
+    good = rental.quantity - damaged - lost
+    # A half bond is rounded down per unit, before multiplying.
+    damage_fee = (rental.unit_bond // 2) * damaged
+    loss_fee = rental.unit_bond * lost
+    fee = min(rental.bond, rental.late_fee(day) + damage_fee + loss_fee)
+    return Result.Ok(
+        Settlement(
+            user=rental.user,
+            item=rental.item,
+            depot=rental.depot,
+            good=good,
+            damaged=damaged,
+            lost=lost,
+            fee=fee,
+            refund=rental.bond - fee,
+            points=rental.rent // 10,
+        )
+    )
+
+
+def bring_back(store: mut Desk, form: Form) -> Result[str, Fault]:
+    index = try editable_index(store, form, "out")
+    settlement = try assess(
+        store.rentals[index],
+        store.day,
+        form.number("damaged"),
+        form.number("lost"),
+    )
+    settlement.move_units(store)
+    settlement.close(store, index)
+    return Result.Ok(settlement.response())
+
+
+def list_rentals(store: Desk, form: Form) -> Result[str, Fault]:
+    owner = try form.owner(store.users.len())
+    mut rows: list[str] = []
+    for i, rental in enumerate(store.rentals):
+        if rental.user == owner:
+            rows.append(rental.brief(i + 1))
+    return Result.Ok(input.rows(rows))
+
+
+def overdue(store: Desk) -> str:
+    mut rows: list[str] = []
+    for i, rental in enumerate(store.rentals):
+        days = rental.late(store.day)
+        if days > 0:
+            fee = rental.late_fee(store.day)
+            rows.append(f"{i + 1}:{rental.user}:{days}:{fee}")
+    return input.rows(rows)
+
+
+def aging(store: Desk) -> str:
+    mut current = 0
+    mut week = 0
+    mut older = 0
+    for rental in store.rentals:
+        if rental.state != "out":
+            continue
+        days = rental.late(store.day)
+        if days == 0:
+            current += rental.quantity
+        elif days <= 7:
+            week += rental.quantity
+        else:
+            older += rental.quantity
+    return f"current={current} week={week} older={older}"
+
+
+public def handle(store: mut Desk, path: str, form: Form) -> Result[str, Fault]:
+    match path:
+        case "/rental":
+            index = try owned_index(store, form)
+            return Result.Ok(store.rentals[index].describe(index + 1))
+        case "/rentals":
+            return list_rentals(store, form)
+        case "/cancel":
+            return cancel(store, form)
+        case "/collect":
+            return collect(store, form)
+        case "/extend":
+            return extend_loan(store, form)
+        case "/return":
+            return bring_back(store, form)
+        case "/receipt":
+            index = try owned_index(store, form)
+            return Result.Ok(store.rentals[index].receipt())
+        case "/overdue":
+            return Result.Ok(overdue(store))
+        case "/aging":
+            return Result.Ok(aging(store))
+        case _:
+            return Result.Err(faults.missing("route"))

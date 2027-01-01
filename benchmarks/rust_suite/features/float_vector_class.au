@@ -1,0 +1,34 @@
+# Moves a point around with an operator class.
+import math
+import sys
+
+
+copy class Vector:
+    x: float64
+    y: float64
+    z: float64
+
+    def length(self) -> float64:
+        return math.sqrt(self.x * self.x + self.y * self.y + self.z * self.z)
+
+    def scaled(self, by: float64) -> Vector:
+        return Vector(x=self.x * by, y=self.y * by, z=self.z * by)
+
+
+impl Add[Vector, Vector] for Vector:
+    def add(self, other: Vector) -> Vector:
+        return Vector(x=self.x + other.x, y=self.y + other.y, z=self.z + other.z)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut position = Vector(x=1.0, y=2.0, z=3.0)
+    mut speed = Vector(x=0.1, y=-0.2, z=0.05)
+    mut path = 0.0
+    for _ in range(n):
+        pull = position.scaled(-0.01 / position.length())
+        speed = speed + pull
+        position = position + speed
+        path += speed.length()
+    print(f"float_vector_class n={n} path={path:.6f} x={position.x:.6f}")

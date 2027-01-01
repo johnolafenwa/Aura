@@ -1,0 +1,180 @@
+# Places a model's tensors on 8 devices, or on disk, a layer at a time.
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+enum NumberType:
+    Float32
+    Float16
+    BFloat16
+    Int8
+
+
+class Tensor:
+    name: str
+    kind: NumberType
+    shape: list[int64]
+
+    def bytes(self) -> int64:
+        mut count = 1
+        for size in self.shape:
+            count *= size
+        return count * width(self.kind)
+
+
+class Group:
+    name: str
+    bytes: int64
+    tensors: list[int64]
+
+
+class Device:
+    name: str
+    capacity: int64
+    used: int64
+    groups: list[str]
+
+
+def width(kind: NumberType) -> int64:
+    match kind:
+        case NumberType.Float32:
+            return 4
+        case NumberType.Float16 | NumberType.BFloat16:
+            return 2
+        case NumberType.Int8:
+            return 1
+
+
+def label(kind: NumberType) -> str:
+    match kind:
+        case NumberType.Float32:
+            return "F32"
+        case NumberType.Float16:
+            return "F16"
+        case NumberType.BFloat16:
+            return "BF16"
+        case NumberType.Int8:
+            return "I8"
+
+
+def random_kind(rng: mut Rng) -> NumberType:
+    r = rng.next() % 10
+    if r == 0:
+        return NumberType.Float32
+    if r < 5:
+        return NumberType.Float16
+    if r < 8:
+        return NumberType.BFloat16
+    return NumberType.Int8
+
+
+def make_model(rng: mut Rng, layers: int64) -> list[Tensor]:
+    parts = [
+        "self_attn.q_proj",
+        "self_attn.k_proj",
+        "self_attn.v_proj",
+        "self_attn.o_proj",
+        "mlp.gate_proj",
+        "mlp.up_proj",
+        "mlp.down_proj",
+    ]
+    mut tensors: list[Tensor] = []
+    tensors.append(Tensor(name="model.embed_tokens.weight", kind=NumberType.Float16, shape=[32000, 512]))
+    for layer in range(layers):
+        for part in parts:
+            tensors.append(
+                Tensor(
+                    name=f"model.layers.{layer}.{part}.weight",
+                    kind=random_kind(rng),
+                    shape=[256 + 64 * (rng.next() % 5), 512],
+                )
+            )
+        tensors.append(
+            Tensor(name=f"model.layers.{layer}.input_layernorm.weight", kind=NumberType.Float32, shape=[512])
+        )
+    tensors.append(Tensor(name="model.norm.weight", kind=NumberType.Float32, shape=[512]))
+    tensors.append(Tensor(name="lm_head.weight", kind=NumberType.Float16, shape=[32000, 512]))
+    return tensors
+
+
+def group_name(tensor: str) -> str:
+    parts = tensor.split(".")
+    if parts.len() > 2 and parts[1] == "layers":
+        return f"layer.{parts[2]}"
+    if parts[0] == "model":
+        return parts[1].clone()
+    return parts[0].clone()
+
+
+def make_groups(tensors: list[Tensor]) -> dict[str, Group]:
+    mut groups: dict[str, Group] = {}
+    for i, tensor in enumerate(tensors):
+        name = group_name(tensor.name)
+        match mut groups.lookup(name):
+            case Lookup.Found(group):
+                group.bytes += tensor.bytes()
+                group.tensors.append(i)
+            case Lookup.Missing:
+                groups[name.clone()] = Group(name=name.clone(), bytes=tensor.bytes(), tensors=[i])
+    return groups
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    layers = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut rng = Rng(state=41)
+    tensors = make_model(rng, layers)
+    groups = make_groups(tensors)
+    mut total = 0
+    for tensor in tensors:
+        total += tensor.bytes()
+    mut devices: list[Device] = []
+    for i in range(8):
+        devices.append(Device(name=f"gpu:{i}", capacity=total // 9, used=0, groups=[]))
+
+    mut order = groups.values()
+    order.sort(key=lambda group: (-group.bytes, group.name.clone()))
+    mut places: dict[str, str] = {}
+    mut disk = 0
+    for group in order:
+        mut best = 0
+        for i in range(1, devices.len()):
+            if devices[i].capacity - devices[i].used > devices[best].capacity - devices[best].used:
+                best = i
+        view mut device = devices[best]
+        if device.used + group.bytes <= device.capacity:
+            device.used += group.bytes
+            device.groups.append(group.name.clone())
+            places[group.name.clone()] = device.name.clone()
+        else:
+            disk += group.bytes
+            places[group.name.clone()] = "disk"
+
+    mut lines: list[str] = []
+    mut moves = 0
+    mut previous = ""
+    for name in groups.keys():
+        view place = places[name]
+        if place != previous:
+            moves += 1
+        previous = place.clone()
+        for i in groups[name].tensors:
+            view tensor = tensors[i]
+            shape = "x".join([size.to_string() for size in tensor.shape])
+            lines.append(f"{tensor.name}\t{label(tensor.kind)}\t{shape}\t{place}")
+    manifest = "\n".join(lines)
+    mut placed = 0
+    mut held = 0
+    for device in devices:
+        placed += device.used
+        held += device.groups.len()
+    print(
+        f"shard_placement_planner layers={layers} tensors={tensors.len()} devices={placed} groups={held} disk={disk} moves={moves} manifest={manifest.byte_len()}"
+    )

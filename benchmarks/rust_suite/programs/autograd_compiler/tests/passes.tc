@@ -1,0 +1,212 @@
+# Each pass alone, on graphs where every rule fits once.
+program
+dim a = 2, b = 3, c = 4, one = 1, uno = 1, six = 6, two = 2, three = 3, other = 4;
+fn folds(x: [a, b]) -> [a, b] {
+    let k = expand(2 * 3 - 1, [b, one]);
+    let line = permute(k, one, b)[one = 0];
+    let s = sum(expand(0.5, [a, b]), a) + max_over(expand(exp(0), [a, b]), a) + line;
+    let r = reshape(expand(4, [a, b]), [six]);
+    return x * s + sqrt(sum(r)) / 0;
+}
+fn adds(x: [b], y: [b]) -> [b] {
+    let p = (x + 0) + (0 + y);
+    let q = 1 + x;
+    let r = q + 2;
+    let s = x + -y;
+    let t = -x + y;
+    let u = x + x;
+    return p * q * r * s * t * u;
+}
+fn subs(x: [b], y: [b]) -> [b] { return (x - 0) * (0 - y) * (x - x + y) * (x - -y); }
+fn muls(x: [b], y: [b]) -> [b] {
+    return x * 1 + 1 * y + x * 0 + 0 * y + 3 * x + x * (0 - 1) + -x * -y + x * 2 * 4;
+}
+fn divs(x: [b], y: [b]) -> [b] { return x / 1 + 0 / y + x / 8 + y / 3 + x / 0 + x / 1e-40; }
+fn units(x: [b], y: [b]) -> [b] {
+    return - -x + -(x - y) + log(exp(x)) + relu(relu(y)) + abs(abs(x)) + abs(-y) + max(x, x) + min(y, y);
+}
+fn spreads(x: [b], y: []) -> [] {
+    return sum(sum(expand(x, [a, b, c]), a, c) * sum(expand(y, [b, c]), b)[c = 0]) + sum(expand(x, [a, b]), b)[a = 0];
+}
+fn moves(x: [a, b, one], y: [a, b]) -> [b, a] {
+    let p = permute(permute(x, b, one, a), a, b, one);
+    let q = permute(permute(x, b, one, a), one, a, b)[one = 0];
+    let r = reshape(reshape(reshape(y, [six]), [b, a]), [a, b]);
+    let s = permute(x, a, one, b)[one = 0];
+    return permute(p[one = 0] + q + r + s + permute(y, a, b), b, a);
+}
+fn groups(x: [a, b, one], y: [b]) -> [a, b] {
+    let e = expand(expand(y, [c, b]), [a, c, b])[c = 1];
+    let t = sum(sum(expand(x, [a, b, one, c]), c), one);
+    let m = max_over(max_over(expand(x, [a, uno, b, one, c]), a), c)[uno = 0][one = 0];
+    return e + t + m + sum(x, one) + expand(x, [a, b, one])[one = 0];
+}
+fn products(x: [a, b], y: [a, b, c], z: [a, b, c]) -> [] {
+    let first = rename(permute(x, b, a), [b, two]) @ rename(x, [two, three]);
+    let second = permute(y, a, c, b) @ rename(z, [a, b, other]);
+    let third = permute(y, a, c, b) @ rename(permute(permute(y, a, c, b), a, b, c), [a, b, other]);
+    let fourth = y @ rename(permute(z, a, c, b), [a, c, three]);
+    return sum(first) + sum(second) + sum(third) + sum(fourth);
+}
+fn repeats(x: [b], y: [b]) -> [b] {
+    let p = (x + y) * (y + x) + max(x, y) * max(y, x) - min(x, y) / min(y, x);
+    let q = (x - y) * (y - x) + (x / y) * (y / x) + greater(x, y) * greater(y, x) + equal(x, y) * equal(y, x);
+    return p * 2.0 + q * 2 + exp(x * 2) * exp(x * 2.0);
+}
+fn unused(x: [b], y: [b]) -> [] {
+    let p = exp(x) * 2;
+    let q = p + y;
+    return sum(p);
+}
+fn fuses(x: [b], y: [a, b], w: [b, three]) -> [] {
+    let p = x * 0.5 + 1;
+    let q = exp(p) * p;
+    let r = tanh(y);
+    let s = relu(y @ w) / 3;
+    return sum(q) + sum(r * r - y) + sum(square(s)) * 2;
+}
+fn alone(x: [b], y: [b]) -> [b] { return expand(sum(x * y) * 3, [b]); }
+fn constants() -> [] { return exp(1) + 2; }
+fn kept(x: [b]) -> [b] { return x; }
+end
+lower folds
+pass fold
+graph
+pass dead
+graph
+lower adds
+pass fold
+pass simplify
+graph
+pass simplify
+pass dead
+graph
+lower subs
+pass fold
+pass simplify
+pass dead
+graph
+lower muls
+pass fold
+pass simplify
+graph
+pass fold
+pass simplify
+pass simplify
+pass dead
+graph
+lower divs
+pass fold
+pass simplify
+pass dead
+graph
+lower units
+pass simplify
+pass dead
+graph
+pass simplify
+pass dead
+graph
+lower spreads
+pass simplify
+pass dead
+graph
+lower moves
+pass layout
+graph
+pass layout
+pass dead
+graph
+lower groups
+pass layout
+graph
+pass layout
+pass dead
+graph
+lower products
+pass layout
+graph
+pass layout
+pass dead
+graph
+lower repeats
+pass cse
+graph
+pass fold
+pass cse
+pass dead
+graph
+lower unused
+pass dead
+graph
+lower fuses
+pass fuse
+graph
+pass fold
+pass fuse
+graph
+pass dead
+graph
+pass fuse
+lower alone
+pass fold
+pass fuse
+pass dead
+graph
+lower constants
+pass fuse
+graph
+run
+lower kept
+pass fold
+pass simplify
+pass layout
+pass cse
+pass dead
+pass fuse
+graph
+# The answers stay the same.
+lower fuses
+fill x 5 -1 1
+fill y 6 -1 1
+fill w 7 -1 1
+run
+optimize
+graph
+run
+lower moves
+fill x 5 -1 1
+fill y 6 -1 1
+run
+optimize
+graph
+run
+lower groups
+fill x 5 -1 1
+fill y 6 -1 1
+run
+optimize
+graph
+run
+lower products
+fill x 5 -1 1
+fill y 6 -1 1
+fill z 7 -1 1
+run
+optimize
+graph
+run
+lower spreads
+fill x 5 -1 1
+set y 2
+run
+optimize
+graph
+run
+lower units
+fill x 5 -1 1
+fill y 6 -1 1
+run
+optimize
+graph
+run

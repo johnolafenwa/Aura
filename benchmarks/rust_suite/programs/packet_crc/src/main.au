@@ -1,0 +1,18 @@
+# Update one zlib CRC across variable-length telemetry records.
+import sys
+
+
+extern "C" def crc32_z(seed: uint64, packet: str) -> uint64
+
+
+def main():
+    match parse_int64(sys.args()[0]):
+        case Result.Ok(n):
+            mut x = 71
+            mut total: uint64 = 0
+            for i in range(n):
+                x = x * 48271 % 2147483647
+                total = crc32_z(total, f"{i}:{x}\n")
+            print(f"packet_crc records={n} crc={total}")
+        case Result.Err(_):
+            pass

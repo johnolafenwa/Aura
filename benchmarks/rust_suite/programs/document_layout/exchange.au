@@ -1,0 +1,203 @@
+# HTML preserves the document structure and links. PostScript preserves
+# pagination, using the measured width of each word rather than the
+# printer's nominal character widths.
+import geometry
+import display
+
+
+def markup(text: str) -> str:
+    entities = text.replace("&", "&amp;")
+    less = entities.replace("<", "&lt;")
+    return less.replace(">", "&gt;")
+
+
+def face(text: str, font: geometry.Face) -> str:
+    escaped = markup(text)
+    match font:
+        case geometry.Face.Regular:
+            return escaped
+        case geometry.Face.Bold:
+            return "<b>" + escaped + "</b>"
+        case geometry.Face.Mono:
+            return "<code>" + escaped + "</code>"
+
+
+def inline(token: geometry.Token) -> str:
+    styled = face(token.text, token.face)
+    if token.target == "-":
+        return styled
+    opening = "<a href=\"#" + token.target + "\">"
+    return opening + styled + "</a>"
+
+
+def contents(tokens: list[geometry.Token]) -> str:
+    mut words: list[str] = []
+    for token in tokens:
+        words.append(inline(token))
+    return " ".join(words)
+
+
+def heading(paragraph: geometry.Paragraph, body: str) -> str:
+    tag = f"h{paragraph.level}"
+    start = "<" + tag + " id=\"" + paragraph.anchor + "\">"
+    end = "</" + tag + ">"
+    return start + body + end
+
+
+def item(paragraph: geometry.Paragraph, body: str) -> str:
+    marker = face(paragraph.marker, paragraph.style.face)
+    term = "<dt>" + marker + "</dt>"
+    description = "<dd>" + body + "</dd>"
+    return "<dl>" + term + description + "</dl>"
+
+
+def paragraph(block: geometry.Paragraph) -> str:
+    body = contents(block.words)
+    if block.is_heading():
+        return heading(block, body)
+    if block.is_item():
+        return item(block, body)
+    return "<p>" + body + "</p>"
+
+
+def alignment(align: geometry.Alignment) -> str:
+    match align:
+        case geometry.Alignment.Left:
+            return "left"
+        case geometry.Alignment.Center:
+            return "center"
+        case geometry.Alignment.Right:
+            return "right"
+        case geometry.Alignment.Justify:
+            return "justify"
+
+
+def dimension(name: str, value: int64) -> str:
+    number = f"{value}"
+    return " data-" + name + "=\"" + number + "\""
+
+
+def figure(
+    width: int64,
+    height: int64,
+    align: geometry.Alignment,
+) -> str:
+    size = dimension("width", width) + dimension("height", height)
+    location = " data-align=\"" + alignment(align) + "\""
+    return "<figure" + size + location + "></figure>"
+
+
+def row(record: geometry.Row) -> str:
+    mut cells: list[str] = []
+    for cell in record.cells:
+        body = contents(cell.words)
+        cells.append("<td>" + body + "</td>")
+    return "<tr>" + "".join(cells) + "</tr>"
+
+
+def table(data: geometry.Table):
+    print("<table>")
+    for record in data.rows:
+        print(row(record))
+    print("</table>")
+
+
+def element(block: geometry.Element):
+    match block:
+        case geometry.Element.Text(text):
+            print(paragraph(text))
+        case geometry.Element.TableBlock(data):
+            table(data)
+        case geometry.Element.Rule(height):
+            print("<hr" + dimension("height", height) + ">")
+        case geometry.Element.Figure(width, height, align):
+            print(figure(width, height, align))
+        case geometry.Element.PageBreak:
+            print("<br data-break=\"page\">")
+        case geometry.Element.ColumnBreak:
+            print("<br data-break=\"column\">")
+
+
+public def html(document: geometry.Document):
+    print("<article>")
+    for block in document.elements:
+        element(block)
+    print("</article>")
+
+
+def literal(text: str) -> str:
+    # Escape the input backslashes before adding any escapes ourselves.
+    backslashes = text.replace("\\", "\\\\")
+    left = backslashes.replace("(", "\\(")
+    return "(" + left.replace(")", "\\)") + ")"
+
+
+def printer_face(font: geometry.Face) -> str:
+    match font:
+        case geometry.Face.Regular:
+            return "Helvetica"
+        case geometry.Face.Bold:
+            return "Helvetica-Bold"
+        case geometry.Face.Mono:
+            return "Courier"
+
+
+def gray(kind: display.Shape) -> str:
+    match kind:
+        case display.Shape.Rule:
+            return "0"
+        case display.Shape.Figure:
+            return "0.75"
+        case display.Shape.Cell:
+            return "0.95"
+
+
+def print_box(box: display.Box, height: int64):
+    area = box.rect
+    y = height - area.bottom()
+    color = gray(box.kind)
+    position = f"{area.x} {y}"
+    size = f"{area.width} {area.height}"
+    print(f"{color} setgray {position} {size} rectfill")
+
+
+def print_word(word: display.Word, height: int64):
+    area = word.rect
+    baseline = height - area.bottom()
+    name = printer_face(word.face)
+    font = f"{area.height} /{name} F"
+    position = f"{area.x} {baseline} translate 0 0 moveto"
+    text = literal(word.text)
+    print(f"gsave 0 setgray {font} {position}")
+    print(f"{area.width} {text} S grestore")
+
+
+def print_page(book: display.Book, page: display.Page):
+    print(f"%%Page: {page.number} {page.number}")
+    height = book.paper.height
+    for i in range(page.records.first, page.records.stop):
+        entry = book.order[i]
+        match entry.kind:
+            case display.Kind.Box:
+                print_box(book.boxes[entry.index], height)
+            case display.Kind.Word:
+                print_word(book.words[entry.index], height)
+            case _:
+                pass
+    print("showpage")
+
+
+def prologue(book: display.Book):
+    print("%!PS-Adobe-3.0")
+    print(f"%%Pages: {book.page_count()}")
+    print(f"%%BoundingBox: 0 0 {book.paper.width} {book.paper.height}")
+    print("%%EndComments")
+    print("/F { findfont exch scalefont setfont } bind def")
+    print("/S { dup stringwidth pop 3 -1 roll exch div 1 scale show } bind def")
+
+
+public def postscript(book: display.Book):
+    prologue(book)
+    for i in range(book.page_count()):
+        print_page(book, book.page(i + 1))
+    print("%%EOF")

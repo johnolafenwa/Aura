@@ -1,0 +1,120 @@
+# Vocabulary browsing and spelling suggestions share index statistics.
+import matching
+import protocol
+from archive import Archive
+from postings import Dictionary
+
+
+class Suggestion:
+    word: str
+    distance: int64
+    frequency: int64
+
+    def describe(self) -> str:
+        return f"{self.word}:{self.distance}:{self.frequency}"
+
+
+def suggest(
+    index: Dictionary,
+    word: str,
+    maximum: int64,
+    limit: int64,
+) -> str:
+    mut candidates: list[Suggestion] = []
+    for term in index.terms:
+        if term.total == 0:
+            continue
+        distance = matching.edit_distance(word, term.word)
+        if distance > maximum:
+            continue
+        candidates.append(
+            Suggestion(
+                word=term.word.clone(),
+                distance=distance,
+                frequency=term.frequency(),
+            )
+        )
+    candidates.sort(
+        key=lambda item: (item.distance, -item.frequency, item.word.clone())
+    )
+    mut rows: list[str] = []
+    for candidate in candidates:
+        if rows.len() == limit:
+            break
+        rows.append(candidate.describe())
+    return protocol.rows(rows)
+
+
+def spell(index: Dictionary, parts: list[str]) -> Result[str, str]:
+    try protocol.arity(parts, 4)
+    word = try protocol.name(parts[1])
+    maximum = try protocol.bounded(parts[2], 0, 3)
+    limit = try protocol.limit(parts[3])
+    return Result.Ok(suggest(index, word, maximum, limit))
+
+
+def prefix(index: Dictionary, parts: list[str]) -> Result[str, str]:
+    try protocol.arity(parts, 3)
+    mut start = ""
+    if parts[1] != "-":
+        start = try protocol.name(parts[1])
+    limit = try protocol.limit(parts[2])
+    mut rows: list[str] = []
+    for word in index.words():
+        if rows.len() >= limit:
+            break
+        if word.starts_with(start):
+            slot = index.slots[word]
+            rows.append(index.terms[slot].summary())
+    return Result.Ok(protocol.rows(rows))
+
+
+class Frequency:
+    slot: int64
+    word: str
+    total: int64
+
+
+def frequent(index: Dictionary, parts: list[str]) -> Result[str, str]:
+    try protocol.arity(parts, 2)
+    limit = try protocol.limit(parts[1])
+    mut words: list[Frequency] = []
+    for slot, term in enumerate(index.terms):
+        if term.total > 0:
+            words.append(
+                Frequency(
+                    slot=slot,
+                    word=term.word.clone(),
+                    total=term.total,
+                )
+            )
+    words.sort(key=lambda entry: (-entry.total, entry.word.clone()))
+    mut rows: list[str] = []
+    for word in words:
+        if rows.len() >= limit:
+            break
+        rows.append(index.terms[word.slot].summary())
+    return Result.Ok(protocol.rows(rows))
+
+
+def lookup(index: Dictionary, parts: list[str]) -> Result[str, str]:
+    try protocol.arity(parts, 2)
+    word = try protocol.name(parts[1])
+    slot = index.lookup(word)
+    if slot < 0:
+        return Result.Ok("-")
+    return Result.Ok(index.terms[slot].describe())
+
+
+public def execute(store: Archive, parts: list[str]) -> Result[str, str]:
+    match parts[0]:
+        case "POSTINGS":
+            return lookup(store.index, parts)
+        case "TERMS":
+            return prefix(store.index, parts)
+        case "SPELL":
+            return spell(store.index, parts)
+        case "FREQ":
+            return frequent(store.index, parts)
+        case _:
+            return Result.Err(protocol.syntax())

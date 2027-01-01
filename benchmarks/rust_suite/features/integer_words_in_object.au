@@ -1,0 +1,29 @@
+# Runs a small random number machine kept in an object.
+import sys
+
+
+class Machine:
+    words: list[uint32]
+    at: int64
+
+    def next(mut self) -> uint32:
+        first = self.words[self.at]
+        second = self.words[(self.at + 7) % 16]
+        value = first.wrapping_add(second.rotate_left(9)) ^ (first >> 3)
+        self.words[self.at] = value
+        self.at = (self.at + 1) % 16
+        return value
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut machine = Machine(words=[(i * 2654435 + 1) as uint32 for i in range(16)], at=0)
+    mut total = 0
+    mut odd = 0
+    for _ in range(n):
+        value = machine.next()
+        total += (value % 1000) as int64
+        if value & 1 == 1:
+            odd += 1
+    print(f"integer_words_in_object n={n} total={total} odd={odd}")

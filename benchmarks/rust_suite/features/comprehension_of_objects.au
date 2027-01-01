@@ -1,0 +1,20 @@
+# Builds and filters objects with comprehensions.
+import sys
+
+
+class User:
+    name: str
+    age: int64
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    users = [User(name=f"user{i}", age=i * 7 % 90) for i in range(n)]
+    adults = [user.name.clone() for user in users if user.age >= 18]
+    ages = [user.age for user in users]
+    by_name = {user.name.clone(): user.age for user in users if user.age % 10 == 0}
+    letters = sum([name.byte_len() for name in adults])
+    print(
+        f"comprehension_of_objects n={n} adults={len(adults)} letters={letters} ages={sum(ages)} round={sum(by_name.values())}"
+    )

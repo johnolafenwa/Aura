@@ -1,0 +1,45 @@
+# Uses a trait that an object forwards to one of its fields.
+import sys
+
+
+trait Counter:
+    def add(mut self, amount: int64)
+    def value(self) -> int64
+
+
+class Tally:
+    total: int64
+
+
+impl Counter for Tally:
+    def add(mut self, amount: int64):
+        self.total += amount
+
+    def value(self) -> int64:
+        return self.total
+
+
+class Page:
+    title: str
+    visits: Tally
+
+
+impl Counter for Page by visits
+
+
+def fill[C: Counter](counter: mut C, n: int64):
+    for i in range(n):
+        value = counter.value()
+        counter.add(i % 7 + value % 3)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut page = Page(title="home", visits=Tally(total=0))
+    fill(page, n)
+    mut plain = Tally(total=1)
+    fill(plain, n)
+    print(
+        f"trait_delegated_field n={n} page={page.value()} plain={plain.value()} title={page.title}"
+    )

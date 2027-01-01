@@ -1,0 +1,125 @@
+# Runs a batch of pictures through three convolution layers, with stride and padding,
+# written out as plain loops.
+import math
+import sys
+import time
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A number from 0 to 1.
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+# Numbers between -scale / 2 and scale / 2.
+def random_array(shape: list[int64], scale: float64, rng: mut Rng) -> Array[float32]:
+    mut count = 1
+    for size in shape:
+        count *= size
+    mut values = list[float32].with_capacity(count)
+    for _ in range(count):
+        values.append(((rng.unit() - 0.5) * scale) as float32)
+    return Array[float32].from_list(values, shape)
+
+
+class Conv2d:
+    weights: Array[float32]
+    bias: Array[float32]
+    stride: int64
+    padding: int64
+
+    # From [picture, channel, row, column] to the same with new channels.
+    def forward(self, pictures: Array[float32]) -> Array[float32]:
+        x = pad(pictures, self.padding)
+        shape = x.shape()
+        window = self.weights.shape()
+        outputs = window[0]
+        channels = window[1]
+        size = window[2]
+        height = (shape[2] - size) // self.stride + 1
+        width = (shape[3] - size) // self.stride + 1
+        weights = self.weights.clone()
+        mut result = Array[float32].zeros([shape[0], outputs, height, width])
+        for picture in range(shape[0]):
+            for output in range(outputs):
+                bias = self.bias[output]
+                for row in range(height):
+                    for column in range(width):
+                        top = row * self.stride
+                        left = column * self.stride
+                        mut total = bias
+                        for channel in range(channels):
+                            for i in range(size):
+                                for j in range(size):
+                                    total += x[picture, channel, top + i, left + j] * weights[
+                                        output,
+                                        channel,
+                                        i,
+                                        j,
+                                    ]
+                        result[picture, output, row, column] = total
+        return result
+
+
+# Puts `padding` zeros around every channel.
+def pad(x: Array[float32], padding: int64) -> Array[float32]:
+    if padding == 0:
+        return x.clone()
+    shape = x.shape()
+    mut padded = Array[float32].zeros(
+        [shape[0], shape[1], shape[2] + 2 * padding, shape[3] + 2 * padding]
+    )
+    padded[:, :, padding:-padding, padding:-padding] = x.clone()
+    return padded
+
+
+def make_layer(
+    inputs: int64,
+    outputs: int64,
+    size: int64,
+    stride: int64,
+    padding: int64,
+    rng: mut Rng,
+) -> Conv2d:
+    scale = 4.0 / math.sqrt((inputs * size * size).to_float())
+    return Conv2d(
+        weights=random_array([outputs, inputs, size, size], scale, rng),
+        bias=random_array([outputs], 0.2, rng),
+        stride=stride,
+        padding=padding,
+    )
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    size = to_int(sys.args()[1])
+    mut rng = Rng(state=7541)
+    layers = [
+        make_layer(3, 16, 3, 1, 1, rng),
+        make_layer(16, 32, 5, 2, 2, rng),
+        make_layer(32, 32, 3, 2, 0, rng),
+    ]
+    mut x = random_array([count, 3, size, size], 2.0, rng)
+    started = time.monotonic()
+    for layer in layers:
+        x = layer.forward(x).maximum(0.0)
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    side = x.shape()[2]
+    print(
+        f"conv2d pictures={count} size={size} side={side} mean={x.mean():.5f} first={x[0, :, :, :].mean():.5f} square={(x * x).mean():.5f} peak={x.max() as float64:.3f}"
+    )

@@ -1,0 +1,202 @@
+> apply "base.features"
+entity user new
+entity item new
+source orders new
+source clicks new
+view spend@1 new
+view pages@1 new
+view popular@1 new
+service shop new
+> apply
+error: usage
+> apply base.features
+error: usage
+> apply "base.features" "more"
+error: usage
+> apply "base.features" # as in the language
+entity user unchanged
+entity item unchanged
+source orders unchanged
+source clicks unchanged
+view spend@1 unchanged
+view pages@1 unchanged
+view popular@1 unchanged
+service shop unchanged
+> apply "absent.features"
+error: io
+> apply "open
+error: syntax
+> apply "a\q"
+error: syntax
+> frob
+error: usage
+> Apply "base.features"
+error: usage
+> "text"
+error: usage
+> 7
+error: usage
+> 7x
+error: syntax
+> @2024-13-01
+error: syntax
+> @1000001
+error: syntax
+> $
+error: syntax
+> compute spend
+error: usage
+> compute spend to
+error: usage
+> compute spend to open
+error: usage
+> compute spend to 5
+error: usage
+> compute spend@0 to closed
+error: syntax
+> compute spend@2 to closed
+error: unknown
+> compute nothing to closed
+error: unknown
+> compute spend@1 to @2024-01-01
+error: open
+> compute spend from closed
+error: usage
+> backfill spend from closed
+error: usage
+> backfill spend@1 from @2024-01-01
+error: empty
+> compact
+error: usage
+> compact spend extra
+error: usage
+> compact spend
+merged=0 files=0 rows=0
+> materialize spend@9
+error: unknown
+> materialize pages
+error: empty
+> show spend
+error: usage
+> show spend "a"
+error: type
+> show spend @2024-01-01
+error: usage
+> show spend -5
+user,time,total,n,average,low,high,median,kinds,channel,gift,share,big
+> show popular 5
+error: type
+> show popular "x"
+item,time,sold,level
+> show popular - 5
+error: type
+> online spend 5
+absent
+> online popular 1
+error: type
+> online nothing 1
+error: unknown
+> serve shop "requests.csv" to "x.csv"
+error: usage
+> serve shop "requests.csv" to "x.csv" batch 0
+error: usage
+> serve shop "requests.csv" to "x.csv" batch 10001
+error: usage
+> serve shop "requests.csv" to "x.csv" batch 1
+requests=9 batches=9 lookups=27 hits=0 stale=0 missing=27
+> serve none "absent.csv" to "x.csv" batch 1
+error: unknown
+> serve shop "absent.csv" to "x.csv" batch 1
+error: io
+> serve shop "requests-bad.csv" to "x.csv" batch 1
+error: row: 2
+> serve shop "requests-short.csv" to "x.csv" batch 1
+error: row: 1
+> serve shop "requests-lacks.csv" to "x.csv" batch 1
+error: header
+> serve shop "no_header.csv" to "x.csv" batch 1
+error: header
+> training shop "requests-bad.csv" to "t"
+error: row: 2
+> training none "requests-bad.csv" to "t"
+error: unknown
+> training shop "requests.csv" to "t"
+rows=9 hits=0 stale=0 missing=27 ahead=27 bytes=447
+> print "t.csv"
+request,user,time,item,note,spend__total,spend__big,spend__channel,pages__seen,pages__different,pages__ms,popular__level,score
+1,1,2024-01-01T06:59:59,pen,before,0.0000,,none,,,,,
+2,1,2024-01-01T07:00:00,pen,"first, seen",0.0000,,none,,,,,
+3,1,2024-01-01T13:00:00,pad,,0.0000,,none,,,,,
+4,1,2024-01-03T00:00:00,"ink, blue","",0.0000,,none,,,,,
+5,2,2024-01-01T19:00:00,pen,x,0.0000,,none,,,,,
+6,9,2024-01-01T19:00:00,none,unknown user,0.0000,,none,,,,,
+7,3,2024-01-05T19:00:01,pen,old,0.0000,,none,,,,,
+8,1,2024-01-02T08:00:00,pad,"say ""hi""",0.0000,,none,,,,,
+1,1,2024-01-03T13:00:00,pen,after,0.0000,,none,,,,,
+> drift shop "absent"
+error: io
+> drift shop "t"
+spend__total train=9 served=9 null_train=0.000000 null_served=0.000000 mean_train=0.000000 mean_served=0.000000 psi=0.000000 ks=0.000000 status=ok
+spend__big train=0 served=0 null_train=1.000000 null_served=1.000000 mean_train=- mean_served=- psi=- ks=- status=empty
+spend__channel train=9 served=9 null_train=0.000000 null_served=0.000000 mean_train=- mean_served=- psi=0.000000 ks=- status=ok
+pages__seen train=0 served=0 null_train=1.000000 null_served=1.000000 mean_train=- mean_served=- psi=- ks=- status=empty
+pages__different train=0 served=0 null_train=1.000000 null_served=1.000000 mean_train=- mean_served=- psi=- ks=- status=empty
+pages__ms train=0 served=0 null_train=1.000000 null_served=1.000000 mean_train=- mean_served=- psi=- ks=- status=empty
+popular__level train=0 served=0 null_train=1.000000 null_served=1.000000 mean_train=- mean_served=- psi=- ks=- status=empty
+score train=0 served=0 null_train=1.000000 null_served=1.000000 mean_train=- mean_served=- psi=- ks=- status=empty
+> drift none "t"
+error: unknown
+> lineage spend
+error: usage
+> lineage spend.nothing
+error: unknown
+> lineage spend@1.total
+feature spend@1.total dec
+from field orders.amount
+from field orders.channel
+to feature spend@1.share
+to service shop
+> lineage spend@2.total
+error: unknown
+> lineage orders@1.amount
+error: unknown
+> lineage orders.user
+error: unknown
+> lineage orders.user_id
+field orders.user_id int
+> lineage nothing.x
+error: unknown
+> describe view
+error: usage
+> describe view spend@3
+error: unknown
+> describe views spend
+error: usage
+> describe entity spend
+error: unknown
+> describe service shop
+service shop { use spend@1 (total, big, channel); use pages@1; use popular@1 (level); derive score = (coalesce(spend.total, 0.0000) + (pages.seen / 2)); }
+> describe service shop@1
+error: usage
+> list all
+error: usage
+> checkpoint now
+error: usage
+> reopen now
+error: usage
+> check all
+error: usage
+> files all
+error: usage
+> cut "base.features"
+error: usage
+> cut "base.features" -1
+error: usage
+> cut "base.features" 100000
+bytes=0
+> print "base.features"
+
+> flip "base.features" 0
+error: usage
+> print x
+error: usage

@@ -1,0 +1,52 @@
+# A compiler for a small language of tensors: it checks shapes, adds gradients,
+# optimizes the graph, plans its memory and runs it. SPEC.md describes it.
+#
+#     autograd_compiler <programs> <steps> <dir>
+#     autograd_compiler script <file>
+import fs
+import io
+import sys
+from figures import word_whole
+from session import run_script
+from workload import run_workload
+
+MOST: int64 = 100000
+
+
+def benchmark(programs: int64, steps: int64, directory: str) -> int32:
+    match run_workload(programs, steps, directory):
+        case Result.Ok(line):
+            print(line)
+            return 0
+        case Result.Err(reason):
+            return fail(reason)
+
+
+def run_file(path: str) -> int32:
+    """Runs a script. Errors in it do not change the status."""
+    match fs.read_to_string(path):
+        case Result.Ok(script):
+            match io.write(run_script(script)):
+                case Result.Ok(_):
+                    return 0
+                case Result.Err(_):
+                    return fail("io")
+        case Result.Err(_):
+            return fail("io")
+
+
+def fail(reason: str) -> int32:
+    print(f"error: {reason}")
+    return 1
+
+
+def main() -> int32:
+    arguments = sys.args()
+    if len(arguments) == 2 and arguments[0] == "script":
+        return run_file(arguments[1])
+    if len(arguments) == 3:
+        programs = word_whole(arguments[0], 0, MOST)
+        steps = word_whole(arguments[1], 1, MOST)
+        if programs is not None and steps is not None:
+            return benchmark(programs, steps, arguments[2])
+    return fail("usage")

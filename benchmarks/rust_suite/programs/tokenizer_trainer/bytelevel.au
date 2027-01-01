@@ -1,0 +1,69 @@
+# The byte characters of byte-level vocabularies, SPEC.md section 7: each
+# byte is written as one code point, so that any bytes are printable text.
+from utf8 import append_point, points_of
+
+
+public def byte_is_itself(byte: int64) -> bool:
+    """The bytes that stand for the code point of the same number."""
+    return (byte >= 0x21 and byte <= 0x7E) or (byte >= 0xA1 and byte <= 0xAC) or (
+        byte >= 0xAE and byte <= 0xFF
+    )
+
+
+public def char_table() -> list[int64]:
+    """The code point of each byte."""
+    ensures len(result) == 256
+    mut table: list[int64] = []
+    mut moved = 0
+    for byte in range(256):
+        invariant len(table) == byte
+        if byte_is_itself(byte):
+            table.append(byte)
+        else:
+            table.append(0x100 + moved)
+            moved += 1
+    return table
+
+
+public class ByteChars:
+    """Both ways between bytes and their characters."""
+    public chars: list[int64]
+    # The byte of each code point below 0x144, or -1.
+    public bytes: list[int64]
+
+    public def encode(self, data: list[uint8]) -> list[uint8]:
+        """Bytes written as characters, in UTF-8."""
+        mut out: list[uint8] = []
+        for byte in data:
+            point = self.chars[byte as int64]
+            if 0 <= point and point <= 0x10FFFF:
+                append_point(out, point)
+        return out
+
+    public def decode(self, text: str) -> list[uint8] | None:
+        """The bytes that a text of byte characters stands for, or None when a
+        code point is not one of them or the text is empty."""
+        points = points_of(text.to_bytes())
+        if len(points) == 0:
+            return None
+        mut out: list[uint8] = []
+        for point in points:
+            if point < 0 or point >= len(self.bytes):
+                return None
+            byte = self.bytes[point]
+            if byte < 0:
+                return None
+            out.append(byte as uint8)
+        return out
+
+
+public def new_byte_chars() -> ByteChars:
+    chars = char_table()
+    mut bytes: list[int64] = []
+    for _ in range(0x144):
+        bytes.append(-1)
+    for byte in range(256):
+        point = chars[byte]
+        if 0 <= point and point < len(bytes):
+            bytes[point] = byte
+    return ByteChars(chars=chars, bytes=bytes)

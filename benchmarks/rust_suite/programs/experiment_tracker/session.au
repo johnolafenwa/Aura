@@ -1,0 +1,329 @@
+# Runs the statements of scripts, SPEC.md section 4.
+import checks
+import fs
+import showing
+import store
+from artefacts import add_artefact
+from artefacts import fetch
+from artefacts import versions
+from changes import Change
+from comparing import compare
+from csv_input import csv_runs
+from curves import points_with_values
+from drawing import draw
+from evaluate import selected
+from exporting import export_json
+from exporting import export_table
+from faults import Fault
+from faults import code
+from faults import stored
+from importance import importance
+from importing import add_runs
+from json_input import json_runs
+from parser import parse
+from queries import answer
+from recording import delete_run
+from recording import finish_run
+from recording import log_points
+from recording import set_parameters
+from recording import set_tags
+from recording import start_run
+from report import page
+from smoothing import smoothed
+from smoothing import thinned
+from store import Store
+from store import open_store
+from syntax import ChartRequest
+from syntax import Expr
+from syntax import ReportRequest
+from syntax import Smoothing
+from syntax import Statement
+from tables import csv_text
+from tables import new_table
+from tokens import Chunk
+from tokens import split
+from trying import add_sweep
+from trying import advance
+from trying import start_trial
+from trying import trials
+from units import real_text
+
+
+public class Session:
+    """A store that scripts work on."""
+    directory: str
+    public store: Store
+    # False after a `reopen` that failed.
+    is_open: bool
+
+    public def run_script(mut self, script: own list[uint8]) -> str:
+        """What the statements of a script print."""
+        mut output: list[str] = []
+        for chunk in own split(script):
+            match self.run_statement(chunk):
+                case Result.Ok(text):
+                    output.append(text.clone())
+                case Result.Err(fault):
+                    output.append(f"error: {code(fault)}\n")
+        return "".join(output)
+
+    def run_statement(mut self, chunk: own Chunk) -> Result[str, Fault]:
+        fault = chunk.fault
+        if fault is not None:
+            return Result.Err(fault)
+        statement = try parse(chunk.tokens)
+        match statement:
+            case Statement.Reopen:
+                return self.reopen()
+            case Statement.Tear(bytes):
+                return tear(self.directory, bytes)
+            case Statement.Damage(file, at):
+                return damage(f"{self.directory}/{file}", at)
+            case _:
+                pass
+        if not self.is_open:
+            return Result.Err(Fault.Closed)
+        return perform(self.store, self.directory, statement)
+
+    def reopen(mut self) -> Result[str, Fault]:
+        if self.is_open:
+            self.store.close()
+        self.is_open = false
+        found = try open_store(store_path(self.directory))
+        output = f"records={found.opened.records} dropped={found.opened.dropped}\n"
+        self.store = found.store
+        self.is_open = true
+        return Result.Ok(output)
+
+
+def store_path(directory: str) -> str:
+    return f"{directory}/store"
+
+
+public def new_session(directory: str) -> Result[Session, Fault]:
+    """Opens the store of a directory."""
+    found = try open_store(store_path(directory))
+    return Result.Ok(
+        Session(directory=directory.clone(), store=found.store, is_open=true)
+    )
+
+
+# Files that the tests spoil.
+
+
+def tear(directory: str, bytes: int64) -> Result[str, Fault]:
+    """Cuts the end of the log."""
+    path = store.log_path(store_path(directory))
+    size = (try stored(fs.metadata(path))).size
+    try stored(fs.truncate(path, max(size - bytes, 0)))
+    return Result.Ok("ok\n")
+
+
+def damage(path: str, at: int64) -> Result[str, Fault]:
+    """Turns over the bits of a byte."""
+    mut data = try stored(fs.read_bytes(path))
+    if at >= len(data):
+        return Result.Err(Fault.Io)
+    byte = data[at]
+    data[at] = 255 - byte
+    try stored(fs.write_bytes(path, data))
+    return Result.Ok("ok\n")
+
+
+# Statements.
+
+
+def perform(
+    store: mut Store,
+    directory: str,
+    statement: own Statement,
+) -> Result[str, Fault]:
+    """Does a statement that needs the store."""
+    match own statement:
+        case Statement.Project(name):
+            return add_project(store, name)
+        case Statement.Start(run):
+            return start_run(store, run)
+        case Statement.SetParameters(run, values):
+            return set_parameters(store, run, values)
+        case Statement.SetTags(run, values):
+            return set_tags(store, run, values)
+        case Statement.Log(run, step, values):
+            return log_points(store, run, step, values)
+        case Statement.Finish(run, state, time):
+            return finish_run(store, run, state, time)
+        case Statement.Delete(run):
+            return delete_run(store, run)
+        case Statement.Artefact(artefact):
+            return add_artefact(store, directory, artefact)
+        case Statement.Import(file, project):
+            return import_file(store, directory, file, project)
+        case Statement.Sweep(plan):
+            return add_sweep(store, plan)
+        case Statement.Trial(sweep, time):
+            return start_trial(store, sweep, time)
+        case Statement.Advance(sweep):
+            return advance(store, sweep)
+        case Statement.Checkpoint:
+            written = try store.checkpoint()
+            return Result.Ok(written.text())
+        case Statement.Compact:
+            written = try store.compact()
+            return Result.Ok(written.text())
+        case Statement.Collect:
+            removed = try store.collect()
+            counts = f"objects={removed.objects} segments={removed.segments}"
+            return Result.Ok(f"{counts} bytes={removed.size}\n")
+        case other:
+            return report_on(store, directory, other)
+
+
+def add_project(store: mut Store, name: own str) -> Result[str, Fault]:
+    if store.tracker.project(name).is_ok():
+        return Result.Err(Fault.Duplicate)
+    try store.commit([Change.Project(name)])
+    return Result.Ok("ok\n")
+
+
+def import_file(
+    store: mut Store,
+    directory: str,
+    file: str,
+    name: str,
+) -> Result[str, Fault]:
+    project = try store.tracker.project(name)
+    is_csv = try is_table(file)
+    data = try stored(fs.read_bytes(f"{directory}/{file}"))
+    clock = store.tracker.clock
+    if is_csv:
+        return add_runs(store, project, try csv_runs(data, clock))
+    return add_runs(store, project, try json_runs(data, clock))
+
+
+def is_table(file: str) -> Result[bool, Fault]:
+    """Whether a file is CSV and not JSON, from its name."""
+    if file.ends_with(".csv"):
+        return Result.Ok(true)
+    if file.ends_with(".json"):
+        return Result.Ok(false)
+    return Result.Err(Fault.Type)
+
+
+def report_on(store: Store, directory: str, statement: Statement) -> Result[str, Fault]:
+    """Does a statement that leaves the store as it is."""
+    match statement:
+        case Statement.Fetch(wanted):
+            return fetch(store, directory, wanted)
+        case Statement.Artefacts(run):
+            return Result.Ok(csv_text(try versions(store, run)))
+        case Statement.Show(run):
+            return showing.show(store, run)
+        case Statement.Tree(project):
+            return showing.tree(store, project)
+        case Statement.Status:
+            return Result.Ok(showing.status(store))
+        case Statement.Runs(query):
+            return Result.Ok(csv_text(try answer(store, query)))
+        case Statement.Count(name, condition):
+            project = try store.tracker.project(name)
+            try checks.check_optional(condition)
+            runs = try selected(store, project, condition)
+            return Result.Ok(f"runs={len(runs)}\n")
+        case Statement.Compare(runs, metrics):
+            return Result.Ok(csv_text(try compare(store, runs, metrics)))
+        case Statement.Importance(name, measure, condition):
+            project = try store.tracker.project(name)
+            try checks.check_optional(condition)
+            runs = try selected(store, project, condition)
+            return Result.Ok(csv_text(try importance(store, runs, measure)))
+        case Statement.Series(run, metric, smoothing, points):
+            return series(store, run, metric, smoothing, points)
+        case Statement.Chart(request):
+            return write_chart(store, directory, request)
+        case Statement.Report(request):
+            return write_report(store, directory, request)
+        case Statement.Export(name, file, condition):
+            return export(store, directory, name, file, condition)
+        case Statement.Trials(sweep):
+            return Result.Ok(csv_text(try trials(store, sweep)))
+        case _:
+            return Result.Err(Fault.Syntax)
+
+
+def series(
+    store: Store,
+    run: int64,
+    metric: str,
+    smoothing: Smoothing,
+    limit: int64 | None,
+) -> Result[str, Fault]:
+    """The points of a metric as a table."""
+    _ = try store.tracker.known(run)
+    if metric not in store.tracker.runs[run].series:
+        return Result.Err(Fault.NoMetric)
+    points = try points_with_values(store, store.tracker.runs[run], metric)
+    values = smoothed(points.units, smoothing)
+    mut kept = list(range(len(values)))
+    if limit is not None:
+        kept = thinned([step.to_float() for step in points.steps], values, limit)
+    mut table = new_table(["step", "value"])
+    for i in kept:
+        table.rows.append([f"{points.steps[i]}", real_text(values[i])])
+    return Result.Ok(csv_text(table))
+
+
+def write_chart(
+    store: Store,
+    directory: str,
+    request: ChartRequest,
+) -> Result[str, Fault]:
+    project = try store.tracker.project(request.project)
+    try check_metric(store, project, request.metric)
+    try checks.check_optional(request.options.condition)
+    try checks.check_optional(request.options.band)
+    runs = try selected(store, project, request.options.condition)
+    chart = try draw(store, runs, request.metric, request.options)
+    try stored(fs.write_string(f"{directory}/{request.file}", chart.svg))
+    counts = f"lines={chart.lines} points={chart.points}"
+    return Result.Ok(f"{counts} bytes={chart.svg.byte_len()}\n")
+
+
+def check_metric(store: Store, project: int64, metric: str) -> Result[None, Fault]:
+    """Whether a run of the project has the metric."""
+    for run in store.tracker.runs_of(project):
+        if metric in store.tracker.runs[run].series:
+            return Result.Ok(None)
+    return Result.Err(Fault.NoMetric)
+
+
+def write_report(
+    store: Store,
+    directory: str,
+    request: ReportRequest,
+) -> Result[str, Fault]:
+    project = try store.tracker.project(request.project)
+    view title = request.title
+    heading = request.project.clone() if title is None else title.clone()
+    html = try page(store, project, heading, request.measure)
+    try stored(fs.write_string(f"{directory}/{request.file}", html))
+    return Result.Ok(f"bytes={html.byte_len()}\n")
+
+
+def export(
+    store: Store,
+    directory: str,
+    name: str,
+    file: str,
+    condition: Expr | None,
+) -> Result[str, Fault]:
+    project = try store.tracker.project(name)
+    try checks.check_optional(condition)
+    is_csv = try is_table(file)
+    runs = try selected(store, project, condition)
+    text = csv_text(export_table(store, runs, len(runs))) if is_csv else try export_json(
+        store,
+        name,
+        runs,
+    )
+    try stored(fs.write_string(f"{directory}/{file}", text))
+    return Result.Ok(f"runs={len(runs)} bytes={text.byte_len()}\n")

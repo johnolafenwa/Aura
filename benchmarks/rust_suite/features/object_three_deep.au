@@ -1,0 +1,45 @@
+# Updates numbers three objects and two lists deep.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Cell:
+    value: int64
+    writes: int64
+
+
+class Row:
+    cells: list[Cell]
+
+
+class Sheet:
+    rows: list[Row]
+    title: str
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut sheet = Sheet(rows=[], title="numbers")
+    for i in range(n):
+        sheet.rows.append(Row(cells=[Cell(value=i + k, writes=0) for k in range(10)]))
+    mut seed = 19
+    for _ in range(n * 20):
+        seed = step(seed)
+        row = seed % n
+        column = seed // 65536 % 10
+        sheet.rows[row].cells[column].value += seed % 9
+        sheet.rows[row].cells[column].writes += 1
+    mut total = 0
+    mut untouched = 0
+    for row in sheet.rows:
+        for cell in row.cells:
+            total += cell.value
+            if cell.writes == 0:
+                untouched += 1
+    print(
+        f"object_three_deep n={n} total={total} untouched={untouched} title={sheet.title}"
+    )

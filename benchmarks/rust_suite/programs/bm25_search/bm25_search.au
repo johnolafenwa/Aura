@@ -1,0 +1,178 @@
+# Finds the ten texts that fit a few search words best, as the keyword half of a search
+# engine does: it lists the texts of each word, and rare words count more (BM25).
+#
+# A word with a minus in front must not be in the text.
+import math
+import sys
+
+TOP = 10
+SYLLABLES: list[str] = ["ka", "lo", "mi", "ter", "su", "ne", "vol", "ri", "da", "phe"]
+# How fast more of the same word stops to help, and how much long texts lose.
+REPEAT = 1.2
+LENGTH = 0.75
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+# How often a word is in one text.
+class Posting:
+    text: int64
+    count: int64
+
+
+class Index:
+    postings: dict[str, list[Posting]]
+    lengths: list[int64]
+    words: int64
+
+    def add(mut self, text: str):
+        id = self.lengths.len()
+        mut counts: dict[str, int64] = {}
+        words = split_words(text)
+        for word in words:
+            if word in counts:
+                counts[word] += 1
+            else:
+                counts[word.clone()] = 1
+        for word, count in counts.items():
+            if word not in self.postings:
+                self.postings[word.clone()] = []
+            self.postings[word].append(Posting(text=id, count=count))
+        self.lengths.append(words.len())
+        self.words += words.len()
+
+    # The best texts with their scores, best first.
+    def search(self, question: str) -> list[(float64, int64)]:
+        count = self.lengths.len().to_float()
+        average = self.words.to_float() / count
+        mut scores: dict[int64, float64] = {}
+        mut banned: set[int64] = {}
+        for word in split_words(question):
+            if word.starts_with("-"):
+                name = word[1:]
+                if name in self.postings:
+                    for posting in self.postings[name]:
+                        banned.add(posting.text)
+                continue
+            if word not in self.postings:
+                continue
+            texts = self.postings[word].len().to_float()
+            rarity = math.log(1.0 + (count - texts + 0.5) / (texts + 0.5))
+            for posting in self.postings[word]:
+                times = posting.count.to_float()
+                share = self.lengths[posting.text].to_float() / average
+                limit = REPEAT * (1.0 - LENGTH + LENGTH * share)
+                score = rarity * (times * (REPEAT + 1.0) / (times + limit))
+                if posting.text in scores:
+                    scores[posting.text] += score
+                else:
+                    scores[posting.text] = score
+        mut best: list[(float64, int64)] = []
+        for text, score in scores.items():
+            if text not in banned:
+                offer(best, score, text)
+        return best
+
+
+# Keeps the highest scores in order. The lower number wins when two are equal.
+def offer(best: mut list[(float64, int64)], score: float64, text: int64):
+    if best.len() == TOP and (-score, text) >= (-best[TOP - 1][0], best[TOP - 1][1]):
+        return
+    mut place = best.len()
+    while place > 0 and (-score, text) < (-best[place - 1][0], best[place - 1][1]):
+        place -= 1
+    best.insert(place, (score, text))
+    if best.len() > TOP:
+        best.pop()
+
+
+def split_words(text: str) -> list[str]:
+    return text.to_lower().replace(",", "").replace(".", "").split_whitespace()
+
+
+# Low numbers give short words.
+def make_word(number: int64) -> str:
+    mut word = SYLLABLES[number % 10].clone()
+    mut rest = number // 10
+    while rest > 0:
+        word += SYLLABLES[rest % 10]
+        rest = rest // 10
+    return word
+
+
+# Few words are common and most are rare.
+def pick_word(words: int64, rng: mut Rng) -> str:
+    chance = rng.next() % 100000
+    return make_word(chance * chance // 100000 * chance // 100000 * words // 100000)
+
+
+def make_text(words: int64, rng: mut Rng) -> str:
+    mut text = ""
+    for sentence in range(2 + rng.next() % 8):
+        if sentence > 0:
+            text += " "
+        for i in range(4 + rng.next() % 12):
+            word = pick_word(words, rng)
+            if i == 0:
+                text += word[:1].to_upper() + word[1:]
+            elif rng.next() % 8 == 0:
+                text += ", " + word
+            else:
+                text += " " + word
+        text += "."
+    return text
+
+
+# Takes a few words from a text.
+def make_question(text: str, words: int64, rng: mut Rng) -> str:
+    known = split_words(text)
+    mut parts: list[str] = []
+    for _ in range(2 + rng.next() % 3):
+        parts.append(known[rng.next() % known.len()].clone())
+    if rng.next() % 3 == 0:
+        parts.append("-" + pick_word(words, rng))
+    return " ".join(parts)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    words = to_int(sys.args()[1])
+    question_count = to_int(sys.args()[2])
+    mut rng = Rng(state=8501)
+    mut texts: list[str] = []
+    for _ in range(count):
+        texts.append(make_text(words, rng))
+    mut index = Index(postings={}, lengths=[], words=0)
+    for text in texts:
+        index.add(text)
+    mut found = 0
+    mut results = 0
+    mut sum = 0.0
+    mut checksum = 0
+    for _ in range(question_count):
+        source = rng.next() % count
+        best = index.search(make_question(texts[source], words, rng))
+        results += best.len()
+        for score, text in best:
+            sum += score
+            checksum = (checksum * 31 + text) % 1000000007
+            if text == source:
+                found += 1
+    print(
+        f"bm25_search texts={count} words={index.words} different={index.postings.len()} questions={question_count} found={found} results={results} sum={sum:.4f} checksum={checksum}"
+    )
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1

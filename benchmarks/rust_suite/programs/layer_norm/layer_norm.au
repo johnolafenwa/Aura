@@ -1,0 +1,109 @@
+# Normalises a batch of token vectors the two ways transformers do, with layer norm
+# (mean and spread) and RMS norm (size only), each with learned scales.
+import sys
+import time
+
+EPSILON: float32 = 0.00001
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # `count` numbers from low to low + spread.
+    def numbers(mut self, count: int64, low: float64, spread: float64) -> list[float32]:
+        mut values = list[float32].with_capacity(count)
+        for _ in range(count):
+            values.append(
+                (low + self.next().to_float() / 2147483647.0 * spread) as float32
+            )
+        return values
+
+
+class LayerNorm:
+    scale: Array[float32]
+    bias: Array[float32]
+
+    def forward(self, x: Array[float32]) -> Array[float32]:
+        kept = [x.shape()[0], x.shape()[1], 1]
+        width = x.shape()[2].to_float() as float32
+        centered = x - (x.fast_sum(-1) / width).reshape(kept)
+        variance = (centered * centered).fast_sum(-1) / width
+        spread = square_root(variance + EPSILON).reshape(kept)
+        return centered / spread * self.scale + self.bias
+
+
+class RmsNorm:
+    scale: Array[float32]
+
+    def forward(self, x: Array[float32]) -> Array[float32]:
+        kept = [x.shape()[0], x.shape()[1], 1]
+        width = x.shape()[2].to_float() as float32
+        size = square_root((x * x).fast_sum(-1) / width + EPSILON).reshape(kept)
+        return x / size * self.scale
+
+
+# Array has sqrt for float64 only.
+def square_root(values: Array[float32]) -> Array[float32]:
+    return (values as Array[float64]).sqrt() as Array[float32]
+
+
+# Tokens whose level and size differ from token to token.
+def make_batch(
+    batch: int64,
+    length: int64,
+    width: int64,
+    rng: mut Rng,
+) -> Array[float32]:
+    mut values = list[float32].with_capacity(batch * length * width)
+    for _ in range(batch * length):
+        level = rng.next().to_float() / 2147483647.0 * 4.0 - 2.0
+        size = rng.next().to_float() / 2147483647.0 * 8.0 + 0.5
+        values.extend(rng.numbers(width, level - size / 2.0, size))
+    return Array[float32].from_list(values, [batch, length, width])
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    batch = to_int(sys.args()[0])
+    length = to_int(sys.args()[1])
+    width = to_int(sys.args()[2])
+    blocks = 4
+    mut rng = Rng(state=4021)
+    mut layer_norms: list[LayerNorm] = []
+    mut rms_norms: list[RmsNorm] = []
+    for _ in range(blocks):
+        layer_norms.append(
+            LayerNorm(
+                scale=Array[float32].from_list(rng.numbers(width, 0.5, 1.0), [width]),
+                bias=Array[float32].from_list(rng.numbers(width, -0.5, 1.0), [width]),
+            )
+        )
+        rms_norms.append(
+            RmsNorm(
+                scale=Array[float32].from_list(rng.numbers(width, 0.5, 1.0), [width])
+            )
+        )
+    mut x = make_batch(batch, length, width, rng)
+    started = time.monotonic()
+    # Each block normalises, adds the result back, and normalises again.
+    for i in range(blocks):
+        normal = layer_norms[i].forward(x)
+        x = x + normal
+        x = rms_norms[i].forward(x)
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    size = (x * x).mean()
+    print(
+        f"layer_norm tokens={batch * length} width={width} mean={x.mean():.5f} size={size:.4f} peak={x.abs().max() as float64:.3f}"
+    )

@@ -1,0 +1,62 @@
+# Totals a CSV export with quoted fields, using the standard csv module.
+import csv
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def generate(rows: int64) -> str:
+    mut rng = Rng(state=17)
+    mut lines: list[str] = ["id,customer,note,amount"]
+    for id in range(rows):
+        r = rng.next()
+        customer = r % 5000
+        amount = r // 5000 % 100000
+        if r % 4 == 0:
+            lines.append(f"{id},\"Shop, {customer}\",\"said \"\"ok\"\"\",{amount}")
+        elif r % 4 == 1:
+            lines.append(f"{id},\"Shop, {customer}\",\"two\nlines\",{amount}")
+        else:
+            lines.append(f"{id},\"Shop, {customer}\",plain note,{amount}")
+    return "\n".join(lines) + "\n"
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    rows = to_int(sys.args()[0])
+    text = generate(rows)
+    mut totals: dict[str, int64] = {}
+    mut note_bytes = 0
+    match csv.parse(text):
+        case Result.Ok(records):
+            for record in records[1:]:
+                note_bytes += record[2].byte_len()
+                amount = to_int(record[3])
+                # `lookup(record[1])` here does not build in 0.19.0, so name it first.
+                view customer = record[1]
+                match mut totals.lookup(customer):
+                    case Lookup.Found(total):
+                        total += amount
+                    case Lookup.Missing:
+                        totals[customer.clone()] = amount
+        case Result.Err(error):
+            print(f"{error}")
+    total = sum(totals.values())
+    best = max(totals.values())
+    print(
+        f"csv_report rows={rows} bytes={text.byte_len()} customers={totals.len()} notes={note_bytes} total={total} best={best}"
+    )

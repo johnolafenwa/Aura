@@ -1,0 +1,224 @@
+null
+true
+[1,-2,3.5,"a\"b\\c\n\t",{"a":{},"a b":[],"b":1}]
+2.5
+0.3
+0.0
+0.000002
+0.0
+3.0
+0.0
+999999999999999.0
+error: line 4: expression overflow
+error: line 4: expression overflow
+0.333333
+3
+-4
+-4
+2
+-2
+error: line 5: expression divide
+error: line 5: expression divide
+error: line 5: expression type
+error: line 5: expression divide
+9223372036854775807
+error: line 6: expression overflow
+-9223372036854775808
+error: line 6: expression overflow
+0
+error: line 7: expression overflow
+error: line 7: expression overflow
+9223372033963249500
+5000
+120001
+12
+true
+true
+false
+false
+false
+true
+true
+true
+error: line 10: expression type
+true
+true
+false
+error: line 10: expression type
+true
+error: line 11: expression type
+error: line 11: expression type
+false
+error: line 11: expression type
+true
+true
+error: line 12: expression type
+"xy"
+[1,2,3]
+error: line 12: expression type
+error: line 12: expression type
+error: line 12: expression type
+error: line 12: expression type
+20
+null
+null
+null
+null
+error: line 13: expression type
+error: line 13: expression type
+error: line 13: expression type
+7
+error: line 14: expression divide
+error: line 14: expression type
+"a11.5null[1,\"b\"]"
+"\"a\""
+"{\"a\":\"é\\n\",\"b\":1}"
+{"a":"A😀/\u0008\u000c","b":[1,2.5,0,1000.0,1.2]}
+null
+null
+null
+null
+-9223372036854775808
+null
+null
+null
+null
+[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[7]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]
+null
+5
+2
+1
+error: line 19: expression type
+error: line 19: expression type
+3
+-3
+-12
+null
+null
+null
+null
+-9223372036854775808
+error: line 20: expression type
+"abÉz"
+"ABéZ"
+"a b"
+""
+true
+true
+true
+true
+error: line 22: expression type
+error: line 22: expression type
+true
+false
+"ba"
+error: line 23: expression type
+"ab"
+["a","b","","c"]
+[""]
+error: line 24: expression type
+["a","","b"]
+[]
+["a"]
+["a","b","c"]
+[]
+"1-a-null-2.0"
+""
+error: line 25: expression type
+error: line 25: expression type
+"él"
+[1,2]
+[3]
+""
+error: line 26: expression type
+error: line 26: expression type
+null
+3
+4
+null
+error: line 27: expression type
+6
+0
+3.5
+error: line 28: expression type
+error: line 28: expression overflow
+1
+1
+"a"
+"b"
+error: line 29: expression type
+3.5
+[1,2,3]
+["B","a","b","é"]
+error: line 30: expression type
+[]
+error: line 30: expression type
+[1,"a",[1],null]
+["a","b"]
+1
+5
+null
+error: line 31: expression type
+[0,1,2,3,4]
+[]
+[]
+error: line 32: expression overflow
+10000
+error: line 32: expression type
+12
+0
+4
+1
+2
+error: line 34: expression type
+"h...[+5 bytes]"
+"abc"
+"...[+6 bytes]"
+"...[+3 bytes]"
+error: line 34: expression type
+error: line 35: syntax
+"one 2 two x end"
+"1"
+"12"
+error: line 35: syntax
+"a }} b"
+error: line 35: syntax
+error: line 35: syntax
+"[1,2]"
+{"{{":1}
+"line one\n END\nENDING is not the end\ntotal 42\n"
+""
+"x abc \\n!"
+error: line 48: unknown name missing
+error: line 48: unknown function missing
+error: line 48: arguments of len
+error: line 48: arguments of len
+error: line 48: unknown name nope
+error: line 48: syntax
+error: line 48: syntax
+error: line 48: syntax
+error: line 48: syntax
+error: line 51: syntax
+error: line 52: syntax
+error: line 52: expression type
+error: line 52: syntax
+error: line 52: syntax
+error: line 52: syntax
+1
+error: line 53: syntax
+error: line 54: syntax
+error: line 54: syntax
+"after"
+error: line 54: syntax
+runs=0 records=0 tools=0 models=0 chunks=0 tokens=0
+3
+-2.5
+1
+true
+2
+null
+null
+0.0
+0.0
+null
+error: line 59: syntax

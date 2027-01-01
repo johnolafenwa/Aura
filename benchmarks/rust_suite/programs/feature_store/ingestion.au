@@ -1,0 +1,213 @@
+# Takes batches of events from CSV files into the store, SPEC.md section 9.
+from colfile import read_table
+from colfile import write_table
+from columns import Column
+from columns import Table
+from columns import Type
+from columns import text_column
+from columns import whole_column
+from csv_input import CsvReader
+from csv_input import Value
+from csv_input import open_csv
+from faults import Fault
+from faults import Trouble
+from faults import fault
+from journal import commit
+from keys import KeyIndex
+from keys import new_index
+from records import Batch
+from records import DataFile
+from records import Record
+from state import State
+from syntax import Field
+from times import optional_time
+
+MOST_EVENTS: int64 = 4000000
+
+
+public class KnownKeys:
+    """The keys of all events of a source. They are read from its files when
+    its first batch after the store was opened comes."""
+    public index: KeyIndex
+    public is_loaded: bool
+
+
+public def no_keys() -> KnownKeys:
+    return KnownKeys(index=new_index(), is_loaded=false)
+
+
+class Builder:
+    """A column that grows by one value at a time."""
+    type: Type
+    present: list[bool]
+    wholes: list[int64]
+    texts: list[str]
+
+    def add(mut self, value: own Value):
+        match own value:
+            case Value.Whole(number):
+                self.present.append(true)
+                self.wholes.append(number)
+            case Value.Text(text):
+                self.present.append(true)
+                self.texts.append(text)
+            case Value.Null | Value.Bad:
+                self.present.append(false)
+                if self.type == Type.Str:
+                    self.texts.append("")
+                else:
+                    self.wholes.append(0)
+
+    def finished(own self) -> Column:
+        if self.type == Type.Str:
+            return text_column(self.texts, self.present)
+        return whole_column(self.type, self.wholes, self.present)
+
+
+class Counts:
+    records: int64
+    rejected: int64
+    duplicate: int64
+    late: int64
+
+
+def new_builder(type: Type) -> Builder:
+    return Builder(type=type, present=[], wholes=[], texts=[])
+
+
+def read_values(
+    reader: CsvReader,
+    fields: list[Field],
+    places: list[int64],
+) -> list[Value]:
+    """The values of the current record, or none when it is rejected."""
+    if not reader.is_whole():
+        return []
+    mut found: list[Value] = []
+    for i in range(len(fields)):
+        value = reader.value(max(places[i], 0), fields[i].type)
+        match value:
+            case Value.Bad:
+                return []
+            case Value.Null if fields[i].required:
+                return []
+            case _:
+                pass
+        found.append(value)
+    return found
+
+
+def whole_of(value: Value) -> int64:
+    return match value:
+        case Value.Whole(number): number
+        case _: 0
+
+
+def is_new_key(index: mut KeyIndex, value: Value) -> bool:
+    """Whether no event had this key. After that one has it."""
+    before = index.count
+    match value:
+        case Value.Whole(key):
+            _ = index.add_whole(key)
+        case Value.Text(key):
+            _ = index.add_text(key)
+        case _:
+            pass
+    return index.count > before
+
+
+def load_keys(state: State, at: int64, root: str) -> Result[KeyIndex, Fault]:
+    """The keys in all files of a source."""
+    mut index = new_index()
+    view source = state.registry.sources[at]
+    for key in source.key:
+        for batch in state.sources[at].batches:
+            if batch.file.name == "":
+                continue
+            table = try read_table(f"{root}/events/{batch.file.name}")
+            place = table.place_of(key.name)
+            if place < 0:
+                return Result.Err(fault(Trouble.Corrupt))
+            _ = index.add_column(table.columns[place])
+    return Result.Ok(index)
+
+
+public def ingest(
+    state: mut State,
+    keys: mut KnownKeys,
+    at: int64,
+    root: str,
+    path: str,
+    name: str,
+) -> Result[str, Fault]:
+    """Stores the events of a file as a batch of the source at `at`. When that
+    fails, `keys` may have keys that no event has."""
+    requires 0 <= at
+    if state.sources[at].has_batch(name):
+        return Result.Err(fault(Trouble.Duplicate))
+    fields = try state.registry.source_columns(state.registry.sources[at])
+    mut reader = try open_csv(path)
+    mut names = [field.name.clone() for field in fields]
+    places = try reader.places_of(names)
+    if not keys.is_loaded:
+        keys.index = try load_keys(state, at, root)
+        keys.is_loaded = true
+    time_place = names.index(state.registry.sources[at].time)
+    # The key's column is the one after the time's.
+    has_key = not state.registry.sources[at].key.is_empty()
+    before = state.sources[at].watermark
+    limit = before - state.registry.sources[at].late
+    mut watermark = before
+    mut counts = Counts(records=0, rejected=0, duplicate=0, late=0)
+    mut builders = [new_builder(field.type) for field in fields]
+    mut lateness: list[int64] = []
+    while reader.next():
+        counts.records += 1
+        values = read_values(reader, fields, places)
+        if values.is_empty():
+            counts.rejected += 1
+            continue
+        if has_key and not is_new_key(keys.index, values[time_place + 1]):
+            counts.duplicate += 1
+            continue
+        time = whole_of(values[time_place])
+        is_late = before >= 0 and time < limit
+        if is_late:
+            counts.late += 1
+        else:
+            watermark = max(watermark, time)
+        lateness.append(1 if is_late else 0)
+        mut column = 0
+        for value in own values:
+            builders[column].add(value)
+            column += 1
+    rows = len(lateness)
+    if state.sources[at].rows() + rows > MOST_EVENTS:
+        return Result.Err(fault(Trouble.Full))
+    mut columns: list[Column] = []
+    for builder in own builders:
+        columns.append(builder.finished())
+    columns.append(whole_column(Type.Bool, lateness, [true] * rows))
+    names.append("late")
+    table = Table(names=names, columns=columns, rows=rows)
+    source_name = state.registry.sources[at].name.clone()
+    file = try write_events(state, root, source_name, table)
+    batch = Batch(name=name.clone(), late=counts.late, file=file)
+    try commit(state, root, Record.Ingest(source_name, batch, watermark))
+    first = f"rows={counts.records} stored={rows} rejected={counts.rejected}"
+    second = f"duplicate={counts.duplicate} late={counts.late}"
+    return Result.Ok(f"{first} {second} watermark={optional_time(watermark)}")
+
+
+def write_events(
+    state: State,
+    root: str,
+    source: str,
+    table: Table,
+) -> Result[DataFile, Fault]:
+    """The file of a batch. One without events has none."""
+    if table.rows == 0:
+        return Result.Ok(DataFile(name="", rows=0, size=0))
+    name = f"{source}-{state.next_number()}.col"
+    size = try write_table(f"{root}/events/{name}", table)
+    return Result.Ok(DataFile(name=name, rows=table.rows, size=size))

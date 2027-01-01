@@ -1,0 +1,141 @@
+# What the store tells about itself: its registry, its files and single rows,
+# SPEC.md sections 12 and 13.
+import fs
+from binary import crc32
+from colfile import read_table
+from columns import Column
+from columns import Table
+from columns import type_name
+from csv_output import to_csv
+from faults import Fault
+from faults import Trouble
+from faults import fault
+from faults import stored
+from journal import store_paths
+from keys import new_index
+from offline import numbers_from
+from offline import no_rows
+from offline import read_partition
+from offline import sorted_rows
+from online import load_online
+from registry import answers_of
+from state import Named
+from state import State
+from state import closed_text
+from state import named_files
+from state import view_directory
+from times import optional_time
+
+
+public def list_store(state: State) -> Result[str, Fault]:
+    """A line for each definition."""
+    mut lines = ""
+    for entity in state.registry.entities:
+        lines += f"entity {entity.name} {type_name(entity.type)}\n"
+    for i in range(len(state.sources)):
+        view source = state.sources[i]
+        late = sum([batch.late for batch in source.batches])
+        sizes = f"batches={len(source.batches)} events={source.rows()} late={late}"
+        times = f"watermark={optional_time(source.watermark)} closed={closed_text(state, i)}"
+        lines += f"source {state.registry.sources[i].name} {sizes} {times}\n"
+    for i in range(len(state.views)):
+        view view = state.views[i]
+        rows = sum([part.file.rows for part in view.parts])
+        mut online = "-"
+        for file in view.online:
+            online = file.file.rows.to_string()
+        name = view_directory(state.registry.views[i].view)
+        progress = f"boundary={optional_time(view.boundary)} epoch={view.epoch}"
+        lines += f"view {name} {progress} files={len(view.parts)} rows={rows} online={online}\n"
+    for i in range(len(state.services)):
+        outputs = try answers_of(state.registry, state.registry.services[i])
+        served = sum([file.rows for file in state.services[i]])
+        name = state.registry.services[i].name.clone()
+        lines += f"service {name} outputs={len(outputs)} served={served}\n"
+    return Result.Ok(lines)
+
+
+# Files.
+
+
+def is_whole(root: str, file: Named) -> bool:
+    """Whether a file is there and is what the journal says."""
+    path = f"{root}/{file.path}"
+    match fs.metadata(path):
+        case Result.Ok(found):
+            if found.size != file.size:
+                return false
+        case Result.Err(_):
+            return false
+    match read_table(path):
+        case Result.Ok(table):
+            return table.rows == file.rows
+        case Result.Err(_):
+            return false
+
+
+public def check_files(state: State, root: str) -> str:
+    """Reads all files that the journal names."""
+    files = named_files(state)
+    mut damaged: list[str] = []
+    mut size = 0
+    for file in files:
+        size += file.size
+        if not is_whole(root, file):
+            damaged.append(f"damaged {file.path}\n")
+    counts = f"files={len(files)} bytes={size} damaged={len(damaged)}\n"
+    return counts + "".join(damaged)
+
+
+public def list_files(root: str) -> Result[str, Fault]:
+    """The size and the checksum of every file."""
+    mut lines = ""
+    for path in try store_paths(root):
+        data = try stored(fs.read_bytes(f"{root}/{path}"))
+        lines += f"{path} {len(data)} {crc32(data, 0):08x}\n"
+    return Result.Ok(lines)
+
+
+# Rows.
+
+
+def rows_of_key(rows: Table, key: Column) -> Result[Table, Fault]:
+    """The rows of one entity by time."""
+    if rows.columns[0].type != key.type:
+        return Result.Err(fault(Trouble.Type))
+    mut index = new_index()
+    _ = index.add_column(key)
+    places = index.find_column(rows.columns[0])
+    chosen = [row for row in range(len(places)) if places[row] == 0]
+    return Result.Ok(sorted_rows(rows.take(chosen)))
+
+
+public def show_rows(
+    state: State,
+    root: str,
+    at: int64,
+    key: Column,
+) -> Result[str, Fault]:
+    """All rows of an entity on disk. `key` has one row."""
+    requires 0 <= at and at < len(state.registry.views)
+    mut found = try rows_of_key(try no_rows(state, at), key)
+    for number in numbers_from(state.views[at].parts, 0):
+        rows = try read_partition(state, root, at, number)
+        found.append(try rows_of_key(rows, key))
+    return Result.Ok(to_csv(found))
+
+
+public def show_online(
+    state: State,
+    root: str,
+    at: int64,
+    key: Column,
+) -> Result[str, Fault]:
+    """The online row of an entity."""
+    requires 0 <= at and at < len(state.registry.views)
+    _ = try rows_of_key(try no_rows(state, at), key)
+    online = try load_online(state, root, at)
+    found = online.find(key)
+    if found.is_empty() or found[0] < 0:
+        return Result.Ok("absent\n")
+    return Result.Ok(to_csv(online.rows.take(found)))

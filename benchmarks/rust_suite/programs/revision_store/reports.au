@@ -1,0 +1,142 @@
+import alignment
+import names
+import objects
+from objects import Pool
+from objects import Tree
+from repository import Store
+
+
+class Group:
+    paths: list[str]
+
+    def add(mut self, path: str):
+        self.paths.append(path.clone())
+
+    def repeated(self) -> bool:
+        ensures result == (len(self.paths) > 1)
+        return self.paths.len() > 1
+
+    def describe(self) -> str:
+        return "=".join(self.paths)
+
+
+class Directory:
+    groups: dict[int64, Group]
+    order: list[int64]
+
+    def collect(mut self, tree: Tree):
+        for path in tree.paths():
+            id = tree.find(path)
+            if id not in self.groups:
+                self.order.append(id)
+                self.groups[id] = Group(paths=[])
+            self.groups[id].add(path)
+
+    def report(self) -> str:
+        mut sets: list[str] = []
+        for id in self.order:
+            if self.groups[id].repeated():
+                sets.append(self.groups[id].describe())
+        return names.joined(sets)
+
+
+public def duplicates(tree: Tree) -> str:
+    mut directory = Directory(groups={}, order=[])
+    directory.collect(tree)
+    return directory.report()
+
+
+class Row:
+    path: str
+    changes: int64
+    added: int64
+    removed: int64
+
+    def update(mut self, inserted: int64, deleted: int64):
+        self.changes += 1
+        self.added += inserted
+        self.removed += deleted
+
+    def activity(self) -> int64:
+        return self.added + self.removed
+
+    def describe(self) -> str:
+        return f"{self.path}:{self.changes}:{self.added}:{self.removed}"
+
+
+def order(left: Row, right: Row) -> int64:
+    ensures -1 <= result and result <= 1
+    a = left.activity()
+    b = right.activity()
+    if a > b:
+        return -1
+    if a < b:
+        return 1
+    if left.path < right.path:
+        return -1
+    if left.path > right.path:
+        return 1
+    return 0
+
+
+class Churn:
+    positions: dict[str, int64]
+    rows: list[Row]
+
+    def lookup(mut self, path: str) -> int64:
+        match self.positions.get(path):
+            case Lookup.Found(index):
+                return index
+            case Lookup.Missing:
+                index = self.rows.len()
+                self.positions[path.clone()] = index
+                self.rows.append(
+                    Row(
+                        path=path.clone(),
+                        changes=0,
+                        added=0,
+                        removed=0,
+                    )
+                )
+                return index
+
+    def change(mut self, path: str, pool: Pool, old: int64, new: int64):
+        mut changes = alignment.zero()
+        changes.file(pool.lines(old), pool.lines(new))
+        index = self.lookup(path)
+        self.rows[index].update(changes.added, changes.removed)
+
+    def compare(mut self, prefix: str, pool: Pool, left: Tree, right: Tree):
+        for path in objects.union(left, right):
+            if prefix == "*" or path.starts_with(prefix):
+                before = left.find(path)
+                after = right.find(path)
+                if before != after:
+                    self.change(path, pool, before, after)
+
+    def history(mut self, store: Store, prefix: str, start: int64, limit: int64):
+        mut id = start
+        mut visited = 0
+        while id > 0 and visited < limit:
+            parent = store.parent(id)
+            self.compare(
+                prefix,
+                store.pool,
+                store.history[parent].tree,
+                store.history[id].tree,
+            )
+            id = parent
+            visited += 1
+
+    def report(mut self) -> str:
+        self.rows.sort(compare=lambda left, right: order(left, right))
+        mut lines: list[str] = []
+        for row in self.rows:
+            lines.append(row.describe())
+        return names.joined(lines)
+
+
+public def churn(store: Store, start: int64, prefix: str, limit: int64) -> str:
+    mut churn = Churn(positions={}, rows=[])
+    churn.history(store, prefix, start, limit)
+    return churn.report()

@@ -1,0 +1,80 @@
+# Keeps points with vectors and payloads in one directory and finds the closest
+# ones, exactly or through indexes. SPEC.md describes it.
+#
+#     vector_database <points> <dims> <queries> <dir>
+#     vector_database script <file> <dir>
+import fs
+import io
+import sys
+from faults import code
+from session import open_session
+from workload import run_workload
+
+
+def benchmark(arguments: list[str]) -> int32:
+    """Runs the benchmark and returns the exit status."""
+    requires len(arguments) == 4
+    points = number_in(arguments[0], 1, 10000000)
+    dims = number_in(arguments[1], 2, 2048)
+    queries = number_in(arguments[2], 1, 1000000)
+    if points is None or dims is None or queries is None:
+        return fail("a size is not a whole number in its range")
+    match run_workload(points, dims, queries, arguments[3]):
+        case Result.Ok(totals):
+            recalls = f"hnsw_recall={share_text(totals.hnsw_recall)} ivf_recall={share_text(totals.ivf_recall)}"
+            sums = f"stored={totals.stored} files={totals.files} checksum={totals.checksum}"
+            print(f"vector_database points={totals.points} {recalls} {sums}")
+            return 0
+        case Result.Err(fault):
+            return fail(code(fault))
+
+
+def number_in(text: str, low: int64, high: int64) -> int64 | None:
+    """A whole number between two limits."""
+    ensures result is None or (low <= result and result <= high)
+    match parse_int64(text):
+        case Result.Ok(value):
+            if low <= value and value <= high:
+                return value
+            return None
+        case Result.Err(_):
+            return None
+
+
+def share_text(share: int64) -> str:
+    """Ten-thousandths as a number with four digits after the point."""
+    return f"{share // 10000}.{share % 10000:04d}"
+
+
+def run_file(path: str, directory: str) -> int32:
+    """Runs a script. What its statements report does not change the status."""
+    mut script: list[uint8] = []
+    match own fs.read_bytes(path):
+        case Result.Ok(bytes):
+            script = bytes
+        case Result.Err(_):
+            return fail("io")
+    match own open_session(directory):
+        case Result.Ok(opened):
+            mut session = opened
+            if io.write(session.run_script(script)).is_ok():
+                return 0
+            return fail("io")
+        case Result.Err(fault):
+            return fail(code(fault))
+
+
+def fail(reason: str) -> int32:
+    print(f"error: {reason}")
+    return 1
+
+
+def main() -> int32:
+    arguments = sys.args()
+    if len(arguments) == 4:
+        return benchmark(arguments)
+    if len(arguments) == 3 and arguments[0] == "script":
+        return run_file(arguments[1], arguments[2])
+    return fail(
+        "usage: vector_database <points> <dims> <queries> <dir> | script <file> <dir>"
+    )

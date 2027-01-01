@@ -1,0 +1,144 @@
+# Searches vectors in two steps, as large vector stores do to save memory: first by one
+# bit for each number, then in full for the best hundred.
+#
+# The numbers are whole, as in vectors stored with 8 bits, so all sums are exact.
+import sys
+import time
+
+TOP = 10
+SHORTLIST = 100
+TOPICS = 200
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A whole number between -limit and limit.
+    def step(mut self, limit: int64) -> int64:
+        return self.next() % (2 * limit + 1) - limit
+
+
+class Index:
+    dim: int64
+    # How many 64-bit words hold the bits of one vector.
+    words: int64
+    vectors: Array[float32]
+    # A bit is 1 when the number is above zero.
+    bits: list[uint64]
+
+    # The vectors with the fewest different bits, best first.
+    def shortlist(self, bits: list[uint64]) -> list[(int64, int64)]:
+        mut best: list[(int64, int64)] = []
+        for id in range(self.bits.len() // self.words):
+            mut different = 0
+            for i in range(self.words):
+                different += (self.bits[id * self.words + i] ^ bits[i]).count_ones()
+            offer(best, SHORTLIST, different, id)
+        return best
+
+    # Compares a question in full with some of the vectors.
+    def compare(
+        self,
+        ids: list[int64],
+        question: Array[float32],
+    ) -> list[(int64, int64)]:
+        mut best: list[(int64, int64)] = []
+        for id in ids:
+            mut total: float32 = 0.0
+            for i in range(self.dim):
+                gap = self.vectors[id, i] - question[i]
+                total += gap * gap
+            offer(best, TOP, total as int64, id)
+        return best
+
+
+# Keeps the smallest pairs of distance and id in order.
+def offer(best: mut list[(int64, int64)], limit: int64, far: int64, id: int64):
+    if best.len() == limit and (far, id) >= best[limit - 1]:
+        return
+    mut place = best.len()
+    while place > 0 and (far, id) < best[place - 1]:
+        place -= 1
+    best.insert(place, (far, id))
+    if best.len() > limit:
+        best.pop()
+
+
+def pack_bits(vectors: Array[float32], row: int64, dim: int64) -> list[uint64]:
+    mut bits: list[uint64] = []
+    for start in range(0, dim, 64):
+        mut word: uint64 = 0
+        for i in range(start, min(start + 64, dim)):
+            if vectors[row, i] > 0.0:
+                word |= (1 as uint64) << ((i - start) as uint64)
+        bits.append(word)
+    return bits
+
+
+# Vectors that lie around some topics.
+def make_vectors(
+    count: int64,
+    dim: int64,
+    topics: list[int64],
+    rng: mut Rng,
+) -> Array[float32]:
+    mut values = list[float32].with_capacity(count * dim)
+    for _ in range(count):
+        topic = rng.next() % TOPICS
+        for i in range(dim):
+            value = topics[topic * dim + i] + rng.step(45)
+            values.append(value as float32)
+    return Array[float32].from_list(values, [count, dim])
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    dim = to_int(sys.args()[1])
+    question_count = to_int(sys.args()[2])
+    mut rng = Rng(state=8601)
+    topics = [rng.step(60) for _ in range(TOPICS * dim)]
+    vectors = make_vectors(count, dim, topics, rng)
+    questions = make_vectors(question_count, dim, topics, rng)
+
+    started = time.monotonic()
+    mut bits: list[uint64] = []
+    for row in range(count):
+        for word in pack_bits(vectors, row, dim):
+            bits.append(word)
+    index = Index(dim=dim, words=(dim + 63) // 64, vectors=vectors, bits=bits)
+    all_ids = list(range(count))
+    mut found = 0
+    mut different = 0
+    mut sum = 0
+    mut checksum = 0
+    for row in range(question_count):
+        question = questions[row, :]
+        shortlist = index.shortlist(pack_bits(questions, row, dim))
+        for pair in shortlist:
+            different += pair[0]
+        best = index.compare([id for _, id in shortlist], question)
+        for far, id in best:
+            sum += far
+            checksum = (checksum * 31 + id) % 1000000007
+        if row % 10 == 0:
+            for pair in index.compare(all_ids, question):
+                if pair in best:
+                    found += 1
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    recall = found.to_float() / ((question_count + 9) // 10 * TOP).to_float()
+    print(
+        f"binary_search_rerank vectors={count} dim={dim} questions={question_count} recall={recall:.4f} different={different} sum={sum} checksum={checksum}"
+    )
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1

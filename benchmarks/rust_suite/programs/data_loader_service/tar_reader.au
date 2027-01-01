@@ -1,0 +1,124 @@
+# Finds the files in a tar archive that is in memory, SPEC.md section 4.
+from binary import is_digit
+from tar_header import BLOCK
+from tar_header import FILE
+from tar_header import LONG_NAME
+from tar_header import OLD_FILE
+from tar_header import RECORDS
+from tar_header import is_zero
+from tar_header import padding_after
+from tar_header import read_header
+from tar_header import text_until_zero
+
+# No record is as long as this, so larger lengths count as this one.
+MOST_BYTES = 1000000000000000
+
+
+public class TarFile:
+    """A file and where its data is in the archive."""
+    public name: str
+    public start: int64
+    public size: int64
+
+
+class Names:
+    """The names that entries before a file gave it."""
+    long: list[uint8] | None
+    record: list[uint8] | None
+
+    def choose(mut self, plain: own list[uint8]) -> list[uint8]:
+        """The name of the next file. The names are used up."""
+        mut chosen = plain
+        match self.long:
+            case list[uint8] as name:
+                chosen = name.copy()
+            case None:
+                pass
+        match self.record:
+            case list[uint8] as name:
+                chosen = name.copy()
+            case None:
+                pass
+        self.long = None
+        self.record = None
+        return chosen
+
+
+public def tar_files(data: list[uint8]) -> Result[list[TarFile], str]:
+    """The files in their order, or the way in which the archive is damaged."""
+    mut files: list[TarFile] = []
+    mut names = Names(long=None, record=None)
+    mut at = 0
+    while at + BLOCK <= len(data):
+        invariant 0 <= at
+        if is_zero(data, at):
+            return Result.Ok(files)
+        match own read_header(data, at):
+            case Result.Ok(header):
+                start = at + BLOCK
+                if header.size > len(data) - start:
+                    return Result.Err("truncated")
+                at = start + header.size + padding_after(header.size)
+                if at > len(data):
+                    return Result.Err("truncated")
+                if header.kind == LONG_NAME:
+                    names.long = text_until_zero(data, start, header.size)
+                    continue
+                if header.kind == RECORDS:
+                    match own try path_of(data[start:start + header.size]):
+                        case list[uint8] as path:
+                            names.record = path
+                        case None:
+                            pass
+                    continue
+                kind = header.kind
+                size = header.size
+                match own str.from_bytes(names.choose(header.name)):
+                    case Result.Ok(name):
+                        if kind == FILE or kind == OLD_FILE:
+                            files.append(TarFile(name=name, start=start, size=size))
+                    case Result.Err(_):
+                        return Result.Err("header")
+            case Result.Err(_):
+                return Result.Err("header")
+    return Result.Err("truncated")
+
+
+def path_of(records: list[uint8]) -> Result[list[uint8] | None, str]:
+    """The value of the last record `path`, if there is one."""
+    mut path: list[uint8] | None = None
+    mut at = 0
+    while at < len(records):
+        invariant 0 <= at and at <= len(records)
+        mut next = at
+        mut size = 0
+        while next < len(records) and is_digit(records[next]):
+            invariant at <= next and next <= len(records)
+            invariant 0 <= size and size <= MOST_BYTES
+            size = min(size * 10 + (records[next] as int64 - 48), MOST_BYTES)
+            next += 1
+        if next == at or next == len(records) or records[next] != 32:
+            return Result.Err("header")
+        end = at + size
+        if end > len(records) or end < next + 2 or records[end - 1] != 10:
+            return Result.Err("header")
+        record = records[next + 1:end - 1]
+        match byte_place(record, 61):
+            case int64 as equals:
+                if record[0:equals] == "path".to_bytes():
+                    path = record[equals + 1:len(record)]
+            case None:
+                return Result.Err("header")
+        at = end
+    return Result.Ok(path)
+
+
+def byte_place(data: list[uint8], byte: uint8) -> int64 | None:
+    """Where a byte occurs first."""
+    ensures match result:
+        case int64 as place: 0 <= place and place < len(data)
+        case None: true
+    for i in range(len(data)):
+        if data[i] == byte:
+            return i
+    return None

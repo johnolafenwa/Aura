@@ -1,0 +1,50 @@
+# Runs account changes that can fail inside an object.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Bank:
+    accounts: dict[int64, int64]
+    moves: int64
+
+    def take(mut self, account: int64, amount: int64) -> Result[None, str]:
+        match self.accounts.get(account):
+            case Lookup.Found(balance):
+                if balance < amount:
+                    return Result.Err("too little money")
+                self.accounts[account] -= amount
+                return Result.Ok(None)
+            case Lookup.Missing:
+                return Result.Err("no such account")
+
+    def move_money(
+        mut self,
+        source: int64,
+        target: int64,
+        amount: int64,
+    ) -> Result[None, str]:
+        try self.take(source, amount)
+        self.accounts[target] += amount
+        self.moves += 1
+        return Result.Ok(None)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut bank = Bank(accounts={i: 1000 for i in range(200)}, moves=0)
+    mut seed = 23
+    mut failed = 0
+    for _ in range(n):
+        seed = step(seed)
+        match bank.move_money(seed % 210, seed // 256 % 200, seed // 65536 % 300):
+            case Result.Ok(_):
+                pass
+            case Result.Err(message):
+                failed += message.byte_len()
+    print(
+        f"error_in_methods n={n} moves={bank.moves} failed={failed} total={sum(bank.accounts.values())}"
+    )

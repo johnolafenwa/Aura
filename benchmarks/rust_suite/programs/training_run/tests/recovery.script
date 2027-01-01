@@ -1,0 +1,70 @@
+# What is left in the directory of a run, and files that go away while it is open.
+corpus c.jsonl documents=30 seed=9
+prepare c.jsonl data shard_tokens=500 validation=5
+write a.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 6\n[checkpoints]\nevery = 2\nkeep = 3\n[log]\nevery = 2\n"
+open a.toml whole
+run
+# Without its configuration a directory is no run, and its old checkpoints are not the new run's.
+open a.toml a
+steps 5
+close
+remove a/config.toml
+open a.toml a
+list a/checkpoints
+state
+save
+close
+open a.toml a
+run
+compare whole a
+# Files that have the names of checkpoints.
+open a.toml b
+steps 3
+close
+write b/checkpoints/tmp-step-00000004 "x"
+write b/checkpoints/tmp "x"
+write b/checkpoints/step-00000005 "x"
+write b/checkpoints/step-00000006x "x"
+checkpoints b
+open a.toml b
+list b/checkpoints
+write b/checkpoints/tmp-step-00000004 "x"
+write b/checkpoints/step-00000004 "x"
+run
+list b/checkpoints
+compare whole b
+# A run whose directory is gone cannot write its log, and its last step stays the last one.
+open a.toml c
+steps 4
+remove c
+steps 1
+steps 1
+steps 1
+run
+state
+save
+close
+steps 1
+# Numbers in JSON.
+write t.jsonl "{\"text\":\"a\",\"n\":[1e308,-0.0,1E-999,123456789012345678901234567890]}"
+prepare t.jsonl t shard_tokens=1 validation=0
+write t.jsonl "{\"text\":\"a\",\"n\":1e309}"
+prepare t.jsonl t shard_tokens=1 validation=0
+write t/index.json "{\"shards\":[{\"documents\":1,\"file\":\"../t/train-00000.tok\",\"split\":\"train\",\"tokens\":0.2e1}],\"vocabulary\":2}"
+dataset t
+write t/index.json "{\"shards\":[{\"documents\":1,\"file\":\"../t/train-00000.tok\",\"split\":\"train\",\"tokens\":3}],\"vocabulary\":2}"
+dataset t
+write t/index.json "{\"shards\":[],\"vocabulary\":2.5}"
+dataset t
+write a/log.jsonl "{\"event\":\"step\",\"step\":1,\"loss\":-0.0}\n{\"event\":\"step\",\"step\":2,\"loss\":0.0625}\n{\"event\":\"step\",\"step\":3,\"loss\":-0.0001}\n"
+summary a
+# A file of tensors with a right hash, and a name that is none of them.
+open a.toml d
+save
+close
+patch d/checkpoints/step-00000000/optimizer.safetensors 12 4d
+checkpoints d
+write d/checkpoints/step-00000000/state.json "{\"bad\":0,\"best_checkpoint\":0,\"best_loss\":null,\"best_step\":0,\"clipped\":0,\"dropout\":1804328958,\"epoch\":0,\"evaluations\":0,\"finished\":false,\"hashes\":{\"model.safetensors\":\"e52fae23819fe3d9\",\"optimizer.safetensors\":\"2816f2ed8da74c0d\"},\"log_bytes\":134,\"position\":0,\"step\":0,\"tokens\":0,\"version\":1}"
+checkpoints d
+open a.toml d
+close

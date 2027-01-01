@@ -1,0 +1,33 @@
+# Finds the lowest and highest token numbers with vector lanes.
+import sys
+from simd import I64x4
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+def bounds(values: list[int64], start: int64, end: int64) -> (int64, int64):
+    mut low = I64x4.load(values, start)
+    mut high = I64x4.load(values, start)
+    for i in range(start + 4, end - 3, 4):
+        lanes = I64x4.load(values, i)
+        low = low.min(lanes)
+        high = high.max(lanes)
+    return (min(low.to_list()), max(high.to_list()))
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 7
+    mut values: list[int64] = []
+    for _ in range(4096):
+        seed = step(seed)
+        values.append(seed % 50000)
+    mut check = 0
+    for i in range(n):
+        start = i % 256 * 4
+        low, high = bounds(values, start, start + 512)
+        check += high - low
+    print(f"simd_integers_in_tuple n={n} check={check}")

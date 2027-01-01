@@ -1,0 +1,105 @@
+ok
+error: already exists
+ok
+ok 2
+ok 1
+error: type
+error: type
+error: unique
+error: unique
+error: not null
+error: check
+error: columns
+error: columns
+error: no such column
+error: no such table
+1|one|1.00|c1|5
+2|two|2.50|NULL|NULL
+3|three|-1.50|NULL|3
+2|two
+1|one
+ok 2
+1|1.00|5
+2|3.50|2
+3|-0.50|3
+ok 1
+error: unique
+ok 1
+error: check
+error: no such column
+2
+3
+10
+10
+ok 1
+10|one
+11|after ten
+ok
+error: transaction
+ok 1
+ok
+ok 1
+3
+ok
+4
+error: no such table
+error: transaction
+error: transaction
+ok
+ok 1
+error: syntax
+ok
+12|kept
+ok
+ok 5
+error: not null
+5
+error: transaction
+ok
+error: already exists
+error: no such column
+error: no such table
+error: unique
+index t t_name eq=1 range=0
+ok
+error: no such index
+scan t
+ok
+ok 4
+error: unique
+ok
+error: unique
+ok 1
+ok 5
+1|x
+1|y
+NULL|z
+NULL|w
+NULL|z
+2|x!
+2|y!
+NULL|z!
+NULL|w!
+NULL|z!
+ok 6
+4|4|2
+ok
+ok
+ok
+error: no such table
+ok
+error: syntax
+ok
+ok 2
+error: not null
+error: unique
+2
+error: syntax
+ok
+ok 1
+error: too large
+error: too large
+1000
+ok
+ok
+5

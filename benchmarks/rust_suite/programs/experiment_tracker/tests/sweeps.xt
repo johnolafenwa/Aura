@@ -1,0 +1,21 @@
+# Sweeps.
+project p;
+sweep g on p grid over lr in (0.1, 0.01), opt in ("adam", "sgd", "lion"), warm in (true, false);
+trials g; trial g; trial g at 100; trial g at 50; trial nope; trials nope; advance g; show 1;
+sweep g on p grid over a in (1); sweep h on nope grid over a in (1); sweep h on p grid over a in (1), a in (2); sweep h on p grid over budget in (1);
+sweep h on p grid over a from 1 to 2; sweep h on p random 0 seed 1 over a in (1); sweep h on p random 5 seed 0 over a in (1); sweep h on p random 5 seed 2147483647 over a in (1);
+sweep h on p random 3 seed 1 over a from 2 to 1; sweep h on p random 3 seed 1 over a from 0 to 1 log; sweep h on p random 3 seed 1 over a from 0.5 to 3 whole; sweep h on p random 3 seed 1 over a from -1 to 1 log whole;
+sweep h on p random 3 seed 1 over a from 1 to 1;
+sweep u on p random 10 seed 7 over a from -1 to 1, b from 1e-6 to 1 log, c from -3 to 3 whole, d in ("x", 5, false);
+trials u; trial u; trial u;
+sweep v on p halving 9 seed 5 rounds 3 keep 3 by metric.loss over w in (1, 2, 3), x from 0 to 1;
+sweep z on p halving 9 seed 5 rounds 0 keep 3 by metric.loss over w in (1); sweep z on p halving 9 seed 5 rounds 1 keep 1 by metric.loss over w in (1); sweep z on p halving 9 seed 5 rounds 1 keep 2 by loss over w in (1);
+advance v; trial v; trial v; trial v; trial v; trial v; trial v; trial v; trial v; trial v; trial v; advance v;
+log 5 step 0 loss = 3; log 6 step 0 loss = 1; log 7 step 0 loss = 2; log 8 step 0 loss = 1; log 9 step 0 loss = nan; log 11 step 0 loss = 0.5; log 12 step 0 loss = 0.5000001;
+finish 5; finish 6; finish 7; finish 8; finish 9; finish 10; finish 11; finish 12; advance v; finish 13; delete 11; trials v; advance v; trials v;
+trial v; finish 14; advance v; trial v; trial v; finish 15; finish 16; advance v; trial v; finish 17; advance v; trials v; show 17;
+sweep w on p halving 5 seed 11 rounds 2 keep 2 by metric.loss.tail(2) highest over q from 0 to 1;
+trial w; trial w; trial w; trial w; trial w; log 18 step 0 loss = 1; log 19 step 0 loss = 5; log 20 step 0 loss = 5; log 21 step 0 loss = 2; log 21 step 1 loss = 20;
+finish 18; finish 19; finish 20; finish 21; finish 22; advance w; reopen; trials w; checkpoint; reopen; trials w; trials g; trial w; trial w; trial w; advance g; importance p of metric.loss; status;
+tree p;
+sweep big on p random 8 seed 8 over a from 1e-9 to 1e9 log, b from 1 to 1e9 log, c from 999999999 to 1e9 log; trials big; trial big;

@@ -1,0 +1,57 @@
+# Run a DeskScript file or the dispatch policy workload.
+#
+#     script_interpreter script program.js
+#     script_interpreter 1000
+import fs
+import interpreter
+import parser
+import sys
+import workload
+
+
+def evaluate(source: str):
+    match own parser.parse(source):
+        case Result.Err(code):
+            print(f"error {code}")
+        case Result.Ok(tree):
+            lines = interpreter.run(tree, 1, 73)
+            for line in lines:
+                print(line)
+
+
+def script(path: str) -> int32:
+    match own fs.read_to_string(path):
+        case Result.Ok(source):
+            evaluate(source)
+            return 0
+        case Result.Err(_):
+            print("cannot read script")
+            return 1
+
+
+def benchmark(count: int64) -> int32:
+    if count < 1 or count > 100000:
+        print("size must be between 1 and 100000")
+        return 1
+    match own workload.run(count):
+        case Result.Ok(summary):
+            print(summary)
+            return 0
+        case Result.Err(reason):
+            print(f"error {reason}")
+            return 1
+
+
+def main() -> int32:
+    args = sys.args()
+    if len(args) == 2 and args[0] == "script":
+        return script(args[1])
+    if len(args) == 1:
+        match parse_int64(args[0]):
+            case Result.Ok(count):
+                return benchmark(count)
+            case Result.Err(_):
+                print("size must be a whole number")
+                return 1
+    print("usage: script_interpreter N | script FILE")
+    return 1

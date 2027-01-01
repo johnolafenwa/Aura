@@ -1,0 +1,181 @@
+# Run a release branch and a short-lived topic on each round. Reads
+# of the current text, merges and diffs go through the repository API.
+import alignment
+import integration
+import packreader
+import packwriter
+import repository
+from alignment import Delta
+from repository import Store
+
+
+def document(number: int64) -> str:
+    requires 0 <= number and number < 16
+    return f"doc/{number}"
+
+
+def initial(number: int64) -> str:
+    requires 0 <= number and number < 16
+    return f"title{number}|body0|footer0"
+
+
+def seed(store: mut Store) -> Result[None, str]:
+    for index in range(16):
+        path = document(index)
+        text = initial(index)
+        try store.write(path, text)
+    try store.stage("*")
+    id = try store.commit("seed")
+    if id != 1:
+        return Result.Err("seed")
+    return Result.Ok(None)
+
+
+class Document:
+    path: str
+    title: str
+    body: str
+    footer: str
+
+    def on_topic(self, round: int64) -> str:
+        return f"{self.title}|body{round}|{self.footer}"
+
+    def on_main(self, round: int64) -> str:
+        return f"{self.title}|{self.body}|footer{round}"
+
+    def edit(
+        self,
+        store: mut Store,
+        contents: str,
+        message: str,
+    ) -> Result[int64, str]:
+        try store.write(self.path, contents)
+        try store.stage(self.path)
+        return store.commit(message)
+
+    def topic(self, store: mut Store, round: int64) -> Result[int64, str]:
+        base = store.head()
+        try store.branch("topic", base)
+        try store.switch("topic")
+        text = self.on_topic(round)
+        return self.edit(store, text, "edit")
+
+    def mainline(self, store: mut Store, round: int64) -> Result[int64, str]:
+        try store.switch("main")
+        text = self.on_main(round)
+        return self.edit(store, text, "revise")
+
+    def integrate(self, store: mut Store, round: int64) -> Result[None, str]:
+        topic = try self.topic(store, round)
+        main = try self.mainline(store, round)
+        incoming = try store.revision("topic")
+        try integration.merge(store, incoming, "join")
+        try store.drop("topic")
+        id = store.head()
+        if store.parent(id) != main or store.history[id].second != topic:
+            return Result.Err("merge")
+        return Result.Ok(None)
+
+
+def current(store: Store, round: int64) -> Result[Document, str]:
+    requires 1 <= round and round <= 100000
+    index = round % 16
+    path = document(index)
+    text = try store.work.read(store.pool, path)
+    lines = text.split("|")
+    if lines.len() != 3:
+        return Result.Err("document")
+    return Result.Ok(
+        Document(
+            path=path,
+            title=lines[0].clone(),
+            body=lines[1].clone(),
+            footer=lines[2].clone(),
+        )
+    )
+
+
+def difference(store: Store) -> Result[Delta, str]:
+    left = try store.revision("HEAD~1")
+    right = store.head()
+    changes = alignment.diff(
+        store.pool,
+        store.history[left].tree,
+        store.history[right].tree,
+    )
+    return Result.Ok(changes)
+
+
+def mix(prior: int64, digest: int64, id: int64) -> int64:
+    requires 0 <= prior and prior < 1000000007
+    requires 0 <= digest and digest < 1000000007
+    requires 0 <= id and id <= 300001
+    ensures 0 <= result and result < 1000000007
+    return (131 * prior + digest + id) % 1000000007
+
+
+def finish(prior: int64, digest: int64) -> int64:
+    requires 0 <= prior and prior < 1000000007
+    requires 0 <= digest and digest < 1000000007
+    ensures 0 <= result and result < 1000000007
+    return (prior + digest) % 1000000007
+
+
+class Totals:
+    rounds: int64
+    changes: Delta
+    checksum: int64
+
+    def record(mut self, store: Store) -> Result[None, str]:
+        changes = try difference(store)
+        id = store.head()
+        digest = store.digest(id)
+        if id < 0 or id > 300001:
+            return Result.Err("revision")
+        if self.checksum < 0 or self.checksum >= 1000000007:
+            return Result.Err("checksum")
+        value = mix(self.checksum, digest, id)
+        self.changes.accumulate(changes)
+        self.checksum = value
+        self.rounds += 1
+        return Result.Ok(None)
+
+    def exercise(mut self, store: mut Store, count: int64) -> Result[None, str]:
+        requires 1 <= count and count <= 100000
+        for index in range(count):
+            round = index + 1
+            doc = try current(store, round)
+            try doc.integrate(store, round)
+            try self.record(store)
+        return Result.Ok(None)
+
+    def result_line(self, store: Store) -> Result[str, str]:
+        commits = store.commits()
+        blobs = store.pool.size()
+        summary = self.changes.render()
+        head = store.head()
+        digest = store.digest(head)
+        if self.checksum < 0 or self.checksum >= 1000000007:
+            return Result.Err("checksum")
+        checksum = finish(self.checksum, digest)
+        return Result.Ok(
+            f"revision_store rounds={self.rounds} commits={commits} blobs={blobs} {summary} checksum={checksum}"
+        )
+
+
+def exercise(directory: str, count: int64) -> Result[Totals, str]:
+    requires 1 <= count and count <= 100000
+    mut store = repository.fresh()
+    try seed(store)
+    mut totals = Totals(rounds=0, changes=alignment.zero(), checksum=0)
+    try totals.exercise(store, count)
+    try packwriter.save(store, directory)
+    return Result.Ok(totals)
+
+
+public def run(directory: str, count: int64) -> Result[str, str]:
+    if count < 1 or count > 100000:
+        return Result.Err("range")
+    totals = try exercise(directory, count)
+    reopened = try packreader.load(directory)
+    return totals.result_line(reopened)

@@ -1,0 +1,162 @@
+# What the server counts, and the page that shows it in the text format of
+# Prometheus, SPEC.md section 11.
+
+
+public class Histogram:
+    """How many values were at most as large as each bound."""
+    bounds: list[int64]
+    # The bounds as the page writes them.
+    labels: list[str]
+    # Not added up: each value is only counted under its own bound. The last
+    # number is for values above all bounds.
+    counts: list[int64]
+    total: int64
+
+    public def add(mut self, value: int64):
+        ensures len(self.counts) == len(old(self.counts))
+        mut place = 0
+        while place < len(self.bounds) and value > self.bounds[place]:
+            invariant 0 <= place and place <= len(self.bounds)
+            decreases len(self.bounds) - place
+            place += 1
+        self.counts[place] += 1
+        self.total += value
+
+
+public def new_histogram(bounds: list[int64], labels: list[str]) -> Histogram:
+    requires len(bounds) == len(labels)
+    return Histogram(
+        bounds=bounds.copy(),
+        labels=labels.copy(),
+        counts=[0] * (len(bounds) + 1),
+        total=0,
+    )
+
+
+public class Stats:
+    # How many requests got each status.
+    statuses: dict[int64, int64]
+    public prompt_tokens: int64
+    public cached_tokens: int64
+    public generated_tokens: int64
+    user_tokens: dict[str, int64]
+    public stopped: int64
+    public steps: int64
+    public step_tokens: Histogram
+    # In milliseconds.
+    public first_tokens: Histogram
+
+    public def answered(mut self, status: int64):
+        match mut self.statuses.lookup(status):
+            case Lookup.Found(count):
+                count += 1
+            case Lookup.Missing:
+                self.statuses[status] = 1
+
+    public def add_user_tokens(mut self, user: str, count: int64):
+        match mut self.user_tokens.lookup(user):
+            case Lookup.Found(total):
+                total += count
+            case Lookup.Missing:
+                self.user_tokens[user.clone()] = count
+
+
+public def new_stats() -> Stats:
+    return Stats(
+        statuses={},
+        prompt_tokens=0,
+        cached_tokens=0,
+        generated_tokens=0,
+        user_tokens={},
+        stopped=0,
+        steps=0,
+        step_tokens=new_histogram(
+            [1, 2, 4, 8, 16, 32, 64, 128],
+            ["1", "2", "4", "8", "16", "32", "64", "128"],
+        ),
+        first_tokens=new_histogram(
+            [5, 10, 25, 50, 100, 250, 500, 1000, 2500],
+            ["0.005", "0.01", "0.025", "0.05", "0.1", "0.25", "0.5", "1", "2.5"],
+        ),
+    )
+
+
+public copy class Load:
+    """What is going on at this moment."""
+    public running: int64
+    public waiting: int64
+    public used: int64
+    public cached: int64
+    public free: int64
+
+
+class Report:
+    lines: list[str]
+
+    def family(mut self, name: str, kind: str, help: str):
+        self.lines.append(f"# HELP {name} {help}")
+        self.lines.append(f"# TYPE {name} {kind}")
+
+    def value(mut self, name: str, value: int64):
+        self.lines.append(f"{name} {value}")
+
+    def labelled(mut self, name: str, label: str, text: str, value: int64):
+        self.lines.append(f"{name}{{{label}=\"{escaped(text)}\"}} {value}")
+
+    def histogram(mut self, name: str, histogram: Histogram, sum: str):
+        mut count = 0
+        bucket = name + "_bucket"
+        for place, label in enumerate(histogram.labels):
+            count += histogram.counts[place]
+            self.labelled(bucket, "le", label, count)
+        count += histogram.counts[len(histogram.labels)]
+        self.labelled(bucket, "le", "+Inf", count)
+        self.lines.append(f"{name}_sum {sum}")
+        self.lines.append(f"{name}_count {count}")
+
+
+def escaped(text: str) -> str:
+    """A label's text as the format wants it."""
+    return text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+
+
+def seconds(milliseconds: int64) -> str:
+    return f"{milliseconds // 1000}.{milliseconds % 1000:03}"
+
+
+public def page(stats: Stats, load: Load) -> str:
+    """The whole page."""
+    mut report = Report(lines=[])
+    report.family("llm_requests_total", "counter", "Answered requests by status code.")
+    for status in sorted(stats.statuses.keys()):
+        count = stats.statuses[status]
+        report.labelled("llm_requests_total", "code", status.to_string(), count)
+    report.family("llm_tokens_total", "counter", "Tokens by kind.")
+    report.labelled("llm_tokens_total", "kind", "prompt", stats.prompt_tokens)
+    report.labelled("llm_tokens_total", "kind", "cached", stats.cached_tokens)
+    report.labelled("llm_tokens_total", "kind", "generated", stats.generated_tokens)
+    report.family(
+        "llm_user_tokens_total",
+        "counter",
+        "Prompt and generated tokens by user.",
+    )
+    for user in sorted(stats.user_tokens.keys()):
+        count = stats.user_tokens[user]
+        report.labelled("llm_user_tokens_total", "user", user, count)
+    report.family("llm_preemptions_total", "counter", "Requests stopped to make room.")
+    report.value("llm_preemptions_total", stats.stopped)
+    report.family("llm_requests_running", "gauge", "Requests in the batch.")
+    report.value("llm_requests_running", load.running)
+    report.family("llm_requests_waiting", "gauge", "Requests that wait.")
+    report.value("llm_requests_waiting", load.waiting)
+    report.family("llm_cache_pages", "gauge", "Pages of the key/value cache by state.")
+    report.labelled("llm_cache_pages", "state", "used", load.used)
+    report.labelled("llm_cache_pages", "state", "cached", load.cached)
+    report.labelled("llm_cache_pages", "state", "free", load.free)
+    report.family("llm_step_tokens", "histogram", "Tokens in a step.")
+    total = stats.step_tokens.total.to_string()
+    report.histogram("llm_step_tokens", stats.step_tokens, total)
+    report.family("llm_first_token_seconds", "histogram", "Time to the first token.")
+    waited = seconds(stats.first_tokens.total)
+    report.histogram("llm_first_token_seconds", stats.first_tokens, waited)
+    return "\n".join(report.lines) + "\n"

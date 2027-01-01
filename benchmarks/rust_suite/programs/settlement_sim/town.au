@@ -1,0 +1,173 @@
+# Mutable campaign state. All lists here hold values so that slicing them
+# produces an independent checkpoint, including the daily reports.
+import accounts
+import base
+import knowledge
+import land
+from charter import Charter
+
+public SEED: int64 = 97
+public MILD: int64 = 0
+public RAIN: int64 = 1
+public DRY: int64 = 2
+public STORM: int64 = 3
+public FROST: int64 = 4
+public FOG: int64 = 5
+WEATHER = ["mild", "rain", "dry", "storm", "frost", "fog"]
+
+
+public def weather_code(name: str) -> int64:
+    return base.locate(WEATHER, name)
+
+
+public class Town:
+    public seed: int64
+    public rng: base.Stream
+    public tiles: list[land.Tile]
+    public stock: list[int64]
+    public price: list[int64]
+    public demand: list[int64]
+    public known: list[bool]
+    public goals: list[bool]
+    public day: int64
+    public policy: int64
+    public weather: int64
+    public forecast: int64
+    public governor: bool
+    public people: int64
+    public money: int64
+    public morale: int64
+    public health: int64
+    public science: int64
+    public fame: int64
+    public deaths: int64
+    public sold: int64
+    public wins: int64
+    public defeats: int64
+    public produced: int64
+    public lost: int64
+    public complete: int64
+    public missed: int64
+    public event: int64
+    public combat: int64
+    public labor: accounts.Labor
+    public order: accounts.Order
+    public history: list[accounts.Report]
+
+    public def snapshot(self) -> Town:
+        return Town(
+            seed=self.seed,
+            rng=base.Stream(state=self.rng.state),
+            tiles=self.tiles[:],
+            stock=self.stock[:],
+            price=self.price[:],
+            demand=self.demand[:],
+            known=self.known[:],
+            goals=self.goals[:],
+            day=self.day,
+            policy=self.policy,
+            weather=self.weather,
+            forecast=self.forecast,
+            governor=self.governor,
+            people=self.people,
+            money=self.money,
+            morale=self.morale,
+            health=self.health,
+            science=self.science,
+            fame=self.fame,
+            deaths=self.deaths,
+            sold=self.sold,
+            wins=self.wins,
+            defeats=self.defeats,
+            produced=self.produced,
+            lost=self.lost,
+            complete=self.complete,
+            missed=self.missed,
+            event=self.event,
+            combat=self.combat,
+            labor=self.labor,
+            order=self.order,
+            history=self.history[:],
+        )
+
+    public def standing(self) -> int64:
+        mut count = 0
+        for tile in self.tiles:
+            if tile.standing():
+                count += 1
+        return count
+
+    public def score(self) -> int64:
+        prosperity = self.people * 8 + self.money // 10 + self.fame * 5
+        living = self.health + self.morale + self.standing() * 3
+        learning = base.count_true(self.known) * 25 + base.count_true(self.goals) * 40
+        achievements = self.complete * 15 + self.wins * 30
+        return prosperity + living + learning + achievements
+
+    public def status(self, rules: Charter) -> str:
+        # WEATHER[index].clone() is parsed as a generic call in 0.19.
+        weather = WEATHER[self.weather]
+        policy = rules.policies[self.policy].name.clone()
+        population = f"day={self.day} people={self.people} coins={self.money}"
+        welfare = f"morale={self.morale} health={self.health} science={self.science}"
+        prestige = f"fame={self.fame} score={self.score()}"
+        return f"{population} {welfare} {prestige} weather={weather} policy={policy}"
+
+    public def unlocked(self, tech: int64) -> bool:
+        return tech < 0 or self.known[tech]
+
+    public def consume(mut self, item: int64, units: int64) -> int64:
+        """Meet as much demand as possible and return the outstanding quantity."""
+        used = min(self.stock[item], units)
+        self.stock[item] -= used
+        missing = units - used
+        self.demand[item] += missing
+        return missing
+
+    public def season(self) -> int64:
+        ensures 0 <= result < 4
+        return (self.day - 1) // 15 % 4
+
+
+public def found(rules: Charter, seed: int64) -> Town:
+    mut stream = base.Stream(state=seed)
+    tiles = land.settle(stream)
+    mut stock: list[int64] = []
+    mut prices: list[int64] = []
+    for item in rules.items:
+        stock.append(item.initial)
+        prices.append(item.base_price)
+    return Town(
+        seed=seed,
+        rng=stream,
+        tiles=tiles,
+        stock=stock,
+        price=prices,
+        demand=base.filled(len(rules.items), 0),
+        known=[false for _ in range(len(rules.topics))],
+        goals=[false for _ in range(16)],
+        day=0,
+        policy=knowledge.BALANCED,
+        weather=MILD,
+        forecast=-1,
+        governor=false,
+        people=42,
+        money=200,
+        morale=70,
+        health=80,
+        science=0,
+        fame=0,
+        deaths=0,
+        sold=0,
+        wins=0,
+        defeats=0,
+        produced=0,
+        lost=0,
+        complete=0,
+        missed=0,
+        event=0,
+        combat=17,
+        labor=accounts.hiring(0),
+        order=accounts.vacant(),
+        history=[],
+    )

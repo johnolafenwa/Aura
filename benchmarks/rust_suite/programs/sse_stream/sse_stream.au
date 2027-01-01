@@ -1,0 +1,217 @@
+# A server that streams answers word by word as server-sent events, with many
+# clients that each ask, read the events as they come, and ask again.
+#
+# An Aura stream stays with the task that opened it, so one listener cannot hand
+# connections to a task each. Every client gets a server task with its own
+# listener instead.
+import io
+import net
+import sys
+import time
+
+WORDS = [
+    "the",
+    "model",
+    "writes",
+    "one",
+    "word",
+    "after",
+    "another",
+    "and",
+    "sends",
+    "each",
+    "at",
+    "once",
+    "\\\"quoted\\\"",
+    "text",
+    "too",
+    "naïve",
+]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+copy class Query:
+    seed: int64
+    tokens: int64
+
+
+# Reads one request with its headers. The answer is None when the client is gone.
+def read_request(stream: mut net.TcpStream) -> Result[Query | None, io.Error]:
+    mut query: Query | None = None
+    while true:
+        match try stream.read_line():
+            case str as line:
+                if line.byte_len() == 0:
+                    return Result.Ok(query)
+                if line.starts_with("GET "):
+                    query = parse_query(line)
+            case None:
+                return Result.Ok(None)
+
+
+# Takes the numbers out of "GET /generate?seed=1&tokens=2 HTTP/1.1".
+def parse_query(line: str) -> Query:
+    mut query = Query(seed=1, tokens=0)
+    target = line.split(" ")[1].clone()
+    match own target.split_once("?"):
+        case (str, str) as halves:
+            _, rest = halves
+            for pair in rest.split("&"):
+                match pair.split("="):
+                    case [name, value]:
+                        if name == "seed":
+                            query.seed = to_int(value)
+                        elif name == "tokens":
+                            query.tokens = to_int(value)
+                    case _:
+                        pass
+        case None:
+            pass
+    return query
+
+
+def serve(addresses: Queue[str]) -> Result[None, io.Error]:
+    with listener = try net.listen("127.0.0.1:0"):
+        _ = addresses.put(try listener.local_addr())
+        with stream = try listener.accept():
+            while true:
+                match try read_request(stream):
+                    case Query as query:
+                        try answer(stream, query)
+                    case None:
+                        return Result.Ok(None)
+
+
+# Sends one event for each word as soon as it is there.
+def answer(stream: mut net.TcpStream, query: Query) -> Result[None, io.Error]:
+    try stream.write_all("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+    mut rng = Rng(state=query.seed)
+    for index in range(query.tokens):
+        word = WORDS[rng.next() % 16].clone()
+        try stream.write_all(f"data: {{\"index\":{index},\"text\":\"{word} \"}}\n\n")
+    try stream.write_all("data: [DONE]\n\n")
+    return Result.Ok(None)
+
+
+class Received:
+    events: int64
+    bytes: int64
+    checksum: int64
+    # How long each first word took, in microseconds.
+    waits: list[int64]
+
+
+def ask(address: str, client: int64, requests: int64) -> Result[Received, io.Error]:
+    mut received = Received(events=0, bytes=0, checksum=0, waits=[])
+    mut rng = Rng(state=6901 + client)
+    with stream = try net.connect(address):
+        for _ in range(requests):
+            seed = rng.next()
+            tokens = 20 + rng.next() % 60
+            started = time.monotonic()
+            try stream.write_all(
+                f"GET /generate?seed={seed}&tokens={tokens} HTTP/1.1\r\nHost: {address}\r\n\r\n"
+            )
+            mut first = true
+            while true:
+                match try stream.read_line():
+                    case str as line:
+                        if line == "data: [DONE]":
+                            break
+                        if line.starts_with("data: "):
+                            if first:
+                                wait = (time.monotonic() - started).to_ms() * 1000.0
+                                received.waits.append(wait as int64)
+                                first = false
+                            note(received, line)
+                    case None:
+                        return Result.Err(io.Error.UnexpectedEof)
+    return Result.Ok(received)
+
+
+# Adds the text of one event to the totals.
+def note(received: mut Received, line: str):
+    match own line.split_once("\"text\":\""):
+        case (str, str) as halves:
+            _, rest = halves
+            match rest.strip_suffix("\"}"):
+                case str as text:
+                    received.events += 1
+                    received.bytes += text.byte_len()
+                    for byte in text.to_bytes():
+                        received.checksum = (
+                            received.checksum * 31 + byte as int64
+                        ) % 1000000007
+                case None:
+                    pass
+        case None:
+            pass
+
+
+# Prints the middle, 99th and worst wait for a first word to standard error.
+@trusted("there is at least one answer; the index arithmetic is checked at run time")
+def print_latency(times: own list[int64]):
+    mut ordered = times
+    ordered.sort()
+    n = ordered.len()
+    eprint(
+        f"latency_us p50={ordered[n // 2]} p99={ordered[n * 99 // 100]} max={ordered[n - 1]}"
+    )
+
+
+@trusted("a failed task stops the program; the counts stay small")
+def run(clients: int64, requests: int64) -> Received:
+    mut total = Received(events=0, bytes=0, checksum=0, waits=[])
+    with group = TaskGroup():
+        addresses = Queue[str]()
+        for _ in range(clients):
+            group.start_soon(serve, addresses)
+        mut tasks: list[Task[Result[Received, io.Error]]] = []
+        for client in range(clients):
+            match own addresses.get(timeout=5s):
+                case QueueReceive.Item(address):
+                    tasks.append(group.start(ask, address, client, requests))
+                case _:
+                    assert false, "a server did not start"
+        match own wait_all(tasks):
+            case WaitAll.Ready(results):
+                for result in own results:
+                    match own result:
+                        case Result.Ok(part):
+                            total.events += part.events
+                            total.bytes += part.bytes
+                            total.checksum = (
+                                total.checksum * 31 + part.checksum
+                            ) % 1000000007
+                            total.waits.extend(part.waits)
+                        case Result.Err(error):
+                            assert false, f"a client failed: {error}"
+            case _:
+                assert false, "a client failed"
+    return total
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    clients = to_int(sys.args()[0])
+    requests = to_int(sys.args()[1])
+    total = run(clients, requests)
+    print_latency(total.waits.copy())
+    print(
+        f"sse_stream clients={clients} requests={clients * requests} events={total.events} bytes={total.bytes} checksum={total.checksum}"
+    )

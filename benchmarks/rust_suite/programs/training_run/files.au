@@ -1,0 +1,149 @@
+# The commands of a script that only work on files, SPEC.md section 13.
+import bytes
+import fs
+from arguments import Command
+from arguments import LARGEST_NUMBER
+from arguments import whole_number
+from binary import hash_of
+from corpus import make_corpus
+from corpus import read_corpus
+from dataset import open_dataset
+from dataset import prepare
+from faults import Fault
+from faults import fault
+from faults import last_part
+from faults import remove_path
+from faults import stored
+from faults import usage
+from jsontext import join_numbers
+from run_log import summarise
+
+
+public def is_file_command(name: str) -> bool:
+    return name in [
+        "corpus",
+        "write",
+        "show",
+        "list",
+        "patch",
+        "truncate",
+        "remove",
+        "copy",
+        "prepare",
+        "dataset",
+        "encode",
+        "summary",
+    ]
+
+
+public def file_command(root: str, command: Command) -> Result[list[str], Fault]:
+    """Runs one of the commands above."""
+    match command.name:
+        case "corpus":
+            return write_corpus(root, command)
+        case "write":
+            words = try command.with_text(1)
+            path = f"{root}/{words[0]}"
+            data = command.text.to_bytes()
+            try stored(fs.write_bytes(path, data), path)
+            return Result.Ok([f"bytes={len(data)}"])
+        case "show":
+            words = try command.fixed(1)
+            return show(f"{root}/{words[0]}")
+        case "list":
+            words = try command.fixed(1)
+            path = f"{root}/{words[0]}"
+            names = " ".join(try stored(fs.read_dir(path), path))
+            return Result.Ok([names if names != "" else "-"])
+        case "patch":
+            return patch(root, try command.fixed(3))
+        case "truncate":
+            return truncate(root, try command.fixed(2))
+        case "remove":
+            words = try command.fixed(1)
+            try remove_path(f"{root}/{words[0]}")
+            return Result.Ok(["removed"])
+        case "copy":
+            words = try command.fixed(2)
+            source = f"{root}/{words[0]}"
+            if fs.exists(f"{root}/{words[1]}"):
+                return Result.Err(fault("io", last_part(words[1])))
+            try stored(fs.copy_dir(source, f"{root}/{words[1]}"), source)
+            return Result.Ok(["copied"])
+        case "prepare":
+            return prepare_dataset(root, command)
+        case "dataset":
+            words = try command.fixed(1)
+            return Result.Ok((try open_dataset(f"{root}/{words[0]}")).describe())
+        case "encode":
+            words = try command.with_text(1)
+            dataset = try open_dataset(f"{root}/{words[0]}")
+            tokens = try dataset.vocabulary.encode(command.text)
+            text = join_numbers(tokens, ",")
+            return Result.Ok([text if text != "" else "-"])
+        case "summary":
+            words = try command.fixed(1)
+            path = f"{root}/{words[0]}/log.jsonl"
+            return summarise(try stored(fs.read_to_string(path), path))
+        case _:
+            return Result.Err(usage())
+
+
+def write_corpus(root: str, command: Command) -> Result[list[str], Fault]:
+    given = try command.named(1, ["documents", "seed"])
+    if command.has_text:
+        return Result.Err(usage())
+    documents = try given.whole("documents", 0, 1000000)
+    seed = try given.whole("seed", 0, 2147483646)
+    data = make_corpus(documents, seed)
+    path = f"{root}/{command.words[0]}"
+    try stored(fs.write_bytes(path, data), path)
+    return Result.Ok([f"documents={documents} bytes={len(data)} hash={hash_of(data)}"])
+
+
+def prepare_dataset(root: str, command: Command) -> Result[list[str], Fault]:
+    given = try command.named(2, ["shard_tokens", "validation"])
+    if command.has_text:
+        return Result.Err(usage())
+    shard_tokens = try given.whole("shard_tokens", 1, LARGEST_NUMBER)
+    validation = try given.whole("validation", 0, LARGEST_NUMBER)
+    documents = try read_corpus(f"{root}/{command.words[0]}")
+    directory = f"{root}/{command.words[1]}"
+    try prepare(documents, directory, shard_tokens, validation)
+    return Result.Ok((try open_dataset(directory)).describe())
+
+
+def show(path: str) -> Result[list[str], Fault]:
+    """The lines of a text file."""
+    text = try stored(fs.read_to_string(path), path)
+    mut lines = text.split("\n")
+    if lines[-1] == "":
+        _ = lines.pop()
+    return Result.Ok(lines)
+
+
+def patch(root: str, words: list[str]) -> Result[list[str], Fault]:
+    """Replaces bytes in the middle of a file."""
+    at = try whole_number(words[1], 0, LARGEST_NUMBER)
+    match own bytes.hex_decode(words[2]):
+        case Result.Ok(found):
+            path = f"{root}/{words[0]}"
+            mut data = try stored(fs.read_bytes(path), path)
+            if at + len(found) > len(data):
+                return Result.Err(usage())
+            for i, byte in enumerate(found):
+                data[at + i] = byte
+            try stored(fs.write_bytes(path, data), path)
+            return Result.Ok(["patched"])
+        case Result.Err(_):
+            return Result.Err(usage())
+
+
+def truncate(root: str, words: list[str]) -> Result[list[str], Fault]:
+    size = try whole_number(words[1], 0, LARGEST_NUMBER)
+    path = f"{root}/{words[0]}"
+    data = try stored(fs.read_bytes(path), path)
+    if size >= len(data):
+        return Result.Err(usage())
+    try stored(fs.write_bytes(path, data[:size]), path)
+    return Result.Ok(["truncated"])

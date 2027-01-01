@@ -1,0 +1,26 @@
+# Passes Arrays through functions that make new ones.
+import sys
+
+
+def normalized(values: Array[float64]) -> Array[float64]:
+    return (values - values.mean()) / (values.max() - values.min())
+
+
+def clip(value: float64) -> float64:
+    return min(max(value, -0.25), 0.25)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    size = 1024
+    mut values = Array[float64].from_list(
+        [(i * 37 % 101).to_float() for i in range(size)],
+        [size],
+    )
+    mut check = 0.0
+    for i in range(n):
+        ready = normalized(values).map(clip)
+        check += ready.dot(ready)
+        values[i % size] = (i % 50).to_float()
+    print(f"array_from_function n={n} check={check:.5f}")

@@ -1,0 +1,192 @@
+# Validate the stack of the executable image at load time. A map entry
+# describes the height on entry to a decoded instruction. Branches may
+# join only at a single height, including backward branches into a loop.
+from bytecode import Operation
+from bytecode import Routine
+from opcodes import Op
+from symbols import Directory
+
+
+class StackMap:
+    heights: list[int64]
+    pending: list[int64]
+    maximum: int64
+    capacity: int64
+
+    def schedule(mut self, index: int64, height: int64) -> Result[None, str]:
+        if index < 0 or index >= self.heights.len():
+            return Result.Err("address")
+        if height < 0 or height > self.capacity:
+            return Result.Err("stack")
+        if height > self.maximum:
+            self.maximum = height
+        previous = self.heights[index]
+        if previous == -1:
+            self.heights[index] = height
+            self.pending.append(index)
+        elif previous != height:
+            return Result.Err("join")
+        return Result.Ok(None)
+
+    def next(
+        mut self,
+        index: int64,
+        height: int64,
+        consumed: int64,
+        produced: int64,
+    ) -> Result[None, str]:
+        requires consumed >= 0
+        requires produced >= 0
+        if height < consumed:
+            return Result.Err("underflow")
+        remaining = height - consumed
+        if produced > self.capacity - remaining:
+            return Result.Err("overflow")
+        return self.schedule(index + 1, remaining + produced)
+
+    def split(
+        mut self,
+        index: int64,
+        target: int64,
+        height: int64,
+        consumed: int64,
+    ) -> Result[None, str]:
+        requires consumed > 0
+        if height < consumed:
+            return Result.Err("underflow")
+        remaining = height - consumed
+        try self.schedule(target, remaining)
+        return self.schedule(index + 1, remaining)
+
+    def call(
+        mut self,
+        index: int64,
+        height: int64,
+        target: int64,
+        directory: Directory,
+    ) -> Result[None, str]:
+        if target < 0 or target >= directory.signatures.len():
+            return Result.Err("callee")
+        arguments = directory.signatures[target].parameters.len()
+        return self.next(index, height, arguments, 1)
+
+    def exit(mut self, height: int64) -> Result[None, str]:
+        if height != 1:
+            return Result.Err("return")
+        return Result.Ok(None)
+
+    def visit(
+        mut self,
+        pc: int64,
+        instruction: Operation,
+        directory: Directory,
+    ) -> Result[None, str]:
+        height = self.heights[pc]
+        argument = instruction.operand
+        match instruction.op:
+            case Op.Constant:
+                return self.next(pc, height, 0, 1)
+            case Op.Read:
+                return self.next(pc, height, 0, 1)
+            case Op.Write:
+                return self.next(pc, height, 1, 0)
+            case Op.Negate:
+                return self.next(pc, height, 1, 1)
+            case Op.Invert:
+                return self.next(pc, height, 1, 1)
+            case Op.Identity:
+                return self.next(pc, height, 1, 1)
+            case Op.Add:
+                return self.next(pc, height, 2, 1)
+            case Op.Sub:
+                return self.next(pc, height, 2, 1)
+            case Op.Mul:
+                return self.next(pc, height, 2, 1)
+            case Op.Div:
+                return self.next(pc, height, 2, 1)
+            case Op.Rem:
+                return self.next(pc, height, 2, 1)
+            case Op.Equal:
+                return self.next(pc, height, 2, 1)
+            case Op.NotEqual:
+                return self.next(pc, height, 2, 1)
+            case Op.Less:
+                return self.next(pc, height, 2, 1)
+            case Op.Greater:
+                return self.next(pc, height, 2, 1)
+            case Op.AtMost:
+                return self.next(pc, height, 2, 1)
+            case Op.AtLeast:
+                return self.next(pc, height, 2, 1)
+            case Op.And:
+                return self.next(pc, height, 2, 1)
+            case Op.Or:
+                return self.next(pc, height, 2, 1)
+            case Op.Jump:
+                return self.schedule(argument, height)
+            case Op.TrueJump:
+                return self.split(pc, argument, height, 1)
+            case Op.FalseJump:
+                return self.split(pc, argument, height, 1)
+            case Op.EqualJump:
+                return self.split(pc, argument, height, 2)
+            case Op.NotEqualJump:
+                return self.split(pc, argument, height, 2)
+            case Op.LessJump:
+                return self.split(pc, argument, height, 2)
+            case Op.GreaterJump:
+                return self.split(pc, argument, height, 2)
+            case Op.AtMostJump:
+                return self.split(pc, argument, height, 2)
+            case Op.AtLeastJump:
+                return self.split(pc, argument, height, 2)
+            case Op.Call:
+                return self.call(pc, height, argument, directory)
+            case Op.Abs:
+                return self.next(pc, height, 1, 1)
+            case Op.Min:
+                return self.next(pc, height, 2, 1)
+            case Op.Max:
+                return self.next(pc, height, 2, 1)
+            case Op.Clamp:
+                return self.next(pc, height, 3, 1)
+            case Op.Sign:
+                return self.next(pc, height, 1, 1)
+            case Op.Gcd:
+                return self.next(pc, height, 2, 1)
+            case Op.Pow:
+                return self.next(pc, height, 2, 1)
+            case Op.Even:
+                return self.next(pc, height, 1, 1)
+            case Op.Number:
+                return self.next(pc, height, 1, 1)
+            case Op.PrintInteger:
+                return self.next(pc, height, 1, 0)
+            case Op.PrintBoolean:
+                return self.next(pc, height, 1, 0)
+            case Op.Assert:
+                return self.next(pc, height, 1, 0)
+            case Op.Return:
+                return self.exit(height)
+
+    def build(mut self, routine: Routine, directory: Directory) -> Result[None, str]:
+        try self.schedule(0, 0)
+        while not self.pending.is_empty():
+            pc = self.pending.pop()
+            try self.visit(pc, routine.instructions[pc], directory)
+        if self.maximum != self.capacity:
+            return Result.Err("capacity")
+        for height in self.heights:
+            if height < 0:
+                return Result.Err("unreachable")
+        return Result.Ok(None)
+
+
+public def validate(routine: Routine, directory: Directory) -> Result[None, str]:
+    mut map = StackMap(
+        heights=[-1 for _ in routine.instructions],
+        pending=[],
+        maximum=0,
+        capacity=routine.capacity,
+    )
+    return map.build(routine, directory)

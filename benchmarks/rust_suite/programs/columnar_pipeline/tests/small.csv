@@ -1,0 +1,14 @@
+id,name,when,price,ok
+1,ann,2024-02-29,1.5,true
+2,"b, ""q""",2023-12-31,-0.05,false
+3,,,,
+
+4,"",2024-01-01,10,true
+5,"two
+lines",1969-12-31,7.25,false
+6,bad date,2023-02-29,1,true
+7,"x"y,2024-01-01,1,true
+8,short
+,no id,2024-01-01,1,true
+9,too fine,2024-01-01,1.234,true
+10,ann,2024-03-01,99.99,true

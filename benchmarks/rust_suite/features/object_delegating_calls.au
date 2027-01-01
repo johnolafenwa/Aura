@@ -1,0 +1,56 @@
+# A bank object passes each call on to the account and its history.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class History:
+    entries: list[int64]
+
+    def add(mut self, amount: int64):
+        if len(self.entries) == 32:
+            self.entries.clear()
+        self.entries.append(amount)
+
+
+class Account:
+    balance: int64
+    history: History
+
+    def pay(mut self, amount: int64) -> bool:
+        if self.balance + amount < 0:
+            return false
+        self.balance += amount
+        self.history.add(amount)
+        return true
+
+
+class Bank:
+    accounts: list[Account]
+
+    def move(mut self, source: int64, target: int64, amount: int64) -> bool:
+        if not self.accounts[source].pay(-amount):
+            return false
+        return self.accounts[target].pay(amount)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut bank = Bank(accounts=[])
+    for _ in range(1000):
+        bank.accounts.append(Account(balance=500, history=History(entries=[])))
+    mut seed = 37
+    mut refused = 0
+    for _ in range(n):
+        seed = step(seed)
+        if not bank.move(seed % 1000, seed // 1024 % 1000, seed % 300):
+            refused += 1
+    mut total = 0
+    mut kept = 0
+    for account in bank.accounts:
+        total += account.balance
+        kept += sum(account.history.entries) % 97
+    print(f"object_delegating_calls n={n} refused={refused} total={total} kept={kept}")

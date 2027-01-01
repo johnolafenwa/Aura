@@ -1,0 +1,43 @@
+# Repeatedly merges the most common token pair of a text.
+import sys
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    text = "low lower lowest new newer newest wide wider widest ".repeat(n // 52 + 1)
+    mut tokens: list[int32] = [code as int32 for code in text.to_bytes()]
+    mut merges = 0
+    mut fresh: int32 = 256
+    while merges < 12:
+        mut counts: dict[(int32, int32), int64] = {}
+        for i in range(len(tokens) - 1):
+            pair = (tokens[i], tokens[i + 1])
+            if pair in counts:
+                counts[pair] += 1
+            else:
+                counts[pair] = 1
+        mut best: (int32, int32) = (0, 0)
+        mut most = 0
+        for pair, count in counts.items():
+            if count > most or (count == most and pair < best):
+                best = pair
+                most = count
+        mut merged: list[int32] = []
+        mut i = 0
+        while i < len(tokens):
+            if i + 1 < len(tokens) and tokens[i] == best[0] and tokens[i + 1] == best[
+                1
+            ]:
+                merged.append(fresh)
+                i += 2
+            else:
+                merged.append(tokens[i])
+                i += 1
+        tokens = merged
+        fresh += 1
+        merges += 1
+    mut check = 0
+    for token in tokens:
+        check = (check * 31 + token as int64) % 1000000007
+    print(f"text_token_merge n={n} tokens={len(tokens)} check={check}")

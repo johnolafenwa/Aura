@@ -1,0 +1,120 @@
+# The daily sequence is shared between interactive scenarios, prospects
+# and the benchmark. The order matters when services fail during a shift.
+import base
+import caravan
+import climate
+import defense
+import events
+import goods
+import governor
+import households
+import industry
+import market
+import network
+import replay
+import structures
+from charter import Charter
+from town import Town
+
+
+def milestones(world: Town) -> list[bool]:
+    return [
+        world.people >= 50,
+        world.people >= 85,
+        world.stock[goods.BREAD] >= 120,
+        world.money >= 400,
+        world.health == 100,
+        world.morale == 100,
+        world.science >= 100,
+        world.fame >= 50,
+        world.wins >= 3,
+        world.sold >= 300,
+        world.complete >= 8,
+        world.produced >= 3000,
+        world.standing() >= 30,
+        base.count_true(world.known) >= 10,
+        world.day >= 60,
+        world.day >= 120 and world.deaths == 0,
+    ]
+
+
+def celebrate(world: mut Town):
+    # Test all goals before issuing any rewards. Money or fame won today
+    # can trigger another award only from tomorrow.
+    achieved = milestones(world)
+    for i in range(len(achieved)):
+        if achieved[i] and not world.goals[i]:
+            world.goals[i] = true
+            world.fame += i % 4 + 1
+            world.money += 5 + i
+
+
+def draws_of_day(stream: mut base.Stream) -> list[int64]:
+    mut rolls: list[int64] = []
+    for _ in range(6):
+        rolls.append(stream.draw())
+    return rolls
+
+
+def key(draw: int64) -> int64:
+    ensures 1 <= result <= 100000
+    return draw % 100000 + 1
+
+
+def arrivals(world: mut Town, rules: Charter, rolls: list[int64], piers: int64):
+    if world.governor and world.day % 10 == 0:
+        capacity = 24 + 2 * piers
+        _ = caravan.ship(world, rules, key(rolls[2]), capacity, true)
+    if world.day % 12 == 0:
+        _ = defense.raid(world, rules, key(rolls[0]))
+
+
+public def step(world: mut Town, rules: Charter):
+    world.day += 1
+    season = world.season()
+    rolls = draws_of_day(world.rng)
+    climate.update(world, season, rolls)
+    events.trigger(world, rules, rolls)
+    if world.governor:
+        governor.govern(world, rules, rolls)
+
+    service = network.services(world.tiles, len(rules.sites))
+    industry.production(world, rules)
+    policy = world.policy
+    households.sustain(world, rules.policies[policy], service, season)
+    market.settle(world, rules, service[structures.DEPOT], rolls[1])
+    arrivals(world, rules, rolls, service[structures.PIER])
+    celebrate(world)
+    report = replay.report(world)
+    world.history.append(report)
+
+
+public def play(world: mut Town, rules: Charter, days: int64):
+    for _ in range(days):
+        step(world, rules)
+
+
+public def forecast(world: Town, rules: Charter, days: int64) -> str:
+    mut island = world.snapshot()
+    play(island, rules, days)
+    return island.status(rules)
+
+
+def estimate(world: Town, rules: Charter, days: int64, policy: int64) -> int64:
+    mut island = world.snapshot()
+    island.governor = false
+    island.policy = policy
+    play(island, rules, days)
+    return island.score()
+
+
+public def prospect(world: Town, rules: Charter, days: int64) -> str:
+    mut scores: list[int64] = []
+    mut best = 0
+    for policy in range(len(rules.policies)):
+        score = estimate(world, rules, days, policy)
+        scores.append(score)
+        if score > scores[best]:
+            best = policy
+    view name = rules.policies[best].name
+    return f"best={name} scores={base.comma(scores)}"

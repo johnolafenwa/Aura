@@ -1,0 +1,77 @@
+# Shows the state of a run as text. Two runs that went the same way have the
+# same text, SPEC.md section 13.
+from canonical import canonical
+from canonical import quoted
+from checksums import hash_of
+from conversation import Message
+from conversation import role_name
+from conversation import total_cost
+from definitions import Plan
+from engine import Engine
+from runs import Run
+from runs import run_status_name
+from runs import step_status_name
+from world import World
+
+
+public def state_text(engine: Engine, world: World) -> str:
+    mut lines = [
+        " ".join(
+            [
+                f"clock {engine.clock}",
+                f"records {engine.journal.count}",
+                f"chunks {engine.pieces}",
+                f"approvals {engine.last_approval}",
+                f"generator {engine.generator.state}",
+            ]
+        )
+    ]
+    for run in engine.runs:
+        add_run(lines, engine, run, world.catalog.plans[run.plan])
+    tools = [tool.name.clone() for tool in world.catalog.tools]
+    add_counts(lines, "tool", tools, engine.tool_calls)
+    models = [model.name.clone() for model in world.catalog.models]
+    add_counts(lines, "model", models, engine.model_calls)
+    for entry in engine.table.all():
+        lines.append(f"table {quoted(entry.name)} {canonical(entry.value)}")
+    return "\n".join(lines) + "\n"
+
+
+def add_run(lines: mut list[str], engine: Engine, run: Run, plan: Plan):
+    status = run_status_name(run.status)
+    used = f"steps {run.steps_used} tokens {run.tokens_used}"
+    lines.append(f"run {run.id} {plan.name} {status} {used}")
+    for i in range(len(run.steps)):
+        view step = run.steps[i]
+        view name = plan.steps[i].name
+        value = canonical(run.values[len(plan.parameters) + i])
+        lines.append(f"step {name} {step_status_name(step.status)} {value}")
+        for activity in step.activities:
+            view it = engine.activities[activity]
+            if len(it.messages) > 0:
+                size = f"{len(it.messages)} {total_cost(it.messages)}"
+                sum = hash_of(joined(it.messages).to_bytes())
+                lines.append(f"messages {name} {it.item} {size} {sum}")
+
+
+def joined(messages: list[Message]) -> str:
+    mut text = ""
+    for message in messages:
+        text += f"{role_name(message.role)}\n{message.name}\n{message.text}\n"
+    return text
+
+
+def add_counts(
+    lines: mut list[str],
+    what: str,
+    names: list[str],
+    counts: list[int64],
+):
+    """The names that were used, in ascending order. There can be more names
+    than counts when some were defined after the run."""
+    mut found: list[str] = []
+    for i in range(min(len(names), len(counts))):
+        if counts[i] > 0:
+            found.append(f"{what} {names[i]} {counts[i]}")
+    found.sort()
+    lines.extend(found)

@@ -1,0 +1,27 @@
+# Adds and removes members of one set over and over.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 127
+    mut members: set[int64] = {}
+    mut joined = 0
+    mut left = 0
+    for _ in range(n):
+        seed = step(seed)
+        person = seed % (n // 2 + 1)
+        if person in members:
+            members.remove(person)
+            left += 1
+        else:
+            members.add(person)
+            joined += 1
+    print(
+        f"set_discard_churn n={n} members={len(members)} joined={joined} left={left} total={sum(members)}"
+    )

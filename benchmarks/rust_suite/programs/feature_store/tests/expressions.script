@@ -1,0 +1,66 @@
+apply "values.features"
+describe view every
+ingest values "values.csv"
+compute every to closed
+show every 1
+show every 2
+show every 3
+show every 4
+show every 5
+show every 6
+materialize every
+online every 1
+online every 6
+compute where0 to closed
+materialize where0
+online where0 1
+online where0 2
+online where0 3
+online where0 4
+online where0 5
+online where0 6
+compute where1 to closed
+materialize where1
+online where1 1
+online where1 2
+online where1 3
+online where1 4
+online where1 5
+online where1 6
+compute where2 to closed
+materialize where2
+online where2 1
+online where2 2
+online where2 3
+online where2 4
+online where2 5
+online where2 6
+compute where3 to closed
+materialize where3
+online where3 1
+online where3 2
+online where3 3
+online where3 4
+online where3 5
+online where3 6
+compute where4 to closed
+materialize where4
+online where4 1
+online where4 2
+online where4 3
+online where4 4
+online where4 5
+online where4 6
+compute where5 to closed
+materialize where5
+online where5 1
+online where5 2
+online where5 3
+online where5 4
+online where5 5
+online where5 6
+lineage every.i
+lineage every.e13
+lineage values.x
+lineage every.fallback
+files

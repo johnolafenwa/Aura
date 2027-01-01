@@ -1,0 +1,26 @@
+# Reads text values out of a dictionary with get.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    names = n // 10 + 1
+    mut table: dict[int64, str] = {}
+    for i in range(names):
+        table[i] = f"name number {i}"
+    mut seed = 79
+    mut letters = 0
+    mut missing = 0
+    for _ in range(n):
+        seed = step(seed)
+        match table.get(seed % (names + names // 4)):
+            case Lookup.Found(name):
+                letters += name.byte_len()
+            case Lookup.Missing:
+                missing += 1
+    print(f"dict_text_values n={n} letters={letters} missing={missing}")

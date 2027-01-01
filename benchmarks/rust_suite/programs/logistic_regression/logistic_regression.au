@@ -1,0 +1,138 @@
+# Learns which advertisements people click with logistic regression. Each view has a few
+# of many thousand features, so only those are stored and only their weights change.
+import math
+import sys
+import time
+
+BATCH = 256
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A number from 0 to 1.
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+# View i has the features from starts[i] to starts[i + 1].
+class Views:
+    features: list[int64]
+    amounts: list[float32]
+    starts: list[int64]
+    clicked: list[float32]
+
+    def len(self) -> int64:
+        return self.clicked.len()
+
+
+# Features with low numbers are common. Hidden weights decide who clicks.
+def make_views(count: int64, features: int64, rng: mut Rng) -> Views:
+    truth = [rng.unit() * 3.0 - 1.5 for _ in range(features)]
+    mut views = Views(features=[], amounts=[], starts=[0], clicked=[])
+    for _ in range(count):
+        mut score = rng.unit() - 0.5
+        for _place in range(5 + rng.next() % 30):
+            limit = 1 + rng.next() % features
+            feature = rng.next() % limit
+            amount = (0.5 + rng.unit()) as float32
+            views.features.append(feature)
+            views.amounts.append(amount)
+            score += truth[feature] * (amount as float64)
+        views.starts.append(views.features.len())
+        views.clicked.append(1.0 if score > 0.0 else 0.0)
+    return views
+
+
+class Model:
+    weights: list[float32]
+    bias: float32
+
+    def chance(self, views: Views, view_number: int64) -> float32:
+        mut score = self.bias
+        for place in range(views.starts[view_number], views.starts[view_number + 1]):
+            score += self.weights[views.features[place]] * views.amounts[place]
+        return (1.0 / (1.0 + math.exp(-score as float64))) as float32
+
+    # One step down the slope of the views from `first` on. Every chance is worked out
+    # before any weight changes.
+    def learn(mut self, views: Views, first: int64, speed: float32):
+        last = min(first + BATCH, views.len())
+        errors = [self.chance(views, i) - views.clicked[i] for i in range(first, last)]
+        step = speed / ((last - first).to_float() as float32)
+        for i in range(first, last):
+            change = errors[i - first] * step
+            self.bias -= change
+            for place in range(views.starts[i], views.starts[i + 1]):
+                self.weights[views.features[place]] -= change * views.amounts[place]
+
+
+class Quality:
+    loss: float64
+    right: int64
+    # The share of pairs, one clicked and one not, in the right order.
+    area: float64
+
+
+def judge(model: Model, views: Views) -> Quality:
+    mut loss = 0.0
+    mut right = 0
+    mut chances: list[(float32, int64)] = []
+    for i in range(views.len()):
+        chance = model.chance(views, i)
+        clicked = views.clicked[i] > 0.5
+        likely = chance as float64 if clicked else 1.0 - (chance as float64)
+        loss -= math.log(max(likely, 0.0000001))
+        if clicked == (chance > 0.5):
+            right += 1
+        chances.append((chance, 1 if clicked else 0))
+    chances.sort()
+    mut clicks = 0
+    mut ordered = 0
+    for i in reversed(range(chances.len())):
+        _, click = chances[i]
+        if click == 1:
+            clicks += 1
+        else:
+            ordered += clicks
+    pairs = (clicks * (views.len() - clicks)).to_float()
+    return Quality(
+        loss=loss / views.len().to_float(),
+        right=right,
+        area=ordered.to_float() / pairs,
+    )
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    features = to_int(sys.args()[1])
+    epochs = to_int(sys.args()[2])
+    mut rng = Rng(state=19013)
+    views = make_views(count, features, rng)
+    mut model = Model(weights=[0.0 as float32 for _ in range(features)], bias=0.0)
+    started = time.monotonic()
+    for epoch in range(epochs):
+        speed = (2.0 / (1.0 + 0.2 * epoch.to_float())) as float32
+        for first in range(0, count, BATCH):
+            model.learn(views, first, speed)
+    quality = judge(model, views)
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    mut size = 0.0
+    for weight in model.weights:
+        size += (weight as float64) * (weight as float64)
+    print(
+        f"logistic_regression views={count} features={features} epochs={epochs} stored={views.features.len()} loss={quality.loss:.5f} right={quality.right} area={quality.area:.5f} size={size:.3f}"
+    )

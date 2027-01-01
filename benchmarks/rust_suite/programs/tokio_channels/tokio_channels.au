@@ -1,0 +1,67 @@
+# Sends numbers through bounded channels: five senders into one receiver, the
+# contended job of Tokio's mpsc benchmark, then a chain of three stages.
+import sys
+
+SENDERS = 5
+CAPACITY: int32 = 100
+
+
+def send(out: Queue[int64], first: int64, count: int64):
+    for i in range(count):
+        _ = out.put(first + i * SENDERS)
+
+
+def generate(out: Queue[int64], count: int64):
+    for i in range(count):
+        _ = out.put(i)
+    out.close()
+
+
+def scramble(values: Queue[int64], out: Queue[int64]):
+    for value in values:
+        _ = out.put(value * 48271 % 2147483647)
+    out.close()
+
+
+def keep_odd(values: Queue[int64], out: Queue[int64]):
+    for value in values:
+        if value % 2 == 1:
+            _ = out.put(value)
+    out.close()
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = to_int(sys.args()[0]) // SENDERS * SENDERS
+    mut sum = 0
+    with group = TaskGroup():
+        values = Queue[int64](capacity=CAPACITY)
+        for first in range(SENDERS):
+            group.start_soon(send, values, first, n // SENDERS)
+        for _ in range(n):
+            match values.get():
+                case QueueReceive.Item(value):
+                    sum += value
+                case _:
+                    assert false, "a sender stopped early"
+    mut kept = 0
+    mut checksum = 0
+    with group = TaskGroup():
+        numbers = Queue[int64](capacity=CAPACITY)
+        scrambled = Queue[int64](capacity=CAPACITY)
+        odd = Queue[int64](capacity=CAPACITY)
+        group.start_soon(generate, numbers, n)
+        group.start_soon(scramble, numbers, scrambled)
+        group.start_soon(keep_odd, scrambled, odd)
+        for value in odd:
+            kept += 1
+            checksum = (checksum * 31 + value) % 1000000007
+    print(f"tokio_channels sent={n} sum={sum} kept={kept} checksum={checksum}")

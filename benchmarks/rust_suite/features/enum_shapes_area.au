@@ -1,0 +1,46 @@
+# Adds up areas of shapes kept as enum values.
+import math
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+enum Shape:
+    Circle(radius: float64)
+    Square(side: float64)
+    Box(width: float64, height: float64)
+    Nothing
+
+
+def area(shape: Shape) -> float64:
+    return match shape:
+        case Shape.Circle(radius): math.pi * radius * radius
+        case Shape.Square(side): side * side
+        case Shape.Box(width, height): width * height
+        case Shape.Nothing: 0.0
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 7
+    mut shapes: list[Shape] = []
+    for _ in range(n):
+        seed = step(seed)
+        size = (seed % 20).to_float()
+        kind = seed // 64 % 4
+        if kind == 0:
+            shapes.append(Shape.Circle(radius=size))
+        elif kind == 1:
+            shapes.append(Shape.Square(side=size))
+        elif kind == 2:
+            shapes.append(Shape.Box(width=size, height=size + 1.0))
+        else:
+            shapes.append(Shape.Nothing)
+    mut total = 0.0
+    for _ in range(5):
+        for shape in shapes:
+            total += area(shape)
+    print(f"enum_shapes_area n={n} total={total:.2f}")

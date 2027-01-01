@@ -1,0 +1,143 @@
+# Merges LoRA adapters into the weights of a small transformer, so that the model runs
+# without them.
+#
+# An adapter holds two thin matrices for each weight that it changes. Their product, times
+# the scale of the adapter, is added to the weight. Attention weights are stored turned
+# around, as GPT-2 does, so their change is turned around too.
+import math
+import sys
+import time
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+# Whole numbers from -limit to limit, divided by `unit`. A float32 holds them exactly.
+def random_matrix(
+    shape: list[int64],
+    limit: int64,
+    unit: float32,
+    rng: mut Rng,
+) -> Array[float32]:
+    mut values: list[float32] = []
+    for _ in range(shape[0] * shape[1]):
+        values.append((rng.next() % (2 * limit + 1) - limit) as float32 / unit)
+    return Array[float32].from_list(values, shape)
+
+
+class Weight:
+    # Inputs by outputs when turned, and outputs by inputs otherwise.
+    values: Array[float32]
+    turned: bool
+
+
+class Adapter:
+    rank: int64
+    alpha: float32
+    # The two factors by name of the weight: rank by inputs, and outputs by rank.
+    down: dict[str, Array[float32]]
+    up: dict[str, Array[float32]]
+
+
+def make_model(layers: int64, width: int64, rng: mut Rng) -> dict[str, Weight]:
+    mut model: dict[str, Weight] = {}
+    for layer in range(layers):
+        for name in ["query", "key", "value", "output"]:
+            model[f"layers.{layer}.attention.{name}"] = Weight(
+                values=random_matrix([width, width], 200000, 1048576.0, rng),
+                turned=true,
+            )
+        model[f"layers.{layer}.mlp.widen"] = Weight(
+            values=random_matrix([4 * width, width], 200000, 1048576.0, rng),
+            turned=false,
+        )
+        model[f"layers.{layer}.mlp.narrow"] = Weight(
+            values=random_matrix([width, 4 * width], 200000, 1048576.0, rng),
+            turned=false,
+        )
+    return model
+
+
+# Makes factors for the weights whose name ends in one of `targets`.
+def make_adapter(
+    model: dict[str, Weight],
+    targets: list[str],
+    rank: int64,
+    alpha: float32,
+    rng: mut Rng,
+) -> Adapter:
+    mut adapter = Adapter(rank=rank, alpha=alpha, down={}, up={})
+    for name, weight in model.items():
+        if not any([name.ends_with(target) for target in targets]):
+            continue
+        shape = weight.values.shape()
+        inputs = shape[0] if weight.turned else shape[1]
+        outputs = shape[1] if weight.turned else shape[0]
+        adapter.down[name.clone()] = random_matrix([rank, inputs], 24, 256.0, rng)
+        adapter.up[name.clone()] = random_matrix([outputs, rank], 24, 256.0, rng)
+    return adapter
+
+
+# Adds the adapter to the model and returns the sum of the squared changes.
+def merge(model: mut dict[str, Weight], adapter: Adapter) -> float64:
+    scale = adapter.alpha / adapter.rank as float32
+    mut total = 0.0
+    for name, down in adapter.down.items():
+        mut change = adapter.up[name].matmul(down) * scale
+        view weight = model[name]
+        if weight.turned:
+            change = change.transpose()
+        merged = weight.values + change
+        wide = change as Array[float64]
+        total += (wide * wide).sum()
+        model[name].values = merged
+    return total
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    layers = to_int(sys.args()[0])
+    width = to_int(sys.args()[1])
+    mut rng = Rng(state=319)
+    mut model = make_model(layers, width, rng)
+    adapters = [
+        make_adapter(model, ["query", "value"], 8, 16.0, rng),
+        make_adapter(
+            model,
+            ["query", "key", "value", "output", "widen", "narrow"],
+            16,
+            8.0,
+            rng,
+        ),
+        make_adapter(model, ["widen", "narrow"], 32, 32.0, rng),
+    ]
+    started = time.monotonic()
+    mut changes: list[str] = []
+    for adapter in adapters:
+        changes.append(f"{math.sqrt(merge(model, adapter)):.3f}")
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    mut parameters = 0
+    mut checksum = 0
+    for weight in model.values():
+        parameters += weight.values.len()
+        flat = weight.values.flatten()
+        for i in range(flat.len()):
+            units = (flat[i] * 1048576.0) as int64
+            checksum = (checksum * 31 + units + 1000000007) % 1000000007
+    sizes = ",".join(changes)
+    print(
+        f"lora_merge weights={model.len()} parameters={parameters} changes={sizes} checksum={checksum}"
+    )

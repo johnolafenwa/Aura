@@ -1,0 +1,193 @@
+# Saves the tensors of a model as a safetensors file, byte for byte as the library does.
+#
+# The file starts with a JSON header that gives the type, shape and place of each tensor.
+# Wider types come first, then names in order. Only saving is timed as work.
+import fs
+import io
+import math
+import sys
+import time
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+enum Tensor:
+    Floats(Array[float32])
+    Numbers(Array[int64])
+
+
+def product(shape: list[int64]) -> int64:
+    mut count = 1
+    for size in shape:
+        count *= size
+    return count
+
+
+# Values between about -0.24 and 0.24, that a float32 holds exactly.
+def random_tensor(shape: list[int64], rng: mut Rng) -> Tensor:
+    mut values = list[float32].with_capacity(product(shape))
+    for _ in range(product(shape)):
+        values.append(
+            ((rng.next() % 2000001 - 1000000).to_float() / 4194304.0) as float32
+        )
+    return Tensor.Floats(Array[float32].from_list(values, shape))
+
+
+def make_model(layers: int64, width: int64, rng: mut Rng) -> dict[str, Tensor]:
+    mut model: dict[str, Tensor] = {}
+    model["model.embed_tokens.weight"] = random_tensor([1000, width], rng)
+    model["model.position_ids"] = Tensor.Numbers(
+        Array[int64].from_list(list(range(2048)), [2048])
+    )
+    for layer in range(layers):
+        start = f"model.layers.{layer}"
+        for name in ["q_proj", "k_proj", "v_proj", "o_proj"]:
+            model[f"{start}.self_attn.{name}.weight"] = random_tensor(
+                [width, width],
+                rng,
+            )
+        model[f"{start}.mlp.up_proj.weight"] = random_tensor([width * 4, width], rng)
+        model[f"{start}.mlp.up_proj.bias"] = random_tensor([width * 4], rng)
+        model[f"{start}.mlp.down_proj.weight"] = random_tensor([width, width * 4], rng)
+        model[f"{start}.input_layernorm.weight"] = random_tensor([width], rng)
+    return model
+
+
+# Aura has no cast from a float to its bits, so this takes the number apart.
+def float_bits(value: float32) -> int64:
+    wide = value as float64
+    if wide == 0.0:
+        return 0
+    size = abs(wide)
+    mut exponent = max(math.floor(math.log2(size)), -126)
+    mut fraction = size / math.pow(2.0, exponent.to_float())
+    # A logarithm next to a power of two may round to the wrong side.
+    if fraction >= 2.0:
+        fraction /= 2.0
+        exponent += 1
+    elif fraction < 1.0 and exponent > -126:
+        fraction *= 2.0
+        exponent -= 1
+    sign = 1 << 31 if wide < 0.0 else 0
+    if fraction < 1.0:
+        return sign | (fraction * 8388608.0) as int64
+    return sign | (exponent + 127) << 23 | ((fraction - 1.0) * 8388608.0) as int64
+
+
+def append_number(data: mut list[uint8], number: int64, size: int64):
+    for i in range(size):
+        data.append((number >> 8 * i & 255) as uint8)
+
+
+class Place:
+    name: str
+    size: int64
+    shape: list[int64]
+    dtype: str
+
+
+def places(model: dict[str, Tensor]) -> list[Place]:
+    mut result: list[Place] = []
+    for name in model.keys():
+        match model[name]:
+            case Tensor.Floats(values):
+                result.append(
+                    Place(name=name.clone(), size=4, shape=values.shape(), dtype="F32")
+                )
+            case Tensor.Numbers(values):
+                result.append(
+                    Place(name=name.clone(), size=8, shape=values.shape(), dtype="I64")
+                )
+    result.sort(key=lambda place: (-place.size, place.name.clone()))
+    return result
+
+
+def header_text(tensors: list[Place]) -> str:
+    mut parts = ["{\"__metadata__\":{\"format\":\"pt\"}"]
+    mut start = 0
+    for tensor in tensors:
+        end = start + product(tensor.shape) * tensor.size
+        sizes = ",".join([str(size) for size in tensor.shape])
+        parts.append(
+            f",\"{tensor.name}\":{{\"dtype\":\"{tensor.dtype}\",\"shape\":[{sizes}],\"data_offsets\":[{start},{end}]}}"
+        )
+        start = end
+    parts.append("}")
+    mut text = "".join(parts)
+    # Spaces at the end keep the data on a multiple of 8 bytes.
+    while text.byte_len() % 8 != 0:
+        text += " "
+    return text
+
+
+def save(path: str, model: dict[str, Tensor]) -> Result[None, io.Error]:
+    tensors = places(model)
+    with file = try fs.create(path):
+        header = header_text(tensors)
+        mut data: list[uint8] = []
+        append_number(data, header.byte_len(), 8)
+        try file.write_bytes(data)
+        try file.write_all(header)
+        for tensor in tensors:
+            data = list[uint8].with_capacity(product(tensor.shape) * tensor.size)
+            match model[tensor.name]:
+                case Tensor.Floats(values):
+                    flat = values.flatten()
+                    for i in range(flat.len()):
+                        append_number(data, float_bits(flat[i]), 4)
+                case Tensor.Numbers(values):
+                    flat = values.flatten()
+                    for i in range(flat.len()):
+                        append_number(data, flat[i], 8)
+            try file.write_bytes(data)
+        try file.flush()
+    return Result.Ok(None)
+
+
+# Adds up the file as 32-bit numbers, each with a weight for its place.
+def checksum(path: str) -> Result[(int64, int64), io.Error]:
+    mut sum = 0
+    with data = try fs.mmap_read(path):
+        view all = data[:]
+        for at in range(0, all.len(), 4):
+            mut word = 0
+            for i in range(4):
+                word |= (all[at + i] as int64) << 8 * i
+            sum = (sum + word * (at // 4 % 1021 + 1)) % 1000000007
+        return Result.Ok((all.len(), sum))
+
+
+def run(directory: str, layers: int64, width: int64) -> Result[None, io.Error]:
+    path = f"{directory}/model.safetensors"
+    mut rng = Rng(state=314)
+    model = make_model(layers, width, rng)
+    started = time.monotonic()
+    try save(path, model)
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    size, sum = try checksum(path)
+    print(f"safetensors_save tensors={model.len()} bytes={size} checksum={sum}")
+    return Result.Ok(None)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    args = sys.args()
+    match run(args[0].clone(), to_int(args[1]), to_int(args[2])):
+        case Result.Ok(_):
+            pass
+        case Result.Err(error):
+            print(error)

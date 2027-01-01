@@ -1,0 +1,223 @@
+# Trains a classifier with an engine that writes every matrix operation on a tape, and
+# reads the tape backwards to find the slopes of the weights.
+import math
+import sys
+import time
+
+INPUTS = 64
+CLASSES = 10
+BATCH = 64
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A number from 0 to 1.
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+# Numbers between -scale / 2 and scale / 2.
+def random_array(shape: list[int64], scale: float64, rng: mut Rng) -> Array[float32]:
+    mut count = 1
+    for size in shape:
+        count *= size
+    mut values = list[float32].with_capacity(count)
+    for _ in range(count):
+        values.append(((rng.unit() - 0.5) * scale) as float32)
+    return Array[float32].from_list(values, shape)
+
+
+enum Step:
+    Given
+    Product(int64, int64)
+    AddRow(int64, int64)
+    Relu(int64)
+    # Softmax cross-entropy against the tape's targets, with the chances kept aside.
+    Loss(int64)
+
+
+class Entry:
+    value: Array[float32]
+    step: Step
+
+
+class Tape:
+    entries: list[Entry]
+    targets: list[int64]
+    chances: Array[float32]
+
+    def push(mut self, value: own Array[float32], step: own Step) -> int64:
+        self.entries.append(Entry(value=value, step=step))
+        return self.entries.len() - 1
+
+    def given(mut self, value: Array[float32]) -> int64:
+        return self.push(value.clone(), Step.Given)
+
+    def product(mut self, left: int64, right: int64) -> int64:
+        value = self.entries[left].value.matmul(self.entries[right].value)
+        return self.push(value, Step.Product(left, right))
+
+    def add_row(mut self, input: int64, row: int64) -> int64:
+        value = self.entries[input].value + self.entries[row].value
+        return self.push(value, Step.AddRow(input, row))
+
+    def relu(mut self, input: int64) -> int64:
+        value = self.entries[input].value.maximum(0.0)
+        return self.push(value, Step.Relu(input))
+
+    def loss(mut self, input: int64) -> int64:
+        logits = self.entries[input].value.clone()
+        rows = logits.shape()[0]
+        shifted = (logits - logits.max(1).reshape([rows, 1])) as Array[float64]
+        weights = shifted.exp()
+        self.chances = (weights / weights.sum(1).reshape([rows, 1])) as Array[float32]
+        mut total = 0.0
+        for row in range(rows):
+            total -= math.log(self.chances[row, self.targets[row]] as float64)
+        value = Array[float32].full([1], (total / rows.to_float()) as float32)
+        return self.push(value, Step.Loss(input))
+
+    # The slope of the last entry with respect to every entry.
+    def backward(self) -> list[Array[float32]]:
+        mut slopes = [
+            Array[float32].zeros(entry.value.shape()) for entry in self.entries
+        ]
+        slopes[-1].fill(1.0)
+        for place in reversed(range(self.entries.len())):
+            slope = slopes[place].clone()
+            step = self.entries[place].step
+            match step:
+                case Step.Given:
+                    pass
+                case Step.Product(left, right):
+                    turned = self.entries[right].value.transpose()
+                    add(slopes, left, slope.matmul(turned))
+                    turned_left = self.entries[left].value.transpose()
+                    add(slopes, right, turned_left.matmul(slope))
+                case Step.AddRow(input, row):
+                    add(slopes, input, slope)
+                    add(slopes, row, slope.fast_sum(0).reshape([1, -1]))
+                case Step.Relu(input):
+                    mask = self.entries[input].value.greater(0.0)
+                    add(slopes, input, mask.choose(slope, 0.0))
+                case Step.Loss(input):
+                    rows = self.targets.len()
+                    mut change = self.chances.clone()
+                    for row in range(rows):
+                        change[row, self.targets[row]] -= 1.0
+                    add(
+                        slopes,
+                        input,
+                        change * (slope[0] / (rows.to_float() as float32)),
+                    )
+        return slopes
+
+
+def add(slopes: mut list[Array[float32]], place: int64, change: Array[float32]):
+    total = slopes[place] + change
+    slopes[place] = total
+
+
+class Network:
+    # Weights and biases take turns.
+    weights: list[Array[float32]]
+
+    # Returns the place of the scores. The weights are the first entries.
+    def forward(self, tape: mut Tape, x: Array[float32]) -> int64:
+        for weight in self.weights:
+            tape.given(weight)
+        mut last = tape.given(x)
+        for i in range(0, self.weights.len(), 2):
+            product = tape.product(last, i)
+            last = tape.add_row(product, i + 1)
+            if i + 2 < self.weights.len():
+                last = tape.relu(last)
+        return last
+
+
+class Samples:
+    x: Array[float32]
+    labels: list[int64]
+
+
+# Every class has a middle, and samples lie around it.
+def make_samples(count: int64, rng: mut Rng) -> Samples:
+    middles = random_array([CLASSES, INPUTS], 1.6, rng)
+    mut x = random_array([count, INPUTS], 3.0, rng)
+    mut labels: list[int64] = []
+    for row in range(count):
+        label = rng.next() % CLASSES
+        labels.append(label)
+        for column in range(INPUTS):
+            x[row, column] += middles[label, column]
+    return Samples(x=x, labels=labels)
+
+
+def new_tape(targets: own list[int64]) -> Tape:
+    return Tape(entries=[], targets=targets, chances=Array[float32].zeros([1, 1]))
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0]) // BATCH * BATCH
+    hidden = to_int(sys.args()[1])
+    epochs = to_int(sys.args()[2])
+    mut rng = Rng(state=18013)
+    samples = make_samples(count, rng)
+    mut network = Network(weights=[])
+    sizes = [INPUTS, hidden, hidden, CLASSES]
+    for i in range(3):
+        scale = 3.4 / math.sqrt(sizes[i].to_float())
+        network.weights.append(random_array([sizes[i], sizes[i + 1]], scale, rng))
+        network.weights.append(Array[float32].zeros([1, sizes[i + 1]]))
+    started = time.monotonic()
+    mut first = 0.0
+    mut last = 0.0
+    for epoch in range(epochs):
+        mut total = 0.0
+        for start in range(0, count, BATCH):
+            mut tape = new_tape(samples.labels[start:start + BATCH])
+            scores = network.forward(tape, samples.x[start:start + BATCH, :])
+            loss = tape.loss(scores)
+            total += tape.entries[loss].value[0] as float64
+            slopes = tape.backward()
+            for i in range(network.weights.len()):
+                changed = network.weights[i] - slopes[i] * 0.1
+                network.weights[i] = changed
+        last = total / (count // BATCH).to_float()
+        if epoch == 0:
+            first = last
+    # How many samples the trained network gets right.
+    mut tape = new_tape([])
+    scores = network.forward(tape, samples.x)
+    mut right = 0
+    for row in range(count):
+        mut best = 0
+        for column in range(1, CLASSES):
+            if tape.entries[scores].value[row, column] > tape.entries[scores].value[
+                row,
+                best,
+            ]:
+                best = column
+        if best == samples.labels[row]:
+            right += 1
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    mut size = 0.0
+    for weight in network.weights:
+        size += (weight * weight).mean() * weight.len().to_float()
+    print(
+        f"tape_autograd samples={count} hidden={hidden} epochs={epochs} first={first:.4f} last={last:.4f} right={right} size={size:.3f}"
+    )

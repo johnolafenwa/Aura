@@ -1,0 +1,114 @@
+# Finds the most similar documents to a query, among those that match a filter.
+import math
+import sys
+
+WIDTH = 64
+KEEP = 10
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Document:
+    id: int64
+    language: str
+    year: int64
+    vector: list[float32]
+    norm: float32
+
+
+copy class Hit:
+    score: float32
+    id: int64
+
+
+def make_vector(rng: mut Rng) -> list[float32]:
+    mut vector: list[float32] = []
+    for _ in range(WIDTH):
+        vector.append(((rng.next() % 2001 - 1000) as float32) / 1000.0)
+    return vector
+
+
+def dot(a: list[float32], b: list[float32]) -> float32:
+    mut total: float32 = 0.0
+    for i in range(a.len()):
+        total += a[i] * b[i]
+    return total
+
+
+def norm(a: list[float32]) -> float32:
+    return math.sqrt(dot(a, a) as float64) as float32
+
+
+def worse(a: Hit, b: Hit) -> bool:
+    if a.score != b.score:
+        return a.score < b.score
+    return a.id > b.id
+
+
+def offer(heap: mut list[Hit], hit: Hit):
+    if heap.len() < KEEP:
+        heap.append(hit)
+        mut i = heap.len() - 1
+        while i > 0:
+            parent = (i - 1) // 2
+            if not worse(heap[i], heap[parent]):
+                break
+            heap.swap(i, parent)
+            i = parent
+        return
+    if not worse(heap[0], hit):
+        return
+    heap[0] = hit
+    mut i = 0
+    while true:
+        mut child = 2 * i + 1
+        if child >= heap.len():
+            break
+        if child + 1 < heap.len() and worse(heap[child + 1], heap[child]):
+            child += 1
+        if not worse(heap[child], heap[i]):
+            break
+        heap.swap(i, child)
+        i = child
+
+
+def search(documents: list[Document], query: list[float32], language: str, since: int64) -> list[Hit]:
+    length = norm(query)
+    mut heap: list[Hit] = []
+    for document in documents:
+        if document.year >= since and document.language == language:
+            score = dot(query, document.vector) / (length * document.norm)
+            offer(heap, Hit(score=score, id=document.id))
+    heap.sort(key=lambda hit: (-hit.score, hit.id))
+    return heap
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = parse_int64(sys.args()[0]).unwrap_or(0)
+    languages = ["en", "fr", "de", "yo", "ja"]
+    mut rng = Rng(state=23)
+    mut documents: list[Document] = []
+    for i in range(count):
+        language = languages[rng.next() % 5].clone()
+        year = 2000 + rng.next() % 25
+        vector = make_vector(rng)
+        length = norm(vector)
+        documents.append(Document(id=i, language=language, year=year, vector=vector, norm=length))
+    mut check = 0
+    mut total = 0.0
+    mut found = 0
+    for q in range(50):
+        query = make_vector(rng)
+        since = 2000 + rng.next() % 15
+        for hit in search(documents, query, languages[q % 5], since):
+            check = (check * 31 + hit.id) % 1000000007
+            total += hit.score as float64
+            found += 1
+    print(f"filtered_cosine_top_k documents={count} found={found} check={check} score={total:.3f}")

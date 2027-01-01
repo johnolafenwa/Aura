@@ -1,0 +1,27 @@
+# Folds a generic list made of enum cells that own the next cell.
+import sys
+
+
+enum Chain[T]:
+    End
+    Link(T, indirect Chain[T])
+
+
+def total(chain: Chain[int64]) -> int64:
+    match chain:
+        case Chain.End:
+            return 0
+        case Chain.Link(value, rest):
+            return value + total(rest)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut sum_all = 0
+    for i in range(n):
+        mut chain: Chain[int64] = Chain.End
+        for k in range(8):
+            chain = Chain.Link(i % 10 + k, chain)
+        sum_all += total(chain)
+    print(f"enum_generic_tree n={n} total={sum_all}")

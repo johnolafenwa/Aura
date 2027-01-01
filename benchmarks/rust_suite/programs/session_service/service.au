@@ -1,0 +1,262 @@
+# Build the routing table once. Its schemas specify both the method and
+# the authorization gate, before an endpoint can see any form values.
+import audit
+import bookings
+import community
+import faults
+import finance
+import input
+import inventory
+import rentals
+import repairs
+import reports
+import sessions
+from desk import Desk
+from faults import Fault
+from input import Form
+from input import Reply
+from input import Request
+
+
+enum Area:
+    Accounts
+    Money
+    Inventory
+    Promotions
+    Loans
+    Repairs
+    Community
+    Audit
+    Reports
+
+
+enum Access:
+    Public
+    Member
+    Staff
+
+
+class Route:
+    area: Area
+    access: Access
+    method: str
+    fields: str
+
+
+def authorize(
+    store: Desk,
+    access: Access,
+    sid: int64,
+) -> Result[int64, Fault]:
+    match access:
+        case Access.Public:
+            return Result.Ok(0)
+        case Access.Member:
+            return store.identity(sid)
+        case Access.Staff:
+            user = try store.identity(sid)
+            if user != 1:
+                return Result.Err(faults.forbidden("staff"))
+            return Result.Ok(user)
+
+
+def dispatch(
+    store: mut Desk,
+    area: Area,
+    path: str,
+    form: Form,
+) -> Result[str, Fault]:
+    match area:
+        case Area.Accounts:
+            return sessions.handle(store, path, form)
+        case Area.Money:
+            return finance.handle(store, path, form)
+        case Area.Inventory:
+            return inventory.handle(store, path, form)
+        case Area.Promotions:
+            return bookings.handle(store, path, form)
+        case Area.Loans:
+            return rentals.handle(store, path, form)
+        case Area.Repairs:
+            return repairs.handle(store, path, form)
+        case Area.Community:
+            return community.handle(store, path, form)
+        case Area.Audit:
+            return audit.inspect(store)
+        case Area.Reports:
+            return reports.handle(store, path, form)
+
+
+public class Router:
+    routes: dict[str, Route]
+
+    def add(
+        mut self,
+        area: Area,
+        access: Access,
+        method: str,
+        path: str,
+        fields: str,
+    ):
+        self.routes[path.clone()] = Route(
+            area=area,
+            access=access,
+            method=method.clone(),
+            fields=fields.clone(),
+        )
+
+    def accounts(mut self):
+        self.add(Area.Accounts, Access.Public, "GET", "/health", "-")
+        self.add(Area.Accounts, Access.Public, "POST", "/login", "user")
+        self.add(Area.Accounts, Access.Member, "GET", "/me", "-")
+        self.add(Area.Accounts, Access.Member, "POST", "/refresh", "-")
+        self.add(Area.Accounts, Access.Member, "POST", "/logout", "-")
+        self.add(Area.Accounts, Access.Member, "GET", "/sessions", "user")
+        self.add(Area.Accounts, Access.Member, "POST", "/revoke", "sid")
+        self.add(Area.Accounts, Access.Member, "POST", "/logout-all", "user")
+        self.add(Area.Accounts, Access.Staff, "POST", "/advance", "days")
+        self.add(Area.Accounts, Access.Staff, "GET", "/sessions/all", "-")
+        self.add(Area.Accounts, Access.Staff, "POST", "/user/add", "name")
+        self.add(Area.Accounts, Access.Member, "GET", "/user", "user")
+        self.add(Area.Accounts, Access.Staff, "GET", "/users", "-")
+        self.add(Area.Accounts, Access.Member, "POST", "/user/name", "user,name")
+        self.add(Area.Accounts, Access.Staff, "POST", "/user/status", "user,enabled")
+        self.add(Area.Accounts, Access.Staff, "POST", "/user/limit", "user,limit")
+
+    def money(mut self):
+        self.add(Area.Money, Access.Staff, "POST", "/credit", "user,amount")
+        self.add(Area.Money, Access.Member, "POST", "/withdraw", "user,amount")
+        self.add(Area.Money, Access.Member, "POST", "/pay", "user,to,amount")
+        self.add(Area.Money, Access.Member, "POST", "/redeem", "user,points")
+        self.add(Area.Money, Access.Member, "GET", "/ledger", "user")
+        self.add(Area.Money, Access.Member, "GET", "/statement", "user,from,until")
+        self.add(Area.Money, Access.Staff, "GET", "/sales", "from,until")
+        self.add(Area.Money, Access.Staff, "GET", "/daily", "from,until")
+
+    def inventory_routes(mut self):
+        self.add(Area.Inventory, Access.Staff, "POST", "/item/add", "name,rate,bond")
+        self.add(Area.Inventory, Access.Member, "GET", "/item", "item")
+        self.add(Area.Inventory, Access.Member, "GET", "/items", "-")
+        self.add(
+            Area.Inventory,
+            Access.Staff,
+            "POST",
+            "/item/price",
+            "item,rev,rate,bond",
+        )
+        self.add(
+            Area.Inventory,
+            Access.Staff,
+            "POST",
+            "/item/status",
+            "item,rev,active",
+        )
+        self.add(Area.Inventory, Access.Staff, "POST", "/stock/add", "item,depot,qty")
+        self.add(Area.Inventory, Access.Staff, "POST", "/stock/take", "item,depot,qty")
+        self.add(Area.Inventory, Access.Member, "GET", "/stock", "item")
+        self.add(Area.Inventory, Access.Member, "GET", "/available", "depot")
+        self.add(Area.Inventory, Access.Staff, "GET", "/inventory", "-")
+        self.add(Area.Inventory, Access.Staff, "GET", "/movements", "item")
+        self.add(Area.Inventory, Access.Staff, "POST", "/transfer", "item,depot,to,qty")
+        self.add(Area.Inventory, Access.Staff, "POST", "/receive", "transfer")
+        self.add(Area.Inventory, Access.Staff, "POST", "/recall", "transfer")
+        self.add(Area.Inventory, Access.Staff, "GET", "/transfers", "-")
+        self.add(Area.Inventory, Access.Staff, "GET", "/depot", "depot")
+
+    def reservations(mut self):
+        self.add(
+            Area.Promotions,
+            Access.Staff,
+            "POST",
+            "/promo/add",
+            "code,percent,days,uses",
+        )
+        self.add(Area.Promotions, Access.Staff, "POST", "/promo/stop", "promo")
+        self.add(Area.Promotions, Access.Member, "GET", "/promos", "-")
+        self.add(Area.Promotions, Access.Staff, "GET", "/promo", "promo")
+        terms = "user,item,depot,qty,days,promo"
+        self.add(Area.Promotions, Access.Member, "GET", "/quote", terms)
+        self.add(Area.Promotions, Access.Member, "POST", "/book", terms)
+        self.add(Area.Loans, Access.Member, "GET", "/rental", "rental")
+        self.add(Area.Loans, Access.Member, "GET", "/rentals", "user")
+        self.add(Area.Loans, Access.Member, "POST", "/cancel", "rental,rev")
+        self.add(Area.Loans, Access.Staff, "POST", "/collect", "rental,rev")
+        self.add(Area.Loans, Access.Member, "POST", "/extend", "rental,rev,days")
+        self.add(Area.Loans, Access.Staff, "POST", "/return", "rental,rev,damaged,lost")
+        self.add(Area.Loans, Access.Member, "GET", "/receipt", "rental")
+        self.add(Area.Loans, Access.Staff, "GET", "/overdue", "-")
+        self.add(Area.Loans, Access.Staff, "GET", "/aging", "-")
+
+    def maintenance(mut self):
+        self.add(
+            Area.Repairs,
+            Access.Staff,
+            "POST",
+            "/repair/open",
+            "item,depot,qty,note",
+        )
+        self.add(Area.Repairs, Access.Staff, "GET", "/ticket", "ticket")
+        self.add(Area.Repairs, Access.Staff, "GET", "/tickets", "-")
+        self.add(Area.Repairs, Access.Staff, "POST", "/repair/note", "ticket,rev,note")
+        self.add(Area.Repairs, Access.Staff, "POST", "/repair/fix", "ticket,rev")
+        self.add(Area.Repairs, Access.Staff, "POST", "/repair/scrap", "ticket,rev")
+
+    def feedback(mut self):
+        self.add(Area.Community, Access.Member, "POST", "/watch", "user,item,depot,qty")
+        self.add(Area.Community, Access.Member, "POST", "/unwatch", "watch")
+        self.add(Area.Community, Access.Member, "GET", "/watches", "user")
+        self.add(Area.Community, Access.Member, "GET", "/alerts", "user")
+        self.add(Area.Community, Access.Member, "POST", "/review", "rental,score,note")
+        self.add(
+            Area.Community,
+            Access.Member,
+            "POST",
+            "/review/edit",
+            "review,score,note",
+        )
+        self.add(Area.Community, Access.Member, "POST", "/review/remove", "review")
+        self.add(Area.Community, Access.Member, "GET", "/reviews", "item")
+        self.add(Area.Community, Access.Member, "GET", "/ratings", "-")
+        self.add(Area.Community, Access.Staff, "GET", "/popular", "-")
+        self.add(Area.Community, Access.Staff, "GET", "/customers", "-")
+
+    def answer(
+        self,
+        store: mut Desk,
+        request: Request,
+    ) -> Result[str, Fault]:
+        match self.routes.get(request.path):
+            case Lookup.Missing:
+                return Result.Err(faults.missing("route"))
+            case Lookup.Found(route):
+                if route.method != request.method:
+                    return Result.Err(Fault(status=405, reason="method"))
+                sid = input.decimal(request.cookie)
+                user = try authorize(store, route.access, sid)
+                form = try input.decode(request.body, route.fields, user, sid)
+                return dispatch(store, route.area, request.path, form)
+
+    public def allowed(self, path: str) -> str:
+        match self.routes.get(path):
+            case Lookup.Found(route):
+                return route.method.clone()
+            case Lookup.Missing:
+                return ""
+
+    public def execute(self, store: mut Desk, request: Request) -> Reply:
+        return input.unwrap(self.answer(store, request))
+
+
+public def router() -> Router:
+    mut table = Router(routes={})
+    table.accounts()
+    table.money()
+    table.inventory_routes()
+    table.reservations()
+    table.maintenance()
+    table.feedback()
+    table.add(Area.Audit, Access.Staff, "GET", "/audit", "-")
+    table.add(Area.Reports, Access.Staff, "GET", "/schema", "table")
+    terms = "table,where,select,group,order,skip,take"
+    table.add(Area.Reports, Access.Staff, "GET", "/report", terms)
+    return table

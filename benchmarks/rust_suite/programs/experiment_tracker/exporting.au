@@ -1,0 +1,153 @@
+# The runs of a project as a table and as JSON, SPEC.md section 10.
+from faults import Fault
+from names import metric_names
+from names import parameter_names
+from names import tag_names
+from points import Points
+from runs import Run
+from runs import state_name
+from store import Store
+from tables import Table
+from tables import new_table
+from units import NAN
+from units import number_text
+from values import Parameter
+from values import parameter_text
+
+
+# Tables.
+
+
+public def export_table(store: Store, runs: list[int64], limit: int64) -> Table:
+    """A row for each of the first runs, with the columns that all of them
+    need."""
+    parameters = parameter_names(store.tracker, runs)
+    tags = tag_names(store.tracker, runs)
+    metrics = metric_names(store.tracker, runs)
+    mut names = ["id", "name", "state", "parent", "created", "ended"]
+    names.extend([f"param.{name}" for name in parameters])
+    names.extend([f"tag.{name}" for name in tags])
+    names.extend([f"metric.{name}" for name in metrics])
+    mut table = new_table(names)
+    for number in runs[:min(limit, len(runs))]:
+        view run = store.tracker.runs[number]
+        mut row = fact_cells(run)
+        for name in parameters:
+            row.append(parameter_cell(run, name))
+        for name in tags:
+            row.append(run.tags[name].clone() if name in run.tags else None)
+        for name in metrics:
+            row.append(last_cell(run, name))
+        table.rows.append(row)
+    return table
+
+
+def fact_cells(run: Run) -> list[str | None]:
+    mut row: list[str | None] = [
+        f"{run.number}",
+        run.name.clone(),
+        state_name(run.state),
+    ]
+    row.append(None if run.parent == 0 else f"{run.parent}")
+    row.append(f"{run.created}")
+    ended = run.ended
+    row.append(None if ended is None else f"{ended}")
+    return row
+
+
+def parameter_cell(run: Run, name: str) -> str | None:
+    if name in run.parameters:
+        return parameter_text(run.parameters[name])
+    return None
+
+
+def last_cell(run: Run, metric: str) -> str | None:
+    """The last value of a metric that is not `nan`."""
+    if metric in run.series:
+        facts = run.series[metric].summary
+        if facts.values() > 0:
+            return number_text(facts.last)
+    return None
+
+
+# JSON.
+
+
+public def json_text(text: str) -> str:
+    """A text as JSON has it."""
+    mut parts = ["\""]
+    for character in text.chars():
+        if character < " " or character == "\"" or character == "\\":
+            parts.append(escape_of(character))
+        else:
+            parts.append(character.clone())
+    parts.append("\"")
+    return "".join(parts)
+
+
+def escape_of(character: str) -> str:
+    return match character:
+        case "\"": "\\\""
+        case "\\": "\\\\"
+        case "\n": "\\n"
+        case "\r": "\\r"
+        case "\t": "\\t"
+        case _: f"\\u{character.to_bytes()[0]:04x}"
+
+
+public def export_json(
+    store: Store,
+    project: str,
+    runs: list[int64],
+) -> Result[str, Fault]:
+    """All of the runs with their points."""
+    mut places: dict[int64, int64] = {}
+    for i, run in enumerate(runs):
+        places[run] = i
+    mut parts: list[str] = []
+    for number in runs:
+        view run = store.tracker.runs[number]
+        parent: int64 | None = places[run.parent] if run.parent in places else None
+        parts.append(try run_json(store, run, parent))
+    end = "" if runs.is_empty() else "\n"
+    body = ",\n".join(parts)
+    return Result.Ok(f"{{\"project\":{json_text(project)},\"runs\":[\n{body}{end}]}}\n")
+
+
+def run_json(store: Store, run: Run, parent: int64 | None) -> Result[str, Fault]:
+    """An object with a run. `parent` is the position of its parent in the
+    file."""
+    above = "null" if parent is None else f"{parent}"
+    ended = run.ended
+    end = "null" if ended is None else f"{ended}"
+    name = json_text(run.name)
+    facts = f"\"name\":{name},\"state\":\"{state_name(run.state)}\",\"parent\":{above}"
+    times = f"\"created\":{run.created},\"ended\":{end}"
+    mut parameters: list[str] = []
+    for key in sorted(run.parameters.keys()):
+        parameters.append(f"{json_text(key)}:{parameter_json(run.parameters[key])}")
+    mut tags: list[str] = []
+    for key in sorted(run.tags.keys()):
+        tags.append(f"{json_text(key)}:{json_text(run.tags[key])}")
+    mut metrics: list[str] = []
+    for key in sorted(run.series.keys()):
+        points = try store.points(run, key)
+        metrics.append(f"{json_text(key)}:[{points_json(points)}]")
+    first = f"\"params\":{{{",".join(parameters)}}},\"tags\":{{{",".join(tags)}}}"
+    return Result.Ok(f"{{{facts},{times},{first},\"metrics\":{{{",".join(metrics)}}}}}")
+
+
+def parameter_json(parameter: Parameter) -> str:
+    return match parameter:
+        case Parameter.Text(text): json_text(text)
+        case _: parameter_text(parameter)
+
+
+def points_json(points: Points) -> str:
+    """Pairs of a step and a value with commas between them."""
+    mut parts: list[str] = []
+    for i, step in enumerate(points.steps):
+        units = points.units[i]
+        value = "null" if units == NAN else number_text(units)
+        parts.append(f"[{step},{value}]")
+    return ",".join(parts)

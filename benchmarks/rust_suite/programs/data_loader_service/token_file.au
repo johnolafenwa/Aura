@@ -1,0 +1,61 @@
+# Files with tokens that are already made, SPEC.md section 4.
+from binary import append_number
+from binary import number_at
+
+MAGIC: list[uint8] = [84, 79, 75, 49]
+HEAD = 12
+
+
+public class Tokens:
+    """The tokens of a sample. The first ones are its prompt."""
+    public prompt: int64
+    public ids: list[uint16]
+
+    public def copied(self) -> Tokens:
+        return Tokens(prompt=self.prompt, ids=self.ids.copy())
+
+
+public def token_file(tokens: Tokens) -> list[uint8]:
+    """The bytes of a token file."""
+    mut data = MAGIC.copy()
+    append_number(data, len(tokens.ids), 4)
+    append_number(data, tokens.prompt, 4)
+    for id in tokens.ids:
+        mut rest = id as int64
+        while rest >= 128:
+            invariant rest >= 0
+            data.append((rest & 127 | 128) as uint8)
+            rest = rest >> 7
+        data.append(rest as uint8)
+    return data
+
+
+public def read_token_file(data: list[uint8], limit: int64) -> Result[Tokens, None]:
+    """Reads a token file whose tokens are all below a limit."""
+    ensures match result:
+        case Result.Ok(tokens): 0 <= tokens.prompt and tokens.prompt <= len(tokens.ids)
+        case Result.Err(_): true
+    if len(data) < HEAD or data[0:4] != MAGIC:
+        return Result.Err(None)
+    count = number_at(data, 4, 4)
+    prompt = number_at(data, 8, 4)
+    mut ids: list[uint16] = []
+    mut value = 0
+    mut shift = 0
+    for i in range(HEAD, len(data)):
+        invariant 0 <= shift and shift <= 14 and shift % 7 == 0
+        byte = data[i] as int64
+        value |= (byte & 127) << shift
+        if byte >= 128:
+            if shift == 14:
+                return Result.Err(None)
+            shift += 7
+        else:
+            if value >= limit:
+                return Result.Err(None)
+            ids.append(value as uint16)
+            value = 0
+            shift = 0
+    if shift != 0 or len(ids) != count or prompt < 0 or prompt > count:
+        return Result.Err(None)
+    return Result.Ok(Tokens(prompt=prompt, ids=ids))

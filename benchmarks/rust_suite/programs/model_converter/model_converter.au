@@ -1,0 +1,62 @@
+# Converts, quantizes, checks and compares model files in the safetensors and
+# GGUF formats. SPEC.md describes it.
+#
+#     model_converter <layers> <width> <dir>
+#     model_converter script <file> <dir>
+import commands
+import faults
+import fs
+import io
+import sys
+from session import new_session
+from workload import run_workload
+
+
+def benchmark(first: str, second: str, directory: str) -> int32:
+    """Runs the benchmark and returns the exit status."""
+    layers = whole(first)
+    width = whole(second)
+    if not commands.is_size(layers, width):
+        return fail("layers are 1 to 1000, and width is a multiple of 32 up to 16384")
+    match run_workload(layers, width, directory):
+        case Result.Ok(totals):
+            sizes = f"layers={layers} width={width} tensors={totals.tensors}"
+            sums = f"files={totals.files} checksum={totals.checksum}"
+            print(f"model_converter {sizes} bytes={totals.bytes} {sums}")
+            return 0
+        case Result.Err(problem):
+            print(faults.message(problem))
+            return 1
+
+
+def whole(text: str) -> int64:
+    """The number of an argument, or -1."""
+    return parse_int64(text).unwrap_or(-1)
+
+
+def run_file(path: str, directory: str) -> int32:
+    """Runs a script. What its commands report does not change the status."""
+    match fs.read_to_string(path):
+        case Result.Ok(text):
+            mut session = new_session(directory)
+            match io.write(session.run_script(text)):
+                case Result.Ok(_):
+                    return 0
+                case Result.Err(_):
+                    return fail("io: output")
+        case Result.Err(_):
+            return fail(f"io: {path}")
+
+
+def fail(reason: str) -> int32:
+    print(f"error: {reason}")
+    return 1
+
+
+def main() -> int32:
+    arguments = sys.args()
+    if len(arguments) == 3 and arguments[0] == "script":
+        return run_file(arguments[1], arguments[2])
+    if len(arguments) == 3:
+        return benchmark(arguments[0], arguments[1], arguments[2])
+    return fail("usage: model_converter <layers> <width> <dir> | script <file> <dir>")

@@ -1,0 +1,148 @@
+# The parsed form of definitions, SPEC.md section 4.
+from columns import Type
+
+
+# Expressions.
+
+
+public enum Operator:
+    Add
+    Subtract
+    Multiply
+    Divide
+
+
+public enum Relation:
+    Equal
+    Unequal
+    Less
+    LessEqual
+    Greater
+    GreaterEqual
+
+
+public enum Literal:
+    """A value as it was written. `None` stands for a default that is not
+    there."""
+    None
+    Whole(type: Type, number: int64)
+    Text(text: str)
+
+
+public enum Expr:
+    Constant(literal: Literal)
+    # A column, or `view.feature` in a service.
+    Name(name: str)
+    Negate(operand: indirect Expr)
+    Not(operand: indirect Expr)
+    And(sides: indirect Pair)
+    Or(sides: indirect Pair)
+    Arithmetic(operator: Operator, sides: indirect Pair)
+    Compare(relation: Relation, sides: indirect Pair)
+    IsNull(operand: indirect Expr)
+    Call(call: indirect Call)
+
+
+public class Pair:
+    public left: Expr
+    public right: Expr
+
+
+public class Call:
+    public name: str
+    public arguments: list[Expr]
+
+
+# Definitions.
+
+
+public class Entity:
+    public name: str
+    public type: Type
+
+
+public class Field:
+    """A column of a source."""
+    public name: str
+    public type: Type
+    public required: bool
+
+
+public class KeyColumn:
+    """An entity of a source and the column with its key."""
+    public entity: str
+    public column: str
+
+
+public class Source:
+    public name: str
+    public entities: list[KeyColumn]
+    public time: str
+    # The columns whose values are different in every event: one or none.
+    public key: list[Field]
+    public late: int64
+    public fields: list[Field]
+
+
+public class Aggregate:
+    """`function(field, number) over window`."""
+    public function: str
+    # Empty for `count()`.
+    public field: str
+    # 0 when it is not there.
+    public number: int64
+    public window: int64
+
+
+public enum Making:
+    """How a value of a view or a service comes about."""
+    Feature(aggregate: Aggregate)
+    Derived(value: Expr)
+
+
+public class Output:
+    """`feature` and `derive`."""
+    public name: str
+    public making: Making
+    public fallback: Literal
+
+
+public class View:
+    public name: str
+    public version: int64
+    public source: str
+    public entity: str
+    public every: int64
+    public ttl: int64
+    public delay: int64
+    public partition: int64
+    # The condition of `where`: one or none.
+    public filter: list[Expr]
+    public outputs: list[Output]
+
+
+public class Use:
+    """A view in a service. Version 0 is the newest one, and an empty list
+    stands for all of the view's outputs."""
+    public view: str
+    public version: int64
+    public chosen: list[str]
+
+
+public class Service:
+    public name: str
+    public uses: list[Use]
+    public derived: list[Output]
+
+
+public enum Definition:
+    OfEntity(entity: Entity)
+    OfSource(source: Source)
+    OfView(view: View)
+    OfService(service: Service)
+
+
+public def is_feature(output: Output) -> bool:
+    return match output.making:
+        case Making.Feature(_): true
+        case Making.Derived(_): false

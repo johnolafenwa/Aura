@@ -1,0 +1,245 @@
+# Loads every tensor of a safetensors file into float32 arrays and checks them.
+#
+# The file starts with the length of a JSON header, which gives the type, shape and place
+# of each tensor. The program writes a small Llama-shaped model first, which is not timed.
+import bytes
+import fs
+import io
+import json
+import math
+import sys
+import time
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class LoadError:
+    message: str
+
+
+impl From[io.Error] for LoadError:
+    def from(value: own io.Error) -> LoadError:
+        return LoadError(message=f"cannot use the file: {value}")
+
+
+impl From[json.Error] for LoadError:
+    def from(value: own json.Error) -> LoadError:
+        return LoadError(message=f"the header is not JSON: {value}")
+
+
+impl From[json.DecodeError] for LoadError:
+    def from(value: own json.DecodeError) -> LoadError:
+        return LoadError(message=f"the header has a bad entry: {value}")
+
+
+impl From[bytes.Error] for LoadError:
+    def from(value: own bytes.Error) -> LoadError:
+        return LoadError(message=f"the header is not text: {value}")
+
+
+class Entry:
+    dtype: str
+    shape: list[int64]
+    data_offsets: list[int64]
+
+
+impl json.Codec for Entry
+
+
+def model_shapes(layers: int64, width: int64) -> dict[str, list[int64]]:
+    mut shapes: dict[str, list[int64]] = {}
+    shapes["lm_head.weight"] = [1000, width]
+    shapes["model.embed_tokens.weight"] = [1000, width]
+    for layer in range(layers):
+        start = f"model.layers.{layer}"
+        for name in ["q_proj", "k_proj", "v_proj", "o_proj"]:
+            shapes[f"{start}.self_attn.{name}.weight"] = [width, width]
+        shapes[f"{start}.mlp.gate_proj.weight"] = [width * 3, width]
+        shapes[f"{start}.mlp.up_proj.weight"] = [width * 3, width]
+        shapes[f"{start}.mlp.down_proj.weight"] = [width, width * 3]
+        shapes[f"{start}.input_layernorm.weight"] = [width]
+        shapes[f"{start}.post_attention_layernorm.weight"] = [width]
+    shapes["model.norm.weight"] = [width]
+    return shapes
+
+
+def product(shape: list[int64]) -> int64:
+    mut count = 1
+    for size in shape:
+        count *= size
+    return count
+
+
+# The bits of a float32 between -0.25 and 0.25, but never close to zero.
+def random_bits(rng: mut Rng) -> int64:
+    r = rng.next()
+    return (r & 1) << 31 | (117 + (r >> 1 & 7)) << 23 | (r >> 4 & 8388607)
+
+
+def write_model(
+    path: str,
+    layers: int64,
+    width: int64,
+    rng: mut Rng,
+) -> Result[None, io.Error]:
+    shapes = model_shapes(layers, width)
+    mut header: dict[str, json.Value] = {
+        "__metadata__": json.Value.Object({"format": json.Value.String("pt")})
+    }
+    mut size = 0
+    for name in sorted(shapes.keys()):
+        end = size + product(shapes[name]) * 4
+        entry = Entry(dtype="F32", shape=shapes[name].copy(), data_offsets=[size, end])
+        header[name.clone()] = entry.encode()
+        size = end
+    mut text = json.dumps(json.Value.Object(header))
+    while text.byte_len() % 8 != 0:
+        text += " "
+    mut data = list[uint8].with_capacity(8 + text.byte_len() + size)
+    append_number(data, text.byte_len(), 8)
+    data.extend(text.to_bytes())
+    for _ in range(size // 4):
+        append_number(data, random_bits(rng), 4)
+    return fs.write_bytes(path, data)
+
+
+def append_number(data: mut list[uint8], number: int64, size: int64):
+    for i in range(size):
+        data.append((number >> 8 * i & 255) as uint8)
+
+
+def number_at(data: Span[uint8], at: int64, size: int64) -> int64:
+    mut number = 0
+    for i in range(size):
+        number |= (data[at + i] as int64) << 8 * i
+    return number
+
+
+# Aura has no cast from bits to a float, so this puts the parts together. `powers` holds
+# the value of the last bit for each exponent.
+def float_from_bits(bits: int64, powers: list[float64]) -> float32:
+    exponent = bits >> 23 & 255
+    mut fraction = bits & 8388607
+    if exponent > 0:
+        fraction += 8388608
+    size = fraction.to_float() * powers[exponent]
+    return (-size if bits >> 31 == 1 else size) as float32
+
+
+def powers_of_two() -> list[float64]:
+    return [
+        math.pow(2.0, max(exponent, 1).to_float() - 150.0) for exponent in range(255)
+    ]
+
+
+class Loaded:
+    name: str
+    values: Array[float32]
+    bit_sum: int64
+
+
+# Checks that the tensors fill the data without gaps, as the format asks.
+def parse_header(text: str, size: int64) -> Result[dict[str, Entry], LoadError]:
+    mut entries: dict[str, Entry] = {}
+    mut spans: list[(int64, int64)] = []
+    fields = json.into_object(try json.parse(text))
+    if fields is None:
+        return Result.Err(LoadError(message="the header is not an object"))
+    for name, field in own fields.items():
+        if name == "__metadata__":
+            continue
+        entry = try json.decode[Entry](field)
+        if entry.dtype != "F32":
+            return Result.Err(LoadError(message=f"{name} is not F32"))
+        start = entry.data_offsets[0]
+        end = entry.data_offsets[1]
+        if end - start != product(entry.shape) * 4:
+            return Result.Err(LoadError(message=f"{name} has the wrong length"))
+        spans.append((start, end))
+        entries[name.clone()] = entry
+    spans.sort()
+    mut covered = 0
+    for start, end in spans:
+        if start != covered:
+            return Result.Err(LoadError(message="the tensors leave a gap or overlap"))
+        covered = end
+    if covered != size:
+        return Result.Err(LoadError(message="the data has the wrong length"))
+    return Result.Ok(entries)
+
+
+def load(path: str) -> Result[list[Loaded], LoadError]:
+    mut tensors: list[Loaded] = []
+    with data = try fs.mmap_read(path):
+        first = 8 + number_at(data[0:8], 0, 8)
+        view header = data[8:first]
+        text = try str.from_bytes(header.to_list())
+        entries = try parse_header(text, data.len() - first)
+        powers = powers_of_two()
+        for name in sorted(entries.keys()):
+            view entry = entries[name]
+            view part = data[
+                first + entry.data_offsets[0]:first + entry.data_offsets[1]
+            ]
+            mut values = list[float32].with_capacity(part.len() // 4)
+            mut bit_sum = 0
+            for at in range(0, part.len(), 4):
+                bits = number_at(part, at, 4)
+                bit_sum += bits
+                values.append(float_from_bits(bits, powers))
+            array = Array[float32].from_list(values, entry.shape)
+            tensors.append(Loaded(name=name.clone(), values=array, bit_sum=bit_sum))
+    return Result.Ok(tensors)
+
+
+def report(tensors: list[Loaded]):
+    mut parameters = 0
+    mut squares = 0.0
+    mut largest: float32 = 0.0
+    mut checksum = 0
+    for tensor in tensors:
+        parameters += tensor.values.len()
+        wide = tensor.values as Array[float64]
+        squares += wide.dot(wide)
+        largest = max(largest, tensor.values.abs().max())
+        checksum = (
+            checksum * 31 + tensor.bit_sum + tensor.name.byte_len()
+        ) % 1000000007
+    print(
+        f"safetensors_load tensors={tensors.len()} parameters={parameters} norm={math.sqrt(squares):.4f} largest={largest:.6f} checksum={checksum}"
+    )
+
+
+def run(directory: str, layers: int64, width: int64) -> Result[None, LoadError]:
+    path = f"{directory}/model.safetensors"
+    mut rng = Rng(state=313)
+    try write_model(path, layers, width, rng)
+    started = time.monotonic()
+    tensors = try load(path)
+    report(tensors)
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    return Result.Ok(None)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    args = sys.args()
+    match run(args[0].clone(), to_int(args[1]), to_int(args[2])):
+        case Result.Ok(_):
+            pass
+        case Result.Err(error):
+            print(error.message)

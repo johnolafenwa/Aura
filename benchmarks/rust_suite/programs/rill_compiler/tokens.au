@@ -1,0 +1,120 @@
+# Rill tokens. Preserve byte spans for diagnostics and source maps.
+public enum Kind:
+    End
+    Name
+    Integer
+    Fn
+    Let
+    Var
+    If
+    Else
+    While
+    Break
+    Continue
+    Print
+    Return
+    Assert
+    IntType
+    BoolType
+    Yes
+    No
+    Open
+    Close
+    Begin
+    Finish
+    Comma
+    Colon
+    Semi
+    Question
+    Arrow
+    Assign
+    AddAssign
+    SubAssign
+    MulAssign
+    DivAssign
+    RemAssign
+    Or
+    And
+    Equal
+    NotEqual
+    Less
+    LessEqual
+    Greater
+    GreaterEqual
+    Add
+    Sub
+    Mul
+    Div
+    Rem
+    Not
+
+
+public class Token:
+    public kind: Kind
+    public spelling: str
+    public value: int64
+    public start: int64
+    public end: int64
+
+
+public def keyword(name: str) -> Kind:
+    return match name:
+        case "fn": Kind.Fn
+        case "let": Kind.Let
+        case "var": Kind.Var
+        case "if": Kind.If
+        case "else": Kind.Else
+        case "while": Kind.While
+        case "break": Kind.Break
+        case "continue": Kind.Continue
+        case "print": Kind.Print
+        case "return": Kind.Return
+        case "assert": Kind.Assert
+        case "int": Kind.IntType
+        case "bool": Kind.BoolType
+        case "true": Kind.Yes
+        case "false": Kind.No
+        case _: Kind.Name
+
+
+public def word(text: str, start: int64, end: int64) -> Token:
+    return Token(
+        kind=keyword(text),
+        spelling=text.clone(),
+        value=0,
+        start=start,
+        end=end,
+    )
+
+
+public def integer(value: int64, start: int64, end: int64) -> Token:
+    return Token(
+        kind=Kind.Integer,
+        spelling="",
+        value=value,
+        start=start,
+        end=end,
+    )
+
+
+public def punctuation(kind: Kind, start: int64, end: int64) -> Token:
+    return Token(kind=kind, spelling="", value=0, start=start, end=end)
+
+
+public def precedence(kind: Kind) -> int64:
+    ensures 0 <= result and result <= 6
+    return match kind:
+        case Kind.Or: 1
+        case Kind.And: 2
+        case Kind.Equal: 3
+        case Kind.NotEqual: 3
+        case Kind.Less: 4
+        case Kind.LessEqual: 4
+        case Kind.Greater: 4
+        case Kind.GreaterEqual: 4
+        case Kind.Add: 5
+        case Kind.Sub: 5
+        case Kind.Mul: 6
+        case Kind.Div: 6
+        case Kind.Rem: 6
+        case _: 0

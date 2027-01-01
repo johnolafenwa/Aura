@@ -1,0 +1,299 @@
+# Turns a checked function into a graph, SPEC.md section 6.
+import counts
+import shapes
+from elements import Binary
+from elements import Unary
+from faults import Fault
+from faults import fail
+from graph import Graph
+from graph import Op
+from graph import Output
+from graph import new_graph
+from typed import Action
+from typed import Builtin
+from typed import BuiltinCall
+from typed import Dimensions
+from typed import Meaning
+from typed import Program
+from typed import Repetition
+from typed import Typed
+from typed import TypedFunction
+
+MOST_STEPS: int64 = 1000
+
+
+class Frame:
+    """The values of one call of a function."""
+    # The node of each slot, or -1 before it has one.
+    slots: list[int64]
+    # The present position of each loop.
+    loops: list[int64]
+
+
+class Lowering:
+    graph: Graph
+
+    def body(
+        mut self,
+        function: TypedFunction,
+        arguments: list[int64],
+        program: Program,
+    ) -> Result[int64, Fault]:
+        """Follows a function and gives the node of its result."""
+        mut frame = Frame(slots=[-1] * function.slots, loops=[0] * function.loops)
+        for i in range(len(arguments)):
+            frame.slots[i] = arguments[i]
+        for action in function.body:
+            try self.action(action, frame, program)
+        return self.expression(function.result, frame, program)
+
+    def action(
+        mut self,
+        action: Action,
+        frame: mut Frame,
+        program: Program,
+    ) -> Result[None, Fault]:
+        match action:
+            case Action.Store(slot, value):
+                node = try self.expression(value, frame, program)
+                frame.slots[slot] = node
+                return Result.Ok(None)
+            case Action.Repeat(loop):
+                return self.repeat(loop, frame, program)
+
+    def repeat(
+        mut self,
+        loop: Repetition,
+        frame: mut Frame,
+        program: Program,
+    ) -> Result[None, Fault]:
+        low = try counts.value_of(loop.low, frame.loops)
+        high = try counts.value_of(loop.high, frame.loops)
+        if high - low > MOST_STEPS:
+            return fail(loop.place, f"a loop has more than {MOST_STEPS} steps")
+        mut position = low
+        while position < high:
+            frame.loops[loop.slot] = position
+            for action in loop.body:
+                try self.action(action, frame, program)
+            position += 1
+        return Result.Ok(None)
+
+    def expression(
+        mut self,
+        typed: Typed,
+        frame: Frame,
+        program: Program,
+    ) -> Result[int64, Fault]:
+        """Adds the nodes of an expression and gives the last."""
+        match typed.meaning:
+            case Meaning.Number(value):
+                return Result.Ok(self.graph.constant(value, []))
+            case Meaning.Loop(slot):
+                position = frame.loops[slot].to_float() as float32
+                return Result.Ok(self.graph.constant(position, []))
+            case Meaning.Local(slot):
+                return Result.Ok(frame.slots[slot])
+            case Meaning.Product(sides):
+                left = try self.expression(sides.left, frame, program)
+                right = try self.expression(sides.right, frame, program)
+                shape = program.dimensions.sizes_of(typed.dims)
+                return Result.Ok(self.product(left, right, shape))
+            case Meaning.Select(selection):
+                operand = try self.expression(selection.operand, frame, program)
+                at = try counts.value_of(selection.position, frame.loops)
+                dim = selection.operand.dims[selection.axis]
+                size = program.dimensions.sizes[dim]
+                if at < 0 or at >= size:
+                    name = program.dimensions.names[dim].clone()
+                    return fail(
+                        selection.place,
+                        f"position {at} is outside dimension `{name}` of size {size}",
+                    )
+                shape = program.dimensions.sizes_of(typed.dims)
+                op = Op.Pick(selection.axis, at)
+                return Result.Ok(self.graph.add(op, [operand], shape))
+            case Meaning.Call(call):
+                return self.call(call, typed, frame, program)
+            case Meaning.Invoke(function, arguments):
+                mut nodes: list[int64] = []
+                for argument in arguments:
+                    nodes.append(try self.expression(argument, frame, program))
+                return self.body(program.functions[function], nodes, program)
+
+    def product(
+        mut self,
+        left: int64,
+        right: int64,
+        shape: own list[int64],
+    ) -> int64:
+        """A matrix product. A right side of two dimensions goes with a left
+        side whose leading dimensions are one."""
+        whole = self.graph.shape(left)
+        if len(whole) == 2 or len(self.graph.nodes[right].shape) > 2:
+            return self.graph.matmul(left, right, false, false)
+        columns = whole[-1]
+        rows = shapes.count_of(whole[:-1])
+        flat = self.graph.reshape(left, [rows, columns])
+        result = self.graph.matmul(flat, right, false, false)
+        return self.graph.reshape(result, shape)
+
+    def fitted(
+        mut self,
+        node: int64,
+        dims: list[int64],
+        target: list[int64],
+        dimensions: Dimensions,
+    ) -> int64:
+        """Matches a node of type `dims` to a type with all of them."""
+        present = [dim for dim in target if dims.contains(dim)]
+        mut result = node
+        if present != dims:
+            result = self.graph.permute(result, places_in(present, dims))
+        if len(target) > len(dims):
+            shape = dimensions.sizes_of(target)
+            result = self.graph.broadcast(result, shape, places_in(present, target))
+        return result
+
+    def call(
+        mut self,
+        call: BuiltinCall,
+        typed: Typed,
+        frame: Frame,
+        program: Program,
+    ) -> Result[int64, Fault]:
+        """A built-in function."""
+        shape = program.dimensions.sizes_of(typed.dims)
+        if call.function == Builtin.Index:
+            return Result.Ok(self.graph.add(Op.Index, [], shape))
+        view first = call.arguments[0]
+        x = try self.expression(first, frame, program)
+        if len(call.arguments) == 2:
+            view second = call.arguments[1]
+            y = try self.expression(second, frame, program)
+            match call.function:
+                case Builtin.Gather:
+                    return Result.Ok(self.graph.add(Op.Gather, [x, y], shape))
+                case Builtin.Conv:
+                    op = Op.Conv(call.stride, call.pad)
+                    return Result.Ok(self.graph.add(op, [x, y], shape))
+                case _:
+                    a = self.fitted(x, first.dims, typed.dims, program.dimensions)
+                    b = self.fitted(y, second.dims, typed.dims, program.dimensions)
+                    return Result.Ok(self.pairwise(call.function, a, b))
+        match call.function:
+            case Builtin.Reshape:
+                return Result.Ok(self.graph.reshape(x, shape))
+            case Builtin.Rename:
+                return Result.Ok(x)
+            case Builtin.Expand:
+                node = self.fitted(x, first.dims, typed.dims, program.dimensions)
+                return Result.Ok(node)
+            case Builtin.Permute:
+                return Result.Ok(self.graph.permute(x, call.axes.copy()))
+            case Builtin.OneHot:
+                return Result.Ok(self.one_hot(x, shape))
+            case Builtin.Softmax:
+                return Result.Ok(self.along_last(Op.Softmax, x, call.axes))
+            case Builtin.LogSoftmax:
+                return Result.Ok(self.along_last(Op.LogSoftmax, x, call.axes))
+            case _:
+                return Result.Ok(self.single(call.function, x, call.axes))
+
+    def pairwise(mut self, function: Builtin, a: int64, b: int64) -> int64:
+        """An operation on two nodes of the same shape."""
+        match function:
+            case Builtin.Pairwise(operation):
+                return self.graph.two(operation, a, b)
+            case _:
+                # `less` is the only other one.
+                return self.graph.two(Binary.Greater, b, a)
+
+    def single(mut self, function: Builtin, x: int64, axes: list[int64]) -> int64:
+        """A function of one node that keeps or reduces its shape."""
+        match function:
+            case Builtin.Map(operation):
+                return self.graph.one(operation, x)
+            case Builtin.Sigmoid:
+                return self.sigmoid(x)
+            case Builtin.Silu:
+                gate = self.sigmoid(x)
+                return self.graph.two(Binary.Mul, x, gate)
+            case Builtin.Square:
+                return self.graph.two(Binary.Mul, x, x)
+            case Builtin.MaxOver:
+                if axes.is_empty():
+                    return x
+                return self.graph.max_over(x, axes.copy())
+            case Builtin.Mean:
+                count = shapes.count_of(shapes.picked(self.graph.nodes[x].shape, axes))
+                total = self.total(x, axes)
+                share = (1.0 / count.to_float()) as float32
+                scale = self.graph.constant_like(share, total)
+                return self.graph.two(Binary.Mul, total, scale)
+            case _:
+                return self.total(x, axes)
+
+    def total(mut self, x: int64, axes: list[int64]) -> int64:
+        if axes.is_empty():
+            return x
+        return self.graph.sum(x, axes.copy())
+
+    def sigmoid(mut self, x: int64) -> int64:
+        """`1 / (1 + exp(-x))`."""
+        above = self.graph.constant_like(1.0, x)
+        one = self.graph.constant_like(1.0, x)
+        negative = self.graph.one(Unary.Neg, x)
+        power = self.graph.one(Unary.Exp, negative)
+        below = self.graph.two(Binary.Add, one, power)
+        return self.graph.two(Binary.Div, above, below)
+
+    def one_hot(mut self, x: int64, shape: own list[int64]) -> int64:
+        last = len(shape) - 1
+        size = shape[last]
+        keep = [axis for axis in range(last)]
+        wanted = self.graph.broadcast(x, shape.copy(), keep)
+        index = self.graph.add(Op.Index, [], [size])
+        positions = self.graph.broadcast(index, shape, [last])
+        return self.graph.two(Binary.Equal, wanted, positions)
+
+    def along_last(mut self, op: own Op, x: int64, axes: list[int64]) -> int64:
+        """An operation along one axis, which is moved to the end for it."""
+        shape = self.graph.shape(x)
+        rank = len(shape)
+        axis = axes[0]
+        if axis == rank - 1:
+            return self.graph.add(op, [x], shape)
+        mut order = shapes.others(rank, axes)
+        order.append(axis)
+        back = shapes.inverse(order)
+        moved = self.graph.permute(x, order)
+        moved_shape = self.graph.shape(moved)
+        result = self.graph.add(op, [moved], moved_shape)
+        return self.graph.permute(result, back)
+
+
+def places_in(dims: list[int64], whole: list[int64]) -> list[int64]:
+    """Where each of `dims` stands in `whole`."""
+    mut places: list[int64] = []
+    for dim in dims:
+        for axis in range(len(whole)):
+            if whole[axis] == dim:
+                places.append(axis)
+    return places
+
+
+public def lower(program: Program, number: int64) -> Result[Graph, Fault]:
+    """The graph of a function of the program."""
+    requires 0 <= number and number < len(program.functions)
+    view function = program.functions[number]
+    mut lowering = Lowering(graph=new_graph(function.name))
+    mut arguments: list[int64] = []
+    for parameter in function.parameters:
+        shape = program.dimensions.sizes_of(parameter.dims)
+        arguments.append(
+            lowering.graph.add(Op.Input(parameter.name.clone()), [], shape)
+        )
+    result = try lowering.body(function, arguments, program)
+    lowering.graph.outputs.append(Output(label="value", node=result))
+    return Result.Ok(lowering.graph)

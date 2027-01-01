@@ -1,0 +1,187 @@
+# The arithmetic behind the tape: each operation with what its slopes need, SPEC.md
+# section 7. Array has exp, sqrt and log for float64 only.
+import math
+
+# Added to the variance of a row before its root is taken.
+NORM_EPSILON: float32 = 0.00001
+# The numbers of the approximation of gelu: sqrt(2 / pi) and 0.044715.
+GELU_SCALE = 0.7978845608028654
+GELU_CUBE = 0.044715
+
+
+public def with_last_one(shape: list[int64]) -> list[int64]:
+    """A shape whose last axis was summed up, for broadcasting."""
+    requires len(shape) >= 1
+    mut kept = shape.copy()
+    kept[-1] = 1
+    return kept
+
+
+public def turned(x: Array[float32]) -> Array[float32]:
+    """Swaps the last two axes."""
+    axes = len(x.shape())
+    if axes == 4:
+        return x.permute([0, 1, 3, 2])
+    return x.transpose()
+
+
+public class Normal:
+    """Rows with a mean of 0 and a variance of 1, and one over what each was
+    divided by."""
+    public values: Array[float32]
+    public factors: Array[float32]
+
+
+public def normalise(x: Array[float32]) -> Normal:
+    """Normalises the rows of a matrix."""
+    width = x.shape()[1].to_float() as float32
+    centred = x - (x.fast_sum(1) / width).reshape([-1, 1])
+    variance = (centred * centred).fast_sum(1) / width + NORM_EPSILON
+    spread = (variance as Array[float64]).sqrt()
+    factors = ((1.0 / spread) as Array[float32]).reshape([-1, 1])
+    return Normal(values=centred * factors, factors=factors)
+
+
+public def normalise_back(normal: Normal, slope: Array[float32]) -> Array[float32]:
+    """The slope of the rows from that of the normalised ones."""
+    width = slope.shape()[1].to_float() as float32
+    mean = (slope.fast_sum(1) / width).reshape([-1, 1])
+    along = ((slope * normal.values).fast_sum(1) / width).reshape([-1, 1])
+    return (slope - mean - normal.values * along) * normal.factors
+
+
+public def softmax(scores: Array[float32]) -> Array[float32]:
+    """Shares over the last axis."""
+    kept = with_last_one(scores.shape())
+    shifted = scores - scores.max(-1).reshape(kept)
+    weights = (shifted as Array[float64]).exp() as Array[float32]
+    return weights / weights.fast_sum(-1).reshape(kept)
+
+
+public def softmax_back(
+    shares: Array[float32],
+    slope: Array[float32],
+) -> Array[float32]:
+    kept = with_last_one(shares.shape())
+    average = (shares * slope).fast_sum(-1).reshape(kept)
+    return shares * (slope - average)
+
+
+public def causal_mask(length: int64) -> Array[bool]:
+    """Whether the token of a row may look at the token of a column."""
+    requires length >= 1
+    mut allowed = Array[bool].full([length, length], false)
+    for row in range(length):
+        allowed[row, :row + 1] = true
+    return allowed
+
+
+public def split_heads(
+    x: Array[float32],
+    length: int64,
+    heads: int64,
+) -> Array[float32]:
+    """From [token, width] to [window, head, token, width / heads]."""
+    requires length >= 1 and heads >= 1
+    size = x.shape()[1] // heads
+    return x.reshape([-1, length, heads, size]).permute([0, 2, 1, 3])
+
+
+public def join_heads(x: Array[float32]) -> Array[float32]:
+    shape = x.shape()
+    return x.permute([0, 2, 1, 3]).reshape([-1, shape[1] * shape[3]])
+
+
+public class Activated:
+    """The results of an activation and its slope at each number."""
+    public values: Array[float32]
+    public slopes: Array[float32]
+
+
+public def activate(kind: str, x: Array[float32]) -> Activated:
+    """`relu`, `silu` or `gelu`."""
+    match kind:
+        case "relu":
+            zeros = Array[float32].zeros(x.shape())
+            slopes = x.greater(0.0).choose(1.0, zeros)
+            return Activated(values=x.maximum(0.0), slopes=slopes)
+        case "silu":
+            return silu(x as Array[float64])
+        case _:
+            return gelu(x as Array[float64])
+
+
+def silu(x: Array[float64]) -> Activated:
+    # The limit keeps exp from overflowing.
+    open = 1.0 / ((x * -1.0).minimum(700.0).exp() + 1.0)
+    slopes = open * (x * (1.0 - open) + 1.0)
+    return Activated(
+        values=(x * open) as Array[float32],
+        slopes=slopes as Array[float32],
+    )
+
+
+def gelu(x: Array[float64]) -> Activated:
+    squares = x * x * GELU_CUBE
+    inner = x * (squares + 1.0) * GELU_SCALE
+    # Beyond the limits tanh is 1 or -1 for a float64.
+    limited = inner.minimum(20.0).maximum(-20.0)
+    tanh = 1.0 - 2.0 / ((limited * 2.0).exp() + 1.0)
+    half = (tanh + 1.0) * 0.5
+    steep = (1.0 - tanh * tanh) * (squares * 3.0 + 1.0) * (0.5 * GELU_SCALE)
+    return Activated(
+        values=(x * half) as Array[float32],
+        slopes=(half + x * steep) as Array[float32],
+    )
+
+
+public class Losses:
+    """The loss of each row, and the shares of all tokens."""
+    public each: list[float64]
+    public shares: Array[float32]
+
+
+public def cross_entropy(scores: Array[float32], targets: list[int64]) -> Losses:
+    """How surprised the model is by the token that follows each row."""
+    kept = with_last_one(scores.shape())
+    shifted = (scores - scores.max(-1).reshape(kept)) as Array[float64]
+    weights = shifted.exp()
+    totals = weights.fast_sum(-1)
+    logs = totals.log()
+    mut each: list[float64] = []
+    for row in range(len(targets)):
+        each.append(logs[row] - shifted[row, targets[row]])
+    shares = (weights / totals.reshape(kept)) as Array[float32]
+    return Losses(each=each, shares=shares)
+
+
+public def mean_of(values: list[float64]) -> float64:
+    """The mean, or 0 without numbers."""
+    return sum(values) / max(1, len(values)).to_float()
+
+
+public def gather(table: Array[float32], places: list[int64]) -> Array[float32]:
+    """The rows of a table at these places."""
+    width = table.shape()[1]
+    mut rows = Array[float32].zeros([len(places), width])
+    for i, place in enumerate(places):
+        rows[i, :] = table[place, :]
+    return rows
+
+
+public def scatter(
+    rows: Array[float32],
+    places: list[int64],
+    size: int64,
+) -> Array[float32]:
+    """A table of `size` rows, to which each row is added at its place."""
+    width = rows.shape()[1]
+    mut table = Array[float32].zeros([size, width])
+    for i, place in enumerate(places):
+        table[place, :] += rows[i, :]
+    return table
+
+
+public def is_finite(value: float64) -> bool:
+    ensures result == math.is_finite(value)
+    return math.is_finite(value)

@@ -1,0 +1,211 @@
+# Streams text records from many shard files in shuffled order, with a bounded buffer.
+#
+# Each epoch visits the shards in a new order and reads a few of them in turn, as
+# tf.data and Hugging Face datasets do for data that does not fit in memory.
+import fs
+import io
+import sys
+
+SHARD_RECORDS = 1000
+OPEN_SHARDS = 4
+BATCH = 32
+WORDS = [
+    "loss",
+    "model",
+    "a",
+    "gradient",
+    "the",
+    "of",
+    "token",
+    "batch",
+    "weights",
+    "is",
+    "learning",
+    "to",
+]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Record:
+    id: int64
+    label: int64
+    text: str
+
+
+def shard_path(directory: str, number: int64) -> str:
+    return f"{directory}/part-{number:05d}.tsv"
+
+
+def write_shards(directory: str, shards: int64, rng: mut Rng) -> Result[None, io.Error]:
+    for number in range(shards):
+        with file = try fs.create(shard_path(directory, number)):
+            for place in range(SHARD_RECORDS):
+                words = [
+                    WORDS[rng.next() % 12].clone() for _ in range(3 + rng.next() % 12)
+                ]
+                text = " ".join(words)
+                id = number * SHARD_RECORDS + place
+                try file.write_all(f"{id}\t{rng.next() % 10}\t{text}\n")
+    return Result.Ok(None)
+
+
+def parse_record(line: str) -> Result[Record, io.Error]:
+    fields = line.split("\t")
+    if fields.len() != 3:
+        return Result.Err(io.Error.InvalidData)
+    match (parse_int64(fields[0]), parse_int64(fields[1])):
+        case (Result.Ok(id), Result.Ok(label)):
+            return Result.Ok(Record(id=id, label=label, text=fields[2].clone()))
+        case _:
+            return Result.Err(io.Error.InvalidData)
+
+
+# Takes one record from each open shard in turn, and opens the next shard when one ends.
+class ShardReader:
+    paths: list[str]
+    next_path: int64
+    files: list[fs.File]
+    turn: int64
+
+    def next(mut self) -> Result[Record | None, io.Error]:
+        while true:
+            while self.files.len() < OPEN_SHARDS and self.next_path < self.paths.len():
+                self.files.append(try fs.open(self.paths[self.next_path]))
+                self.next_path += 1
+            if self.files.is_empty():
+                return Result.Ok(None)
+            if self.turn >= self.files.len():
+                self.turn = 0
+            view file = self.files[self.turn]
+            line = try file.read_line()
+            if line is None:
+                _ = self.files.pop(self.turn)
+            else:
+                self.turn += 1
+                record = try parse_record(line)
+                return Result.Ok(record)
+
+
+# Keeps up to `capacity` records and gives back a random one for each new one.
+class ShuffleBuffer:
+    capacity: int64
+    records: list[Record]
+    rng: Rng
+
+    def push(mut self, record: own Record) -> Record | None:
+        if self.records.len() < self.capacity:
+            self.records.append(record)
+            return None
+        place = self.rng.next() % self.records.len()
+        return self.records.set(place, record)
+
+    # Empties the buffer in random order once the input has ended.
+    def drain(mut self) -> Record | None:
+        if self.records.is_empty():
+            return None
+        place = self.rng.next() % self.records.len()
+        last = self.records.len() - 1
+        self.records.swap(place, last)
+        return self.records.pop()
+
+
+class Totals:
+    records: int64
+    batches: int64
+    padded: int64
+    moved: int64
+    checksum: int64
+
+    def add(mut self, batch: list[Record], epoch_start: int64):
+        mut longest = 0
+        for record in batch:
+            longest = max(longest, record.text.byte_len())
+            self.moved += abs(self.records - epoch_start - record.id)
+            self.checksum = (
+                self.checksum * 31 + record.id * 10 + record.label
+            ) % 1000000007
+            self.records += 1
+        for record in batch:
+            self.padded += longest - record.text.byte_len()
+        self.batches += 1
+
+
+def run_epoch(
+    paths: list[str],
+    epoch: int64,
+    capacity: int64,
+    totals: mut Totals,
+) -> Result[None, io.Error]:
+    mut rng = Rng(state=304 + epoch * 7919)
+    mut order = paths.copy()
+    for i in range(order.len() - 1, 0, -1):
+        order.swap(i, rng.next() % (i + 1))
+    epoch_start = totals.records
+    mut reader = ShardReader(paths=order, next_path=0, files=[], turn=0)
+    mut buffer = ShuffleBuffer(capacity=capacity, records=[], rng=rng)
+    mut batch: list[Record] = []
+    mut reading = true
+    while true:
+        mut picked: Record | None = None
+        if reading:
+            record = try reader.next()
+            if record is None:
+                reading = false
+                continue
+            picked = buffer.push(record)
+            if picked is None:
+                continue
+        else:
+            picked = buffer.drain()
+        if picked is None:
+            break
+        batch.append(picked)
+        if batch.len() == BATCH:
+            totals.add(batch, epoch_start)
+            batch = []
+    if not batch.is_empty():
+        totals.add(batch, epoch_start)
+    return Result.Ok(None)
+
+
+def run(
+    directory: str,
+    shards: int64,
+    epochs: int64,
+    capacity: int64,
+) -> Result[None, io.Error]:
+    mut rng = Rng(state=304)
+    try write_shards(directory, shards, rng)
+    paths = [shard_path(directory, number) for number in range(shards)]
+    mut totals = Totals(records=0, batches=0, padded=0, moved=0, checksum=0)
+    for epoch in range(epochs):
+        try run_epoch(paths, epoch, capacity, totals)
+    print(
+        f"shuffle_buffer records={totals.records} batches={totals.batches} padded={totals.padded} moved={totals.moved // totals.records} checksum={totals.checksum}"
+    )
+    return Result.Ok(None)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    args = sys.args()
+    match run(args[0].clone(), to_int(args[1]), to_int(args[2]), to_int(args[3])):
+        case Result.Ok(_):
+            pass
+        case Result.Err(error):
+            print(error)

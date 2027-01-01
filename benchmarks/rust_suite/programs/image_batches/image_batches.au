@@ -1,0 +1,168 @@
+# Turns photos of different sizes into normalised float batches for training a vision model.
+#
+# Each sample is a random crop, resized to a square with bilinear weights, sometimes
+# mirrored, and scaled with the ImageNet mean and deviation of each channel. Making the
+# photos is not timed as work.
+import sys
+import time
+
+PHOTOS = 48
+SIDE = 64
+BATCH = 32
+CHANNELS = 3
+SMALLEST_CROP = 24
+MEANS: list[float32] = [0.485, 0.456, 0.406]
+DEVIATIONS: list[float32] = [0.229, 0.224, 0.225]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+# Rows of red, green and blue bytes.
+class Photo:
+    height: int64
+    width: int64
+    pixels: list[uint8]
+
+
+def make_photo(rng: mut Rng) -> Photo:
+    height = 40 + rng.next() % 90
+    width = 40 + rng.next() % 90
+    down = rng.next() % 5
+    right = rng.next() % 5
+    mut pixels = list[uint8].with_capacity(height * width * CHANNELS)
+    for y in range(height):
+        for x in range(width):
+            noise = rng.next()
+            for channel in range(CHANNELS):
+                light = y * down + x * right + channel * 40 + (
+                    noise >> channel * 8 & 63
+                )
+                pixels.append((light % 256) as uint8)
+    return Photo(height=height, width=width, pixels=pixels)
+
+
+class Crop:
+    top: int64
+    left: int64
+    height: int64
+    width: int64
+    mirrored: bool
+
+
+def choose_crop(photo: Photo, rng: mut Rng) -> Crop:
+    height = SMALLEST_CROP + rng.next() % (photo.height - SMALLEST_CROP + 1)
+    width = SMALLEST_CROP + rng.next() % (photo.width - SMALLEST_CROP + 1)
+    return Crop(
+        top=rng.next() % (photo.height - height + 1),
+        left=rng.next() % (photo.width - width + 1),
+        height=height,
+        width=width,
+        mirrored=rng.next() % 2 == 1,
+    )
+
+
+# The two source places that each output place lies between, and the weight of the second.
+copy class Between:
+    low: int64
+    high: int64
+    weight: float32
+
+
+def places(size: int64) -> list[Between]:
+    mut result: list[Between] = []
+    scale = size.to_float() / SIDE.to_float()
+    for i in range(SIDE):
+        at = max((i.to_float() + 0.5) * scale - 0.5, 0.0)
+        low = min(at as int64, size - 1)
+        result.append(
+            Between(
+                low=low,
+                high=min(low + 1, size - 1),
+                weight=(at - low.to_float()) as float32,
+            )
+        )
+    return result
+
+
+def add_sample(photo: Photo, crop: Crop, place: int64, batch: mut Array[float32]):
+    rows = places(crop.height)
+    columns = places(crop.width)
+    for y, row in enumerate(rows):
+        upper = (crop.top + row.low) * photo.width + crop.left
+        lower = (crop.top + row.high) * photo.width + crop.left
+        for x, column in enumerate(columns):
+            out = SIDE - 1 - x if crop.mirrored else x
+            for channel in range(CHANNELS):
+                a = photo.pixels[(upper + column.low) * CHANNELS + channel] as float32
+                b = photo.pixels[(upper + column.high) * CHANNELS + channel] as float32
+                c = photo.pixels[(lower + column.low) * CHANNELS + channel] as float32
+                d = photo.pixels[(lower + column.high) * CHANNELS + channel] as float32
+                top = a + (b - a) * column.weight
+                bottom = c + (d - c) * column.weight
+                value = (top + (bottom - top) * row.weight) / 255.0
+                batch[place, channel, y, out] = (value - MEANS[channel]) / DEVIATIONS[
+                    channel
+                ]
+
+
+class Totals:
+    values: int64
+    sum: float64
+    squares: float64
+    slope: float64
+
+    def add(mut self, batch: Array[float32], samples: int64):
+        mut sum = 0.0
+        mut squares = 0.0
+        mut slope = 0.0
+        for place in range(samples):
+            for channel in range(CHANNELS):
+                for y in range(SIDE):
+                    for x in range(SIDE):
+                        value = batch[place, channel, y, x] as float64
+                        sum += value
+                        squares += value * value
+                        slope += value * (x + y * channel).to_float()
+        self.values += samples * CHANNELS * SIDE * SIDE
+        self.sum += sum
+        self.squares += squares
+        self.slope += slope
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=307)
+    photos = [make_photo(rng) for _ in range(PHOTOS)]
+    mut totals = Totals(values=0, sum=0.0, squares=0.0, slope=0.0)
+    mut mirrored = 0
+    started = time.monotonic()
+    for first in range(0, count, BATCH):
+        samples = min(BATCH, count - first)
+        mut batch = Array[float32].zeros([samples, CHANNELS, SIDE, SIDE])
+        for place in range(samples):
+            view photo = photos[rng.next() % PHOTOS]
+            crop = choose_crop(photo, rng)
+            add_sample(photo, crop, place, batch)
+            if crop.mirrored:
+                mirrored += 1
+        totals.add(batch, samples)
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    values = totals.values.to_float()
+    print(
+        f"image_batches samples={count} mirrored={mirrored} mean={totals.sum / values:.5f} square={totals.squares / values:.5f} slope={totals.slope / values:.3f}"
+    )

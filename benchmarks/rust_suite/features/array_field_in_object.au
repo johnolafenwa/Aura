@@ -1,0 +1,33 @@
+# Updates an Array that lives inside a model object.
+import sys
+
+
+class Model:
+    weights: Array[float32]
+    rate: float32
+
+    def predict(self, features: list[float32], row: int64) -> float32:
+        mut total: float32 = 0.0
+        for k in range(16):
+            total += self.weights[k] * features[row * 16 + k]
+        return total
+
+    def learn(mut self, features: list[float32], row: int64, error: float32):
+        for k in range(16):
+            self.weights[k] -= self.rate * error * features[row * 16 + k]
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    features: list[float32] = [
+        ((i * 7) % 11) as float32 / 11.0 for i in range(16 * 128)
+    ]
+    mut model = Model(weights=Array[float32].zeros([16]), rate=0.03125)
+    mut loss = 0.0
+    for _ in range(n):
+        for row in range(128):
+            error = model.predict(features, row) - (row % 3) as float32
+            loss += (error * error) as float64
+            model.learn(features, row, error)
+    print(f"array_field_in_object n={n} loss={loss:.3f}")

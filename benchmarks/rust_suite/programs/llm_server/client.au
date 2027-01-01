@@ -1,0 +1,204 @@
+# A client of the server, as the benchmark uses it: sends a request over HTTP and
+# reads a plain or a streamed answer. It knows only the public API.
+import http
+import io
+import json
+import time
+from workload import Request
+
+
+class Piece:
+    """A message, or what a stream adds to it."""
+    role: str | None = None
+    content: str | None = None
+
+
+impl json.Codec for Piece
+
+
+class Choice:
+    index: int64
+    finish_reason: str | None
+    text: str | None = None
+    message: Piece | None = None
+    delta: Piece | None = None
+
+
+impl json.Codec for Choice
+
+
+class CachedTokens:
+    cached_tokens: int64
+
+
+impl json.Codec for CachedTokens
+
+
+class Usage:
+    prompt_tokens: int64
+    completion_tokens: int64
+    total_tokens: int64
+    prompt_tokens_details: CachedTokens
+
+
+impl json.Codec for Usage
+
+
+class Completion:
+    """A whole answer or one event of a stream. The two differ only in the
+    fields of their choices."""
+    id: str
+    object: str
+    created: int64
+    model: str
+    choices: list[Choice]
+    usage: Usage | None = None
+
+
+impl json.Codec for Completion
+
+
+public class Received:
+    """What came back for one request."""
+    public index: int64
+    public status: int64
+    # The text of an answer of the model, or the whole body of any other.
+    public text: str
+    # Empty if the answer is not one of the model.
+    public reason: str
+    public prompt_tokens: int64
+    public completion_tokens: int64
+    public is_streamed: bool
+    public time: Duration
+
+    public def is_answer(self) -> bool:
+        """Whether the model answered."""
+        return self.reason.byte_len() > 0
+
+    public def content(self) -> str:
+        """Everything that must be the same each time a request is sent."""
+        if self.is_answer():
+            tokens = f"{self.prompt_tokens} {self.completion_tokens}"
+            return f"{self.status} {self.reason} {tokens} {self.text}"
+        return f"{self.status} {self.text}"
+
+    def add(mut self, part: Completion):
+        for choice in part.choices:
+            self.text += content_of(choice)
+            match choice.finish_reason:
+                case str as reason:
+                    self.reason = reason.clone()
+                case None:
+                    pass
+        match part.usage:
+            case Usage as usage:
+                self.prompt_tokens = usage.prompt_tokens
+                self.completion_tokens = usage.completion_tokens
+            case None:
+                pass
+
+
+def content_of(choice: Choice) -> str:
+    """The text of a choice, wherever its kind of answer has it."""
+    match choice.text:
+        case str as text:
+            return text.clone()
+        case None:
+            pass
+    return piece_text(choice.message) + piece_text(choice.delta)
+
+
+def piece_text(piece: Piece | None) -> str:
+    match piece:
+        case Piece as found:
+            match found.content:
+                case str as text:
+                    return text.clone()
+                case None:
+                    return ""
+        case None:
+            return ""
+
+
+public def ask_all(
+    address: str,
+    requests: list[Request],
+) -> Result[list[Received], str]:
+    """Sends requests one after the other."""
+    client = http.Client(trust_env=false, timeout=60s, read_timeout=60s)
+    mut found: list[Received] = []
+    for request in requests:
+        found.append(try ask(client, address, request))
+    return Result.Ok(found)
+
+
+public def fetch(address: str, path: str) -> Result[str, str]:
+    """Reads a page that is not an answer of the model."""
+    client = http.Client(trust_env=false, timeout=60s, read_timeout=60s)
+    mut response = try sent(client.get(f"http://{address}{path}"), path)
+    return sent(response.text(), path)
+
+
+def ask(client: http.Client, address: str, request: Request) -> Result[Received, str]:
+    """Sends one request and reads the answer to its end."""
+    place = f"request {request.index}"
+    started = time.monotonic()
+    headers: dict[str, str] = {"content-type": "application/json"}
+    url = f"http://{address}{request.path}"
+    mut response = try sent(
+        client.request_bytes(request.method, url, request.body, headers),
+        place,
+    )
+    mut received = Received(
+        index=request.index,
+        status=response.status,
+        text="",
+        reason="",
+        prompt_tokens=0,
+        completion_tokens=0,
+        is_streamed=request.is_streamed,
+        time=0ms,
+    )
+    if request.is_streamed and response.status == 200:
+        try read_stream(response, received, place)
+    else:
+        body = try sent(response.text(), place)
+        if response.status == 200 and request.method == "POST":
+            received.add(try completion(body, place))
+        else:
+            received.text = body
+    received.time = time.monotonic() - started
+    return Result.Ok(received)
+
+
+def read_stream(
+    response: mut http.Response,
+    received: mut Received,
+    place: str,
+) -> Result[None, str]:
+    """Reads events up to the one that says there are no more."""
+    while true:
+        match own try sent(response.read_event(), place):
+            case http.Event as event:
+                if event.data == "[DONE]":
+                    return Result.Ok(None)
+                received.add(try completion(event.data, place))
+            case None:
+                return Result.Err(f"{place}: the stream ended too early")
+
+
+def completion(text: str, place: str) -> Result[Completion, str]:
+    match own json.decode_text[Completion](text):
+        case Result.Ok(found):
+            return Result.Ok(found)
+        case Result.Err(error):
+            return Result.Err(f"{place}: {error}")
+
+
+def sent[T](result: own Result[T, io.Error], place: str) -> Result[T, str]:
+    """Says which request an error belongs to."""
+    match own result:
+        case Result.Ok(value):
+            return Result.Ok(value)
+        case Result.Err(error):
+            return Result.Err(f"{place}: {error}")

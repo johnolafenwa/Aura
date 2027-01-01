@@ -1,0 +1,13 @@
+{
+  "metadata": {
+    "total_size": 1292
+  },
+  "weight_map": {
+    "t0": "m-00001-of-00003.safetensors",
+    "t1": "m-00001-of-00003.safetensors",
+    "t2": "m-00002-of-00003.safetensors",
+    "t3": "m-00002-of-00003.safetensors",
+    "t4": "m-00003-of-00003.safetensors",
+    "tiny": "m-00003-of-00003.safetensors"
+  }
+}

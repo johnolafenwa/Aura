@@ -1,0 +1,230 @@
+# Hands out the memory blocks of a language model server's key/value cache, as vLLM
+# does: answers with the same start share blocks, a shared block is copied before
+# it changes, and old blocks are kept for later until their room is needed.
+import sys
+
+BLOCK_TOKENS = 16
+PREFIXES = 48
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Block:
+    users: int64
+    # The hash of all tokens up to the end of this block, or -1 for a part-full block.
+    hash: int64
+    tokens: list[int64]
+    # Neighbours in the line of unused blocks, or -1.
+    before: int64
+    after: int64
+
+
+class Sequence:
+    blocks: list[int64]
+    length: int64
+    hash: int64
+
+
+class Stats:
+    reused: int64
+    copied: int64
+    evicted: int64
+    stopped: int64
+
+
+class Pool:
+    blocks: list[Block]
+    # Finds a full block by its hash.
+    known: dict[int64, int64]
+    # Unused blocks, the one that has waited longest first.
+    first: int64
+    last: int64
+    unused: int64
+    stats: Stats
+
+    def add_unused(mut self, id: int64):
+        self.blocks[id].before = self.last
+        self.blocks[id].after = -1
+        if self.last >= 0:
+            self.blocks[self.last].after = id
+        else:
+            self.first = id
+        self.last = id
+        self.unused += 1
+
+    def remove_unused(mut self, id: int64):
+        before = self.blocks[id].before
+        after = self.blocks[id].after
+        if before >= 0:
+            self.blocks[before].after = after
+        else:
+            self.first = after
+        if after >= 0:
+            self.blocks[after].before = before
+        else:
+            self.last = before
+        self.unused -= 1
+
+    # Takes the block that has waited longest and forgets what it held.
+    def allocate(mut self) -> int64:
+        id = self.first
+        self.remove_unused(id)
+        hash = self.blocks[id].hash
+        if hash >= 0:
+            _ = self.known.remove(hash)
+            self.stats.evicted += 1
+        self.blocks[id].users = 1
+        self.blocks[id].hash = -1
+        self.blocks[id].tokens.clear()
+        return id
+
+    # Uses a block again that already holds the wanted tokens, or returns -1.
+    def reuse(mut self, hash: int64) -> int64:
+        match self.known.get(hash):
+            case Lookup.Found(id):
+                if self.blocks[id].users == 0:
+                    self.remove_unused(id)
+                self.blocks[id].users += 1
+                self.stats.reused += 1
+                return id
+            case Lookup.Missing:
+                return -1
+
+    def release(mut self, sequence: own Sequence):
+        # The end of an answer is the least likely part to be wanted again.
+        for id in reversed(sequence.blocks):
+            self.blocks[id].users -= 1
+            if self.blocks[id].users == 0:
+                self.add_unused(id)
+
+    # Adds one token. The caller makes sure that there is an unused block.
+    def append(mut self, sequence: mut Sequence, token: int64):
+        used = sequence.length % BLOCK_TOKENS
+        if used == 0:
+            sequence.blocks.append(self.allocate())
+        elif self.blocks[sequence.blocks[-1]].users > 1:
+            old = sequence.blocks[-1]
+            id = self.allocate()
+            tokens = self.blocks[old].tokens.copy()
+            self.blocks[id].tokens = tokens
+            self.blocks[old].users -= 1
+            sequence.blocks[-1] = id
+            self.stats.copied += 1
+        id = sequence.blocks[-1]
+        self.blocks[id].tokens.append(token)
+        sequence.length += 1
+        sequence.hash = next_hash(sequence.hash, token)
+        if used == BLOCK_TOKENS - 1 and sequence.hash not in self.known:
+            self.blocks[id].hash = sequence.hash
+            self.known[sequence.hash] = id
+
+    def start(mut self, prompt: list[int64]) -> Sequence:
+        mut sequence = Sequence(blocks=[], length=0, hash=7)
+        while sequence.length + BLOCK_TOKENS <= prompt.len():
+            mut hash = sequence.hash
+            for token in prompt[sequence.length:sequence.length + BLOCK_TOKENS]:
+                hash = next_hash(hash, token)
+            id = self.reuse(hash)
+            if id < 0:
+                break
+            sequence.blocks.append(id)
+            sequence.length += BLOCK_TOKENS
+            sequence.hash = hash
+        for i in range(sequence.length, prompt.len()):
+            self.append(sequence, prompt[i])
+        return sequence
+
+    # A second answer that shares every block with the first.
+    def fork(mut self, sequence: Sequence) -> Sequence:
+        for id in sequence.blocks:
+            self.blocks[id].users += 1
+        return Sequence(
+            blocks=sequence.blocks.copy(),
+            length=sequence.length,
+            hash=sequence.hash,
+        )
+
+
+def next_hash(hash: int64, token: int64) -> int64:
+    return (hash * 1000003 + token + 1) % 1000000000039
+
+
+def new_pool(count: int64) -> Pool:
+    mut pool = Pool(
+        blocks=[],
+        known={},
+        first=-1,
+        last=-1,
+        unused=0,
+        stats=Stats(reused=0, copied=0, evicted=0, stopped=0),
+    )
+    for id in range(count):
+        pool.blocks.append(Block(users=0, hash=-1, tokens=[], before=-1, after=-1))
+        pool.add_unused(id)
+    return pool
+
+
+def random_tokens(least: int64, spread: int64, rng: mut Rng) -> list[int64]:
+    return [rng.next() % 32000 for _ in range(least + rng.next() % spread)]
+
+
+# Stops answers until this many blocks are unused.
+def make_room(pool: mut Pool, live: mut list[Sequence], wanted: int64):
+    while pool.unused < wanted:
+        pool.release(live.pop(0))
+        pool.stats.stopped += 1
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    size = to_int(sys.args()[0])
+    actions = to_int(sys.args()[1])
+    mut rng = Rng(state=6601)
+    prefixes = [random_tokens(40, 300, rng) for _ in range(PREFIXES)]
+    mut pool = new_pool(size)
+    mut live: list[Sequence] = []
+    mut lengths = 0
+    for _ in range(actions):
+        action = rng.next() % 100
+        if live.len() == 0 or action < 12:
+            mut prompt = prefixes[rng.next() % (1 + rng.next() % PREFIXES)].copy()
+            prompt.extend(random_tokens(1, 100, rng))
+            make_room(pool, live, prompt.len() // BLOCK_TOKENS + 1)
+            live.append(pool.start(prompt))
+        elif action < 82:
+            make_room(pool, live, 4)
+            if live.len() > 0:
+                at = rng.next() % live.len()
+                for token in random_tokens(1, 32, rng):
+                    pool.append(live[at], token)
+        elif action < 90:
+            copy = pool.fork(live[rng.next() % live.len()])
+            live.append(copy)
+        else:
+            at = rng.next() % live.len()
+            sequence = live.pop(at)
+            lengths += sequence.length
+            pool.release(sequence)
+    mut checksum = 0
+    for sequence in live:
+        for id in sequence.blocks:
+            for token in pool.blocks[id].tokens:
+                checksum = (checksum * 31 + token) % 1000000007
+    view stats = pool.stats
+    print(
+        f"block_allocator blocks={size} actions={actions} reused={stats.reused} copied={stats.copied} evicted={stats.evicted} stopped={stats.stopped} live={live.len()} finished={lengths} checksum={checksum}"
+    )

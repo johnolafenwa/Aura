@@ -1,0 +1,256 @@
+# The commands of a script that look at a configuration, and at what it gives before any
+# training, SPEC.md section 13.
+import fs
+from arguments import Command
+from arguments import whole_number
+from checkpoints import checkpoint_files
+from checkpoints import list_steps
+from checkpoints import read_checkpoint
+from checkpoints import step_directory
+from dataset import open_dataset
+from evaluation import loss_and_gradients
+from faults import Fault
+from faults import stored
+from faults import usage
+from gradient_check import check_gradients
+from jsontext import join_numbers
+from loader import Batch
+from loader import Window
+from model import first_model
+from model import no_dropout
+from optimizer import is_decayed
+from optimizer import new_optimizer
+from optimizer import size_of
+from run_config import Config
+from run_config import load_config
+from run_log import first_difference
+from safetensors import tensor_bytes
+from schedule import rate_at
+from trainer import open_source
+
+
+public def is_inspection(name: str) -> bool:
+    return name in [
+        "config",
+        "parameters",
+        "rates",
+        "batches",
+        "tokens",
+        "weights",
+        "gradients",
+        "check",
+        "checkpoints",
+        "compare",
+    ]
+
+
+public def inspect(root: str, command: Command) -> Result[list[str], Fault]:
+    """Runs one of the commands above."""
+    match command.name:
+        case "config":
+            words = try command.fixed(1)
+            config = try load_config(f"{root}/{words[0]}")
+            mut lines = config.text.split("\n")
+            _ = lines.pop()
+            return Result.Ok(lines)
+        case "parameters":
+            words = try command.fixed(1)
+            return parameters(root, try load_config(f"{root}/{words[0]}"))
+        case "rates":
+            words = try command.fixed(2)
+            return rates(f"{root}/{words[0]}", words[1])
+        case "batches":
+            return batches(root, command)
+        case "tokens":
+            words = try command.fixed(1)
+            return tokens(root, try load_config(f"{root}/{words[0]}"))
+        case "weights":
+            words = try command.fixed(2)
+            return weights(root, words[0], f"{root}/{words[1]}")
+        case "gradients":
+            words = try command.fixed(2)
+            return gradients(root, words[0], f"{root}/{words[1]}")
+        case "check":
+            words = try command.fixed(1)
+            return check(root, try load_config(f"{root}/{words[0]}"))
+        case "checkpoints":
+            words = try command.fixed(1)
+            return checkpoints(root, words[0])
+        case "compare":
+            words = try command.fixed(2)
+            return Result.Ok([try compare(root, words[0], words[1])])
+        case _:
+            return Result.Err(usage())
+
+
+def parameters(root: str, config: Config) -> Result[list[str], Fault]:
+    dataset = try open_dataset(f"{root}/{config.data.path}")
+    model = first_model(config, dataset.vocabulary.size())
+    mut lines: list[str] = []
+    for spec in model.specs:
+        is_shrinking = is_decayed(spec.name, config.optimizer.undecayed)
+        group = "decayed" if is_shrinking else "undecayed"
+        lines.append(f"{spec.name} {join_numbers(spec.shape, "x")} {group}")
+    lines.append(f"parameters={model.parameter_count()}")
+    return Result.Ok(lines)
+
+
+def rates(path: str, text: str) -> Result[list[str], Fault]:
+    """The rates of some steps."""
+    mut steps: list[int64] = []
+    for word in text.split(","):
+        steps.append(try whole_number(word, 1, 1000000))
+    config = try load_config(path)
+    mut found: list[str] = []
+    for step in steps:
+        if step < 1 or step > config.schedule.steps:
+            return Result.Err(usage())
+        rate = rate_at(config.schedule, config.optimizer.rate, step)
+        found.append(f"{rate:.8f}")
+    return Result.Ok([" ".join(found)])
+
+
+def window_text(window: Window) -> str:
+    return f"{window.shard}:{window.place}"
+
+
+def batches(root: str, command: Command) -> Result[list[str], Fault]:
+    """The windows of some batches from a place in the data."""
+    given = try command.named(1, ["count", "epoch", "position"])
+    if command.has_text:
+        return Result.Err(usage())
+    count = try given.whole("count", 1, 1000)
+    epoch = try given.whole("epoch", 0, 1000000)
+    position = try given.whole("position", 0, 9999999999)
+    config = try load_config(f"{root}/{command.words[0]}")
+    mut loader = (try open_source(root, config)).loader
+    if not loader.move_to(epoch, position):
+        return Result.Err(usage())
+    mut lines: list[str] = []
+    for _ in range(count):
+        place = f"{loader.epoch}:{loader.position}"
+        batch = loader.next_batch(max(1, config.data.batch))
+        windows = " ".join([window_text(window) for window in batch.windows])
+        lines.append(f"{place} {windows}")
+    return Result.Ok(lines)
+
+
+def first_batch(root: str, config: Config) -> Result[Batch, Fault]:
+    mut loader = (try open_source(root, config)).loader
+    return Result.Ok(loader.next_batch(max(1, config.data.batch)))
+
+
+def tokens(root: str, config: Config) -> Result[list[str], Fault]:
+    """The windows of the first batch with all their tokens."""
+    batch = try first_batch(root, config)
+    context = config.model.context
+    mut lines: list[str] = []
+    for i in range(len(batch.windows)):
+        end = (i + 1) * context
+        mut window = batch.inputs[i * context:end]
+        window.append(batch.targets[end - 1])
+        lines.append(join_numbers(window, ","))
+    return Result.Ok(lines)
+
+
+def weights(root: str, name: str, target: str) -> Result[list[str], Fault]:
+    """Writes the first values of a model."""
+    config = try load_config(f"{root}/{name}")
+    source = try open_source(root, config)
+    model = first_model(config, source.dataset.vocabulary.size())
+    data = tensor_bytes(model.tensors(model.weights, ""), 0)
+    try stored(fs.write_bytes(target, data), target)
+    count = model.parameter_count()
+    return Result.Ok([f"tensors={len(model.weights)} parameters={count}"])
+
+
+def gradients(root: str, name: str, target: str) -> Result[list[str], Fault]:
+    """Writes the gradients of the first batch."""
+    config = try load_config(f"{root}/{name}")
+    mut source = try open_source(root, config)
+    model = first_model(config, source.dataset.vocabulary.size())
+    batch = source.loader.next_batch(max(1, config.data.batch))
+    mut dropout = no_dropout()
+    found = loss_and_gradients(model, batch, dropout, 1.0)
+    data = tensor_bytes(model.tensors(found.gradients, ""), 0)
+    try stored(fs.write_bytes(target, data), target)
+    norm = size_of(found.gradients)
+    return Result.Ok([f"loss={found.loss:.3f} norm={norm:.3f}"])
+
+
+def check(root: str, config: Config) -> Result[list[str], Fault]:
+    """Compares gradients with differences of the loss."""
+    mut source = try open_source(root, config)
+    mut model = first_model(config, source.dataset.vocabulary.size())
+    batch = source.loader.next_batch(max(1, config.data.batch))
+    found = check_gradients(model, batch)
+    return Result.Ok([f"checked={found.count} good={found.good}"])
+
+
+# Runs that are not open.
+
+
+def checkpoints(root: str, name: str) -> Result[list[str], Fault]:
+    """Which checkpoints of a run can be read."""
+    run = f"{root}/{name}"
+    config = try load_config(f"{run}/config.toml")
+    dataset = try open_dataset(f"{root}/{config.data.path}")
+    model = first_model(config, dataset.vocabulary.size())
+    optimizer = new_optimizer(model, config.optimizer)
+    mut lines: list[str] = []
+    for step in try list_steps(run):
+        match read_checkpoint(run, step, model, optimizer):
+            case Result.Ok(_):
+                lines.append(f"step={step} good")
+            case Result.Err(reason):
+                lines.append(f"step={step} {reason.detail}")
+    if lines.is_empty():
+        lines.append("none")
+    return Result.Ok(lines)
+
+
+def newest(run: str) -> Result[int64, Fault]:
+    """The step of the newest checkpoint, or -1."""
+    steps = try list_steps(run)
+    return Result.Ok(-1 if steps.is_empty() else steps[-1])
+
+
+public def compare(root: str, left: str, right: str) -> Result[str, Fault]:
+    """Finds the first difference between two runs."""
+    ours = f"{root}/{left}"
+    theirs = f"{root}/{right}"
+    config = try load_config(f"{ours}/config.toml")
+    if not (try is_same_file(ours, theirs, "config.toml")):
+        return Result.Ok("different: config")
+    # Opening the data finds out whether the first run can still be used.
+    _ = try open_dataset(f"{root}/{config.data.path}")
+    our_log = f"{ours}/log.jsonl"
+    their_log = f"{theirs}/log.jsonl"
+    line = first_difference(
+        try stored(fs.read_to_string(our_log), our_log),
+        try stored(fs.read_to_string(their_log), their_log),
+    )
+    if line > 0:
+        return Result.Ok(f"different: log line {line}")
+    step = try newest(ours)
+    if step != try newest(theirs):
+        return Result.Ok("different: step")
+    if step >= 0:
+        for file in checkpoint_files():
+            if not (
+                try is_same_file(
+                    step_directory(ours, step),
+                    step_directory(theirs, step),
+                    file,
+                )
+            ):
+                return Result.Ok(f"different: {file}")
+    return Result.Ok(f"same step={max(0, step)}")
+
+
+def is_same_file(left: str, right: str, name: str) -> Result[bool, Fault]:
+    """Whether two directories have the same bytes under a name."""
+    ours = f"{left}/{name}"
+    theirs = f"{right}/{name}"
+    first = try stored(fs.read_bytes(ours), ours)
+    return Result.Ok(first == try stored(fs.read_bytes(theirs), theirs))

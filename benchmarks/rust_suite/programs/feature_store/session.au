@@ -1,0 +1,319 @@
+# Runs the commands of a script on a store, SPEC.md section 12.
+import fs
+from checking import Change
+from checking import accept
+from commands import Command
+from commands import Name
+from commands import needs_store
+from commands import parse_command
+from drift import drift
+from faults import Fault
+from faults import Trouble
+from faults import fault
+from faults import fault_text
+from faults import stored
+from ingestion import KnownKeys
+from ingestion import ingest
+from ingestion import no_keys
+from journal import commit
+from journal import open_store
+from journal import write_checkpoint
+from lineage import lineage
+from listing import check_files
+from listing import list_files
+from listing import list_store
+from listing import show_online
+from listing import show_rows
+from offline import backfill
+from offline import compact
+from offline import compute
+from online import materialize
+from parser import parse_definitions
+from printing import entity_text
+from printing import service_text
+from printing import source_text
+from printing import view_text
+from records import Record
+from registry import Registry
+from registry import new_registry
+from serving import serve
+from state import State
+from state import new_state
+from training import make_training_set
+
+
+public class Session:
+    """A directory with a store, and what is known of it."""
+    directory: str
+    root: str
+    public state: State
+    # For each source the keys of its events.
+    keys: list[KnownKeys]
+    # Why the store is not open, when it is not.
+    closed: list[Fault]
+    # The rows of the last training set, for the benchmark's result line.
+    public trained: int64
+
+    def path(self, file: str) -> str:
+        return f"{self.directory}/{file}"
+
+    public def open(mut self) -> Result[str, Fault]:
+        """Opens the store again, as after a crash."""
+        self.keys = []
+        match own open_store(self.root):
+            case Result.Ok(found):
+                self.closed = []
+                records = found.records
+                counts = f"records={records} dropped={found.dropped} removed={found.removed}"
+                self.state = found.state
+                return Result.Ok(f"{counts}\n")
+            case Result.Err(found):
+                self.closed = [fault(found.trouble)]
+                self.state = new_state()
+                return Result.Err(found)
+
+    public def run_script(mut self, text: str) -> str:
+        """The output of every command in a row. One that fails prints its
+        error, and the others still run."""
+        mut output: list[str] = []
+        for whole_line in text.split("\n"):
+            line = trimmed(whole_line)
+            if line == "" or line.starts_with("#"):
+                continue
+            output.append(f"> {line}\n")
+            match own self.run_line(line):
+                case Result.Ok(printed):
+                    output.append(printed)
+                case Result.Err(found):
+                    output.append(f"error: {fault_text(found)}\n")
+        return "".join(output)
+
+    def run_line(mut self, line: str) -> Result[str, Fault]:
+        command = try parse_command(line)
+        if needs_store(command):
+            for reason in self.closed:
+                return Result.Err(fault(reason.trouble))
+        return self.run(command)
+
+    def run(mut self, command: Command) -> Result[str, Fault]:
+        match command:
+            case Command.Apply(file):
+                return self.apply_file(file)
+            case Command.Ingest(source, file):
+                return self.ingest_file(source, file)
+            case Command.Compute(name, time):
+                at = try self.view_at(name)
+                return line_of(compute(self.state, self.root, at, time))
+            case Command.Backfill(name, time):
+                at = try self.view_at(name)
+                start = min(max(time, 0), 1000000000000)
+                return line_of(backfill(self.state, self.root, at, start))
+            case Command.Compact(name):
+                at = try self.view_at(name)
+                return line_of(compact(self.state, self.root, at))
+            case Command.Materialize(name):
+                at = try self.view_at(name)
+                return line_of(materialize(self.state, self.root, at))
+            case Command.Training(service, requests, target):
+                at = try self.service_at(service)
+                from_path = self.path(requests)
+                to_path = self.path(target)
+                made = try make_training_set(
+                    self.state,
+                    self.root,
+                    at,
+                    from_path,
+                    to_path,
+                )
+                self.trained = made.rows
+                return Result.Ok(f"{made.text}\n")
+            case Command.Serve(service, requests, target, batch):
+                at = try self.service_at(service)
+                from_path = self.path(requests)
+                to_path = self.path(target)
+                size = min(max(batch, 1), 10000)
+                return line_of(
+                    serve(self.state, self.root, at, from_path, to_path, size)
+                )
+            case Command.Drift(service, file):
+                at = try self.service_at(service)
+                return drift(self.state, self.root, at, self.path(f"{file}.col"))
+            case Command.Show(name, key):
+                at = try self.view_at(name)
+                return show_rows(self.state, self.root, at, key)
+            case Command.Online(name, key):
+                at = try self.view_at(name)
+                return show_online(self.state, self.root, at, key)
+            case Command.Lineage(owner, name):
+                return lineage(self.state.registry, owner.name, owner.version, name)
+            case Command.Describe(kind, name):
+                return described(self.state.registry, kind, name)
+            case Command.List:
+                return list_store(self.state)
+            case Command.Checkpoint:
+                size = try write_checkpoint(self.state, self.root)
+                return Result.Ok(f"bytes={size}\n")
+            case Command.Reopen:
+                return self.open()
+            case Command.Check:
+                return Result.Ok(check_files(self.state, self.root))
+            case Command.Files:
+                return list_files(self.root)
+            case Command.Print(file):
+                text = try stored(fs.read_to_string(self.path(file)))
+                return Result.Ok(text if text.ends_with("\n") else f"{text}\n")
+            case Command.Cut(file, count):
+                return cut(self.path(file), count)
+            case Command.Flip(file, place):
+                return flip(self.path(file), place)
+
+    def view_at(self, name: Name) -> Result[int64, Fault]:
+        ensures match result:
+            case Result.Ok(at): 0 <= at and at < len(self.state.registry.views)
+            case Result.Err(_): true
+        at = self.state.registry.view_place(name.name, name.version)
+        if at < 0:
+            return Result.Err(fault(Trouble.Unknown))
+        return Result.Ok(at)
+
+    def service_at(self, name: str) -> Result[int64, Fault]:
+        ensures match result:
+            case Result.Ok(at): 0 <= at and at < len(self.state.registry.services)
+            case Result.Err(_): true
+        at = self.state.registry.service_place(name)
+        if at < 0:
+            return Result.Err(fault(Trouble.Unknown))
+        return Result.Ok(at)
+
+    def apply_file(mut self, file: str) -> Result[str, Fault]:
+        """Takes the definitions of a file, all of them or none."""
+        text = try stored(fs.read_to_string(self.path(file)))
+        given = try parse_definitions(text)
+        # They are tried on a copy of the registry first.
+        mut trial = try copied_registry(self.state.registry)
+        mut lines = ""
+        mut texts: list[str] = []
+        for definition in own given:
+            accepted = try accept(trial, definition)
+            how = match accepted.change:
+                case Change.New: "new"
+                case Change.Changed: "changed"
+                case Change.Unchanged: "unchanged"
+            lines += f"{accepted.label} {how}\n"
+            if accepted.change != Change.Unchanged:
+                texts.append(accepted.text.clone())
+        if not texts.is_empty():
+            try commit(self.state, self.root, Record.Define(texts))
+        return Result.Ok(lines)
+
+    def ingest_file(mut self, source: str, file: str) -> Result[str, Fault]:
+        at = self.state.registry.source_place(source)
+        if at < 0:
+            return Result.Err(fault(Trouble.Unknown))
+        while len(self.keys) <= at:
+            self.keys.append(no_keys())
+        path = self.path(file)
+        match own ingest(self.state, self.keys[at], at, self.root, path, file):
+            case Result.Ok(text):
+                return Result.Ok(f"{text}\n")
+            case Result.Err(found):
+                # The keys may be those of events that were not stored.
+                self.keys[at] = no_keys()
+                return Result.Err(found)
+
+
+public def new_session(directory: str) -> Session:
+    """A session on the store in a directory. When it can't be opened, each
+    command that needs it says so."""
+    mut session = Session(
+        directory=directory.clone(),
+        root=f"{directory}/store",
+        state=new_state(),
+        keys=[],
+        closed=[],
+        trained=0,
+    )
+    match session.open():
+        case Result.Ok(_) | Result.Err(_):
+            pass
+    return session
+
+
+def line_of(result: own Result[str, Fault]) -> Result[str, Fault]:
+    """The one line that a command prints."""
+    return Result.Ok(f"{try result}\n")
+
+
+def trimmed(line: str) -> str:
+    """A line without the space, tabs and carriage returns at its ends."""
+    mut bytes = line.to_bytes()
+    mut start = 0
+    mut end = len(bytes)
+    while start < end and is_space(bytes[start]):
+        invariant 0 <= start and start <= end and end <= len(bytes)
+        start += 1
+    while end > start and is_space(bytes[end - 1]):
+        invariant 0 <= start and start <= end and end <= len(bytes)
+        end -= 1
+    match own str.from_bytes(bytes[start:end]):
+        case Result.Ok(text):
+            return text
+        case Result.Err(_):
+            return line.clone()
+
+
+def is_space(byte: uint8) -> bool:
+    return byte == 32 or byte == 9 or byte == 13
+
+
+def copied_registry(registry: Registry) -> Result[Registry, Fault]:
+    """A registry with the same definitions, made from their texts."""
+    mut found = new_registry()
+    for text in registry.texts():
+        for definition in own try parse_definitions(text):
+            try found.install(definition)
+    return Result.Ok(found)
+
+
+def described(registry: Registry, kind: str, name: Name) -> Result[str, Fault]:
+    """The canonical text of a definition."""
+    match kind:
+        case "entity":
+            for entity in registry.entities:
+                if entity.name == name.name:
+                    return Result.Ok(f"{entity_text(entity)}\n")
+        case "source":
+            at = registry.source_place(name.name)
+            if at >= 0:
+                return Result.Ok(f"{source_text(registry.sources[at])}\n")
+        case "view":
+            at = registry.view_place(name.name, name.version)
+            if at >= 0:
+                return Result.Ok(f"{view_text(registry.views[at].view)}\n")
+        case _:
+            at = registry.service_place(name.name)
+            if at >= 0:
+                return Result.Ok(f"{service_text(registry.services[at])}\n")
+    return Result.Err(fault(Trouble.Unknown))
+
+
+# Damage, for tests.
+
+
+def cut(path: str, count: int64) -> Result[str, Fault]:
+    """Drops the last bytes of a file, as a crash may do."""
+    data = try stored(fs.read_bytes(path))
+    size = max(len(data) - count, 0)
+    try stored(fs.write_bytes(path, data[0:min(size, len(data))]))
+    return Result.Ok(f"bytes={size}\n")
+
+
+def flip(path: str, place: int64) -> Result[str, Fault]:
+    """Inverts one byte of a file."""
+    mut data = try stored(fs.read_bytes(path))
+    if place < 0 or place >= len(data):
+        return Result.Err(fault(Trouble.Usage))
+    byte = data[place]
+    data[place] = 255 - byte
+    try stored(fs.write_bytes(path, data))
+    return Result.Ok("flipped\n")

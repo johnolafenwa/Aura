@@ -1,0 +1,225 @@
+# Parser for the history selection language. A comparison without a
+# left operand or a complete value is an error, even on empty history.
+import names
+
+
+public enum Measure:
+    Id
+    Files
+    Added
+    Removed
+
+
+public enum Comparison:
+    Equal
+    Less
+    Greater
+
+
+public class Numeric:
+    public field: Measure
+    public relation: Comparison
+    public value: int64
+
+
+public enum Test:
+    All
+    Merge
+    Tip
+    Tagged
+    Message(value: str)
+    Path(value: str)
+    Contains(value: str)
+    Compare(condition: Numeric)
+
+
+public enum Predicate:
+    Atom(test: Test)
+    Not(inner: indirect Predicate)
+    And(terms: indirect Pair)
+    Or(terms: indirect Pair)
+
+
+public class Pair:
+    public left: Predicate
+    public right: Predicate
+
+
+def measure(field: str) -> Result[Measure, str]:
+    match field:
+        case "id":
+            return Result.Ok(Measure.Id)
+        case "files":
+            return Result.Ok(Measure.Files)
+        case "added":
+            return Result.Ok(Measure.Added)
+        case "removed":
+            return Result.Ok(Measure.Removed)
+        case _:
+            return Result.Err("filter")
+
+
+def relation(op: str) -> Result[Comparison, str]:
+    match op:
+        case "=":
+            return Result.Ok(Comparison.Equal)
+        case "<":
+            return Result.Ok(Comparison.Less)
+        case ">":
+            return Result.Ok(Comparison.Greater)
+        case _:
+            return Result.Err("filter")
+
+
+def text(field: str, op: str, value: str) -> Result[Test, str]:
+    if op != "=":
+        return Result.Err("filter")
+    if field == "path":
+        if not names.path(value):
+            return Result.Err("filter")
+        return Result.Ok(Test.Path(value.clone()))
+    if not names.word(value):
+        return Result.Err("filter")
+    if field == "message":
+        return Result.Ok(Test.Message(value.clone()))
+    if field == "contains":
+        return Result.Ok(Test.Contains(value.clone()))
+    return Result.Err("filter")
+
+
+def numeric(field: str, op: str, token: str) -> Result[Test, str]:
+    kind = try measure(field)
+    compare = try relation(op)
+    value = names.natural(token)
+    if value < 0:
+        return Result.Err("filter")
+    number = Numeric(field=kind, relation=compare, value=value)
+    return Result.Ok(Test.Compare(number))
+
+
+def symbol(byte: uint8) -> bool:
+    match byte:
+        case 33:
+            return true
+        case 38:
+            return true
+        case 40:
+            return true
+        case 41:
+            return true
+        case 43:
+            return true
+        case 60:
+            return true
+        case 61:
+            return true
+        case 62:
+            return true
+        case _:
+            return false
+
+
+def token(data: list[uint8], start: int64, end: int64) -> Result[str, str]:
+    if start < 0 or start >= end or end > data.len():
+        return Result.Err("filter")
+    match own str.from_bytes(data[start:end]):
+        case Result.Ok(value):
+            return Result.Ok(value)
+        case Result.Err(_):
+            return Result.Err("filter")
+
+
+def scan(filter_text: str) -> Result[list[str], str]:
+    data = filter_text.to_bytes()
+    mut items: list[str] = []
+    mut start = 0
+    for pos in range(len(data)):
+        if symbol(data[pos]):
+            if pos > start:
+                name = try token(data, start, pos)
+                items.append(name)
+            op = try token(data, pos, pos + 1)
+            items.append(op)
+            start = pos + 1
+    if start < data.len():
+        last = try token(data, start, data.len())
+        items.append(last)
+    return Result.Ok(items)
+
+
+class Parser:
+    items: list[str]
+    next: int64
+
+    def accept(mut self, token: str) -> bool:
+        if self.next >= self.items.len():
+            return false
+        if self.items[self.next] != token:
+            return false
+        self.next += 1
+        return true
+
+    def consume(mut self) -> Result[str, str]:
+        if self.next >= self.items.len():
+            return Result.Err("filter")
+        value = self.items[self.next].clone()
+        self.next += 1
+        return Result.Ok(value)
+
+    def test(mut self) -> Result[Test, str]:
+        name = try self.consume()
+        match name:
+            case "all":
+                return Result.Ok(Test.All)
+            case "merge":
+                return Result.Ok(Test.Merge)
+            case "tip":
+                return Result.Ok(Test.Tip)
+            case "tagged":
+                return Result.Ok(Test.Tagged)
+            case _:
+                op = try self.consume()
+                value = try self.consume()
+                if name == "path" or name == "message" or name == "contains":
+                    return text(name, op, value)
+                return numeric(name, op, value)
+
+    def factor(mut self) -> Result[Predicate, str]:
+        if self.accept("!"):
+            inner = try self.factor()
+            return Result.Ok(Predicate.Not(inner))
+        if self.accept("("):
+            grouped = try self.filter()
+            if not self.accept(")"):
+                return Result.Err("filter")
+            return Result.Ok(grouped)
+        test = try self.test()
+        return Result.Ok(Predicate.Atom(test))
+
+    def term(mut self) -> Result[Predicate, str]:
+        mut left = try self.factor()
+        while self.accept("&"):
+            right = try self.factor()
+            pair = Pair(left=left, right=right)
+            left = Predicate.And(pair)
+        return Result.Ok(left)
+
+    def filter(mut self) -> Result[Predicate, str]:
+        mut left = try self.term()
+        while self.accept("+"):
+            right = try self.term()
+            pair = Pair(left=left, right=right)
+            left = Predicate.Or(pair)
+        return Result.Ok(left)
+
+    def parse(mut self) -> Result[Predicate, str]:
+        expression = try self.filter()
+        if self.next != self.items.len():
+            return Result.Err("filter")
+        return Result.Ok(expression)
+
+
+public def parse(filter_text: str) -> Result[Predicate, str]:
+    items = try scan(filter_text)
+    mut parser = Parser(items=items, next=0)
+    return parser.parse()

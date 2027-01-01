@@ -1,0 +1,472 @@
+# Tokens to statements, SPEC.md section 4. Each method reads one rule of the
+# language and leaves the reader at the token after it.
+import expressions
+from expressions import ExprParser
+from faults import Fault
+from reader import new_reader
+from runs import FAILED
+from runs import FINISHED
+from runs import KILLED
+from syntax import Axis
+from syntax import ChartOptions
+from syntax import ChartRequest
+from syntax import Expr
+from syntax import Halving
+from syntax import Item
+from syntax import Method
+from syntax import NamedParameter
+from syntax import NamedText
+from syntax import NamedUnits
+from syntax import NewArtefact
+from syntax import NewRun
+from syntax import Query
+from syntax import ReportRequest
+from syntax import Smoothing
+from syntax import Sorting
+from syntax import Spread
+from syntax import Statement
+from syntax import SweepPlan
+from syntax import Wanted
+from tokens import Kind
+from tokens import Token
+from units import LIMIT
+from units import NAN
+from units import UNIT
+from units import real_of
+
+MOST_TRIALS: int64 = 100000
+LARGEST_SEED: int64 = 2147483646
+public POINTS: int64 = 200
+public WIDTH: int64 = 640
+public HEIGHT: int64 = 400
+
+
+class Parser:
+    # Reads expressions, and has the tokens.
+    rules: ExprParser
+
+    # Parts that several statements have.
+
+    def condition(mut self) -> Result[Expr | None, Fault]:
+        """`where ...`, if it is there."""
+        if not self.rules.input.accept_word("where"):
+            return Result.Ok(None)
+        return Result.Ok(try self.rules.expr())
+
+    def time(mut self) -> Result[int64 | None, Fault]:
+        """`at ...`, if it is there."""
+        if not self.rules.input.accept_word("at"):
+            return Result.Ok(None)
+        return Result.Ok(try self.rules.input.whole())
+
+    def title(mut self) -> Result[str | None, Fault]:
+        if not self.rules.input.accept_word("title"):
+            return Result.Ok(None)
+        return Result.Ok(try self.rules.input.text())
+
+    def names(mut self) -> Result[list[str], Fault]:
+        """One or more names with commas between them."""
+        mut found: list[str] = []
+        while true:
+            found.append(try self.rules.input.name())
+            if not self.rules.input.accept(Kind.Comma):
+                return Result.Ok(found)
+
+    def smoothing(mut self) -> Result[Smoothing, Fault]:
+        """`smooth ...`, if it is there."""
+        if not self.rules.input.accept_word("smooth"):
+            return Result.Ok(Smoothing.Nothing)
+        if self.rules.input.accept_word("ema"):
+            weight = (try self.rules.input.number()).units
+            if weight == NAN or weight >= UNIT:
+                return Result.Err(Fault.Range)
+            return Result.Ok(Smoothing.Exponential(real_of(weight)))
+        if self.rules.input.accept_word("mean"):
+            return Result.Ok(Smoothing.Mean(try self.rules.input.between(1, 10000)))
+        try self.rules.input.expect_word("median")
+        return Result.Ok(Smoothing.Median(try self.rules.input.between(1, 10000)))
+
+    def points(mut self) -> Result[int64 | None, Fault]:
+        """`points ...`, if it is there."""
+        if not self.rules.input.accept_word("points"):
+            return Result.Ok(None)
+        return Result.Ok(try self.rules.input.between(3, 100000))
+
+    # Changes of runs.
+
+    def start(mut self) -> Result[Statement, Fault]:
+        project = try self.rules.input.name()
+        name = try self.rules.input.text()
+        mut parent: int64 | None = None
+        if self.rules.input.accept_word("in"):
+            parent = try self.rules.input.whole()
+        time = try self.time()
+        run = NewRun(project=project, name=name, parent=parent, time=time)
+        return Result.Ok(Statement.Start(run))
+
+    def assignments(mut self) -> Result[Statement, Fault]:
+        """`set`."""
+        run = try self.rules.input.whole()
+        if self.rules.input.accept_word("param"):
+            return Result.Ok(Statement.SetParameters(run, try self.parameters()))
+        try self.rules.input.expect_word("tag")
+        mut values: list[NamedText] = []
+        while true:
+            name = try self.rules.input.name()
+            try self.rules.input.expect(Kind.Assign)
+            values.append(NamedText(name=name, text=try self.rules.input.text()))
+            if not self.rules.input.accept(Kind.Comma):
+                return Result.Ok(Statement.SetTags(run, values))
+
+    def parameters(mut self) -> Result[list[NamedParameter], Fault]:
+        mut values: list[NamedParameter] = []
+        while true:
+            name = try self.rules.input.name()
+            try self.rules.input.expect(Kind.Assign)
+            value = try self.rules.input.literal()
+            values.append(NamedParameter(name=name, value=value))
+            if not self.rules.input.accept(Kind.Comma):
+                return Result.Ok(values)
+
+    def log(mut self) -> Result[Statement, Fault]:
+        run = try self.rules.input.whole()
+        try self.rules.input.expect_word("step")
+        step = try self.rules.input.whole()
+        mut values: list[NamedUnits] = []
+        while true:
+            name = try self.rules.input.name()
+            try self.rules.input.expect(Kind.Assign)
+            mut units = NAN
+            if not self.rules.input.accept_word("nan"):
+                units = try self.rules.input.units()
+            values.append(NamedUnits(name=name, units=units))
+            if not self.rules.input.accept(Kind.Comma):
+                return Result.Ok(Statement.Log(run, step, values))
+
+    def finish(mut self) -> Result[Statement, Fault]:
+        run = try self.rules.input.whole()
+        mut state = FINISHED
+        if self.rules.input.accept_word("failed"):
+            state = FAILED
+        elif self.rules.input.accept_word("killed"):
+            state = KILLED
+        return Result.Ok(Statement.Finish(run, state, try self.time()))
+
+    # Artefacts.
+
+    def artefact(mut self) -> Result[Statement, Fault]:
+        run = try self.rules.input.whole()
+        name = try self.rules.input.text()
+        is_file = self.rules.input.accept_word("from")
+        if not is_file:
+            try self.rules.input.expect_word("text")
+        text = try self.rules.input.text()
+        made = NewArtefact(run=run, name=name, is_file=is_file, text=text)
+        return Result.Ok(Statement.Artefact(made))
+
+    def fetch(mut self) -> Result[Statement, Fault]:
+        run = try self.rules.input.whole()
+        name = try self.rules.input.text()
+        mut version: int64 | None = None
+        if self.rules.input.accept_word("version"):
+            version = try self.rules.input.between(1, LIMIT)
+        try self.rules.input.expect_word("to")
+        file = try self.rules.input.text()
+        wanted = Wanted(run=run, name=name, version=version, file=file)
+        return Result.Ok(Statement.Fetch(wanted))
+
+    # Queries.
+
+    def items(mut self) -> Result[list[Item], Fault]:
+        mut found: list[Item] = []
+        while true:
+            expr = try self.rules.expr()
+            mut alias: str | None = None
+            if self.rules.input.accept_word("as"):
+                alias = try self.rules.input.name()
+            found.append(Item(expr=expr, alias=alias))
+            if not self.rules.input.accept(Kind.Comma):
+                return Result.Ok(found)
+
+    def order(mut self) -> Result[list[Sorting], Fault]:
+        mut found: list[Sorting] = []
+        while true:
+            expr = try self.rules.expr()
+            descending = self.rules.input.accept_word("desc")
+            found.append(Sorting(expr=expr, descending=descending))
+            if not self.rules.input.accept(Kind.Comma):
+                return Result.Ok(found)
+
+    def runs(mut self) -> Result[Statement, Fault]:
+        project = try self.rules.input.name()
+        condition = try self.condition()
+        mut keys: list[Item] = []
+        if self.rules.input.accept_word("group"):
+            keys = try self.items()
+        mut items: list[Item] = []
+        if self.rules.input.accept_word("select"):
+            items = try self.items()
+        mut order: list[Sorting] = []
+        if self.rules.input.accept_word("order"):
+            order = try self.order()
+        mut limit: int64 | None = None
+        mut offset = 0
+        if self.rules.input.accept_word("limit"):
+            limit = try self.rules.input.whole()
+            if self.rules.input.accept_word("offset"):
+                offset = try self.rules.input.whole()
+        return Result.Ok(
+            Statement.Runs(
+                Query(
+                    project=project,
+                    condition=condition,
+                    keys=keys,
+                    items=items,
+                    order=order,
+                    limit=limit,
+                    offset=offset,
+                )
+            )
+        )
+
+    def count(mut self) -> Result[Statement, Fault]:
+        project = try self.rules.input.name()
+        return Result.Ok(Statement.Count(project, try self.condition()))
+
+    def compare(mut self) -> Result[Statement, Fault]:
+        mut runs: list[int64] = []
+        while true:
+            runs.append(try self.rules.input.whole())
+            if not self.rules.input.accept(Kind.Comma):
+                break
+        mut metrics: list[str] | None = None
+        if self.rules.input.accept_word("metrics"):
+            metrics = try self.names()
+        return Result.Ok(Statement.Compare(runs, metrics))
+
+    def importance(mut self) -> Result[Statement, Fault]:
+        project = try self.rules.input.name()
+        try self.rules.input.expect_word("of")
+        measure = try self.rules.measure()
+        condition = try self.condition()
+        return Result.Ok(Statement.Importance(project, measure, condition))
+
+    # Series, charts, reports and files.
+
+    def series(mut self) -> Result[Statement, Fault]:
+        run = try self.rules.input.whole()
+        metric = try self.rules.input.name()
+        smoothing = try self.smoothing()
+        return Result.Ok(Statement.Series(run, metric, smoothing, try self.points()))
+
+    def chart(mut self) -> Result[Statement, Fault]:
+        project = try self.rules.input.name()
+        try self.rules.input.expect_word("metric")
+        metric = try self.rules.input.name()
+        try self.rules.input.expect_word("to")
+        file = try self.rules.input.text()
+        options = try self.chart_options()
+        return Result.Ok(
+            Statement.Chart(
+                ChartRequest(project=project, metric=metric, file=file, options=options)
+            )
+        )
+
+    def chart_options(mut self) -> Result[ChartOptions, Fault]:
+        mut options = plain_chart()
+        options.condition = try self.condition()
+        if self.rules.input.accept_word("band"):
+            options.band = try self.rules.expr()
+        options.smoothing = try self.smoothing()
+        points = try self.points()
+        if points is not None:
+            options.points = points
+        options.is_log = self.rules.input.accept_word("log")
+        if self.rules.input.accept_word("size"):
+            options.width = try self.rules.input.between(300, 10000)
+            options.height = try self.rules.input.between(300, 10000)
+        options.title = try self.title()
+        return Result.Ok(options)
+
+    def report(mut self) -> Result[Statement, Fault]:
+        project = try self.rules.input.name()
+        try self.rules.input.expect_word("to")
+        mut request = ReportRequest(
+            project=project,
+            file=try self.rules.input.text(),
+            title=None,
+            measure=None,
+        )
+        request.title = try self.title()
+        if self.rules.input.accept_word("by"):
+            request.measure = try self.rules.measure()
+        return Result.Ok(Statement.Report(request))
+
+    def export(mut self) -> Result[Statement, Fault]:
+        project = try self.rules.input.name()
+        try self.rules.input.expect_word("to")
+        file = try self.rules.input.text()
+        return Result.Ok(Statement.Export(project, file, try self.condition()))
+
+    def import_file(mut self) -> Result[Statement, Fault]:
+        file = try self.rules.input.text()
+        try self.rules.input.expect_word("into")
+        return Result.Ok(Statement.Import(file, try self.rules.input.name()))
+
+    # Sweeps.
+
+    def sweep(mut self) -> Result[Statement, Fault]:
+        name = try self.rules.input.name()
+        try self.rules.input.expect_word("on")
+        project = try self.rules.input.name()
+        method = try self.method()
+        try self.rules.input.expect_word("over")
+        mut axes: list[Axis] = []
+        while true:
+            axes.append(try self.axis())
+            if not self.rules.input.accept(Kind.Comma):
+                break
+        plan = SweepPlan(name=name, project=project, method=method, axes=axes)
+        return Result.Ok(Statement.Sweep(plan))
+
+    def method(mut self) -> Result[Method, Fault]:
+        if self.rules.input.accept_word("grid"):
+            return Result.Ok(Method.Grid)
+        is_random = self.rules.input.accept_word("random")
+        if not is_random:
+            try self.rules.input.expect_word("halving")
+        count = try self.rules.input.between(1, MOST_TRIALS)
+        try self.rules.input.expect_word("seed")
+        seed = try self.rules.input.between(1, LARGEST_SEED)
+        if is_random:
+            return Result.Ok(Method.Random(count, seed))
+        try self.rules.input.expect_word("rounds")
+        rounds = try self.rules.input.between(1, 20)
+        try self.rules.input.expect_word("keep")
+        keep = try self.rules.input.between(2, 100)
+        try self.rules.input.expect_word("by")
+        measure = try self.rules.measure()
+        highest = self.rules.input.accept_word("highest")
+        halving = Halving(rounds=rounds, keep=keep, measure=measure, highest=highest)
+        return Result.Ok(Method.Halving(count, seed, halving))
+
+    def axis(mut self) -> Result[Axis, Fault]:
+        name = try self.rules.input.name()
+        if self.rules.input.accept_word("in"):
+            values = try self.rules.input.literals()
+            return Result.Ok(Axis(name=name, spread=Spread.Choice(values)))
+        try self.rules.input.expect_word("from")
+        low = try self.rules.input.units()
+        try self.rules.input.expect_word("to")
+        high = try self.rules.input.units()
+        if self.rules.input.accept_word("log"):
+            return Result.Ok(Axis(name=name, spread=Spread.Log(low, high)))
+        if self.rules.input.accept_word("whole"):
+            return Result.Ok(Axis(name=name, spread=Spread.Whole(low, high)))
+        return Result.Ok(Axis(name=name, spread=Spread.Plain(low, high)))
+
+    # Statements.
+
+    def statement(mut self) -> Result[Statement, Fault]:
+        word = try self.rules.input.name()
+        match word:
+            case "project":
+                return Result.Ok(Statement.Project(try self.rules.input.name()))
+            case "start":
+                return self.start()
+            case "set":
+                return self.assignments()
+            case "log":
+                return self.log()
+            case "finish":
+                return self.finish()
+            case "delete":
+                return Result.Ok(Statement.Delete(try self.rules.input.whole()))
+            case "artefact":
+                return self.artefact()
+            case "fetch":
+                return self.fetch()
+            case "artefacts":
+                return Result.Ok(Statement.Artefacts(try self.rules.input.whole()))
+            case "show":
+                return Result.Ok(Statement.Show(try self.rules.input.whole()))
+            case "tree":
+                return Result.Ok(Statement.Tree(try self.rules.input.name()))
+            case "sweep":
+                return self.sweep()
+            case "trial":
+                name = try self.rules.input.name()
+                return Result.Ok(Statement.Trial(name, try self.time()))
+            case "advance":
+                return Result.Ok(Statement.Advance(try self.rules.input.name()))
+            case "trials":
+                return Result.Ok(Statement.Trials(try self.rules.input.name()))
+            case _:
+                return self.question(word)
+
+    def question(mut self, word: str) -> Result[Statement, Fault]:
+        """The statements that change no runs."""
+        match word:
+            case "runs":
+                return self.runs()
+            case "count":
+                return self.count()
+            case "compare":
+                return self.compare()
+            case "importance":
+                return self.importance()
+            case "series":
+                return self.series()
+            case "chart":
+                return self.chart()
+            case "report":
+                return self.report()
+            case "export":
+                return self.export()
+            case "import":
+                return self.import_file()
+            case _:
+                return self.upkeep(word)
+
+    def upkeep(mut self, word: str) -> Result[Statement, Fault]:
+        """The statements that look after a store."""
+        match word:
+            case "status":
+                return Result.Ok(Statement.Status)
+            case "checkpoint":
+                return Result.Ok(Statement.Checkpoint)
+            case "compact":
+                return Result.Ok(Statement.Compact)
+            case "gc":
+                return Result.Ok(Statement.Collect)
+            case "reopen":
+                return Result.Ok(Statement.Reopen)
+            case "tear":
+                return Result.Ok(Statement.Tear(try self.rules.input.whole()))
+            case "damage":
+                file = try self.rules.input.text()
+                return Result.Ok(Statement.Damage(file, try self.rules.input.whole()))
+            case _:
+                return Result.Err(Fault.Syntax)
+
+
+public def plain_chart() -> ChartOptions:
+    """A chart without any options."""
+    return ChartOptions(
+        condition=None,
+        band=None,
+        smoothing=Smoothing.Nothing,
+        points=POINTS,
+        is_log=false,
+        width=WIDTH,
+        height=HEIGHT,
+        title=None,
+    )
+
+
+public def parse(tokens: own list[Token]) -> Result[Statement, Fault]:
+    """The statement that the tokens make."""
+    mut parser = Parser(rules=expressions.new_expr_parser(try new_reader(tokens)))
+    statement = try parser.statement()
+    try parser.rules.input.expect(Kind.End)
+    return Result.Ok(statement)

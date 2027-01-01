@@ -1,0 +1,104 @@
+# What the points of a collection look like, SPEC.md sections 2, 3 and 6.
+import binary
+import values
+import vectors
+from binary import Cursor
+from faults import Fault
+from faults import damaged
+from values import Type
+from vectors import Metric
+
+public MOST_FIELDS: int64 = 64
+
+
+public class Field:
+    public name: str
+    public type: Type
+
+
+public class Schema:
+    # 1 to 2,048.
+    public dim: int64
+    public metric: Metric
+    public fields: list[Field]
+
+    public def find(self, name: str) -> Result[int64, Fault]:
+        """The number of the field with this name."""
+        ensures match result:
+            case Result.Ok(number): 0 <= number and number < len(self.fields)
+            case Result.Err(_): true
+        for i in range(len(self.fields)):
+            if self.fields[i].name == name:
+                return Result.Ok(i)
+        return Result.Err(Fault.NoField)
+
+    public def copied(self) -> Schema:
+        ensures result.dim == self.dim
+        fields = [
+            Field(name=field.name.clone(), type=field.type) for field in self.fields
+        ]
+        return Schema(dim=self.dim, metric=self.metric, fields=fields)
+
+
+public def new_schema(
+    dim: int64,
+    metric: Metric,
+    fields: own list[Field],
+) -> Result[Schema, Fault]:
+    """A schema whose fields all have different names."""
+    ensures match result:
+        case Result.Ok(made): 1 <= made.dim and made.dim <= 2048
+        case Result.Err(_): true
+    if dim < 1 or dim > vectors.MOST_DIMS or len(fields) > MOST_FIELDS:
+        return Result.Err(Fault.Range)
+    for i in range(len(fields)):
+        if fields[i].name == "id":
+            return Result.Err(Fault.Duplicate)
+        for k in range(i):
+            if fields[k].name == fields[i].name:
+                return Result.Err(Fault.Duplicate)
+    return Result.Ok(Schema(dim=dim, metric=metric, fields=fields))
+
+
+# Bytes, SPEC.md section 9.
+
+
+public def metric_code(metric: Metric) -> int64:
+    ensures 1 <= result and result <= 3
+    return match metric:
+        case Metric.L2: 1
+        case Metric.Dot: 2
+        case Metric.Cosine: 3
+
+
+def metric_coded(code: int64) -> Result[Metric, Fault]:
+    match code:
+        case 1:
+            return Result.Ok(Metric.L2)
+        case 2:
+            return Result.Ok(Metric.Dot)
+        case 3:
+            return Result.Ok(Metric.Cosine)
+        case _:
+            return Result.Err(Fault.Corrupt)
+
+
+public def append_schema(data: mut list[uint8], schema: Schema):
+    binary.append_u16(data, schema.dim)
+    data.append(metric_code(schema.metric) as uint8)
+    binary.append_count(data, len(schema.fields))
+    for field in schema.fields:
+        binary.append_string(data, field.name)
+        data.append(values.type_code(field.type) as uint8)
+
+
+public def read_schema(cursor: mut Cursor) -> Result[Schema, Fault]:
+    dim = try cursor.u16()
+    metric = try metric_coded(try cursor.byte())
+    count = try cursor.size()
+    mut fields: list[Field] = []
+    for _ in range(count):
+        name = try cursor.string()
+        type = try values.type_coded(try cursor.byte())
+        fields.append(Field(name=name, type=type))
+    return damaged(new_schema(dim, metric, fields))

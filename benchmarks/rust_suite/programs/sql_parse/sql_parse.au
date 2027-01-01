@@ -1,0 +1,572 @@
+# Parses SQL queries into syntax trees and prints them back in one standard form,
+# giving the same text as the sqlparser crate.
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+# Tokens
+
+
+enum Kind:
+    Word
+    Number
+    Text
+    Symbol
+    End
+
+
+class Token:
+    kind: Kind
+    text: str
+    # A word in capitals, to compare with keywords.
+    upper: str
+
+
+def is_letter(byte: uint8) -> bool:
+    return (byte >= 97 and byte <= 122) or (byte >= 65 and byte <= 90) or byte == 95
+
+
+def is_digit(byte: uint8) -> bool:
+    return byte >= 48 and byte <= 57
+
+
+def text_of(data: list[uint8], start: int64, end: int64) -> str:
+    match own str.from_bytes(data[start:end]):
+        case Result.Ok(text):
+            return text
+        case Result.Err(_):
+            return ""
+
+
+def tokenize(sql: str) -> list[Token]:
+    data = sql.to_bytes()
+    mut tokens: list[Token] = []
+    mut at = 0
+    while at < data.len():
+        byte = data[at]
+        start = at
+        if byte == 32 or byte == 10:
+            at += 1
+        elif is_letter(byte):
+            while at < data.len() and (is_letter(data[at]) or is_digit(data[at])):
+                at += 1
+            text = text_of(data, start, at)
+            upper = text.to_upper()
+            tokens.append(Token(kind=Kind.Word, text=text, upper=upper))
+        elif is_digit(byte):
+            while at < data.len() and (is_digit(data[at]) or data[at] == 46):
+                at += 1
+            tokens.append(
+                Token(kind=Kind.Number, text=text_of(data, start, at), upper="")
+            )
+        elif byte == 39:
+            at += 1
+            # Two quotes stand for one inside a string.
+            while data[at] != 39 or (at + 1 < data.len() and data[at + 1] == 39):
+                at += 2 if data[at] == 39 else 1
+            at += 1
+            text = text_of(data, start + 1, at - 1).replace("''", "'")
+            tokens.append(Token(kind=Kind.Text, text=text, upper=""))
+        else:
+            at += 1
+            if at < data.len():
+                next = data[at]
+                if (byte == 60 and (next == 61 or next == 62)) or (
+                    (byte == 62 or byte == 33) and next == 61
+                ):
+                    at += 1
+            text = text_of(data, start, at)
+            tokens.append(
+                Token(kind=Kind.Symbol, text="<>" if text == "!=" else text, upper="")
+            )
+    tokens.append(Token(kind=Kind.End, text="", upper=""))
+    return tokens
+
+
+# The tree
+
+
+# LIKE, IN and BETWEEN are binary operators here, with a list, a query or an AND
+# on their right. A variant for each reads better, but the proof step of 0.19.0
+# does not finish on an enum that holds itself in more than about eight places.
+enum Expr:
+    # A column, with its table when one is written.
+    Name(list[str])
+    Number(str)
+    Text(str)
+    Star
+    Unary(operator: str, value: Expr)
+    Binary(operator: str, left: Expr, right: Expr)
+    Call(name: str, distinct: bool, arguments: list[Expr])
+    Items(list[Expr])
+    Subquery(Query)
+    IsNull(value: Expr, negated: bool)
+    Case(whens: list[(Expr, Expr)], otherwise: Expr | None)
+    Nested(Expr)
+
+
+class Column:
+    value: Expr
+    alias: str
+
+
+class Table:
+    name: str
+    alias: str
+
+
+class Join:
+    kind: str
+    table: Table
+    condition: Expr
+
+
+class Order:
+    value: Expr
+    direction: str
+
+
+class Query:
+    distinct: bool
+    columns: list[Column]
+    table: Table
+    joins: list[Join]
+    where: Expr | None
+    group: list[Expr]
+    having: Expr | None
+    order: list[Order]
+    limit: Expr | None
+
+
+# Parsing
+
+
+class Parser:
+    tokens: list[Token]
+    at: int64
+
+    def is_keyword(self, word: str) -> bool:
+        return self.tokens[self.at].upper == word
+
+    def is_symbol(self, symbol: str) -> bool:
+        view token = self.tokens[self.at]
+        return token.kind == Kind.Symbol and token.text == symbol
+
+    def accept(mut self, word: str) -> bool:
+        if self.is_keyword(word) or self.is_symbol(word):
+            self.at += 1
+            return true
+        return false
+
+    def expect(mut self, word: str) -> Result[None, str]:
+        if self.accept(word):
+            return Result.Ok(None)
+        return Result.Err(f"expected {word}, found {self.tokens[self.at].text}")
+
+    def name(mut self) -> Result[str, str]:
+        view token = self.tokens[self.at]
+        if token.kind != Kind.Word:
+            return Result.Err(f"expected a name, found {token.text}")
+        text = token.text.clone()
+        self.at += 1
+        return Result.Ok(text)
+
+    def alias(mut self) -> Result[str, str]:
+        if self.accept("AS"):
+            return self.name()
+        return Result.Ok("")
+
+    def table(mut self) -> Result[Table, str]:
+        name = try self.name()
+        return Result.Ok(Table(name=name, alias=try self.alias()))
+
+    def expressions(mut self) -> Result[list[Expr], str]:
+        mut result = [try self.expression(0)]
+        while self.accept(","):
+            result.append(try self.expression(0))
+        return Result.Ok(result)
+
+    def query(mut self) -> Result[Query, str]:
+        try self.expect("SELECT")
+        distinct = self.accept("DISTINCT")
+        mut columns: list[Column] = []
+        while true:
+            value = try self.expression(0)
+            columns.append(Column(value=value, alias=try self.alias()))
+            if not self.accept(","):
+                break
+        try self.expect("FROM")
+        table = try self.table()
+        mut joins: list[Join] = []
+        while true:
+            mut kind = "JOIN"
+            if self.accept("LEFT"):
+                kind = "LEFT JOIN"
+            elif self.accept("INNER"):
+                kind = "INNER JOIN"
+            elif not self.is_keyword("JOIN"):
+                break
+            try self.expect("JOIN")
+            joined = try self.table()
+            try self.expect("ON")
+            joins.append(
+                Join(kind=kind, table=joined, condition=try self.expression(0))
+            )
+        mut where: Expr | None = None
+        if self.accept("WHERE"):
+            where = try self.expression(0)
+        mut group: list[Expr] = []
+        if self.accept("GROUP"):
+            try self.expect("BY")
+            group = try self.expressions()
+        mut having: Expr | None = None
+        if self.accept("HAVING"):
+            having = try self.expression(0)
+        mut order: list[Order] = []
+        if self.accept("ORDER"):
+            try self.expect("BY")
+            while true:
+                value = try self.expression(0)
+                mut direction = ""
+                if self.accept("DESC"):
+                    direction = " DESC"
+                elif self.accept("ASC"):
+                    direction = " ASC"
+                order.append(Order(value=value, direction=direction))
+                if not self.accept(","):
+                    break
+        mut limit: Expr | None = None
+        if self.accept("LIMIT"):
+            limit = try self.expression(0)
+        return Result.Ok(
+            Query(
+                distinct=distinct,
+                columns=columns,
+                table=table,
+                joins=joins,
+                where=where,
+                group=group,
+                having=having,
+                order=order,
+                limit=limit,
+            )
+        )
+
+    # Reads operators that bind tighter than `power`.
+    def expression(mut self, power: int64) -> Result[Expr, str]:
+        mut left = try self.prefix()
+        while true:
+            next = self.next_power()
+            if next <= power:
+                return Result.Ok(left)
+            left = try self.infix(left, next)
+
+    def next_power(self) -> int64:
+        view token = self.tokens[self.at]
+        if token.kind == Kind.Word:
+            word = token.upper.clone()
+            if word == "OR":
+                return 5
+            if word == "AND":
+                return 10
+            if word == "IS":
+                return 17
+            if word == "BETWEEN" or word == "IN" or word == "NOT":
+                return 20
+            if word == "LIKE":
+                return 19
+            return 0
+        if token.kind == Kind.Symbol:
+            symbol = token.text.clone()
+            if symbol == "=" or symbol == "<" or symbol == ">" or symbol == "<=" or symbol == ">=" or symbol == "<>":
+                return 20
+            if symbol == "+" or symbol == "-":
+                return 30
+            if symbol == "*" or symbol == "/" or symbol == "%":
+                return 40
+        return 0
+
+    def prefix(mut self) -> Result[Expr, str]:
+        view token = self.tokens[self.at]
+        kind = token.kind
+        text = token.text.clone()
+        upper = token.upper.clone()
+        self.at += 1
+        match kind:
+            case Kind.Number:
+                return Result.Ok(Expr.Number(text))
+            case Kind.Text:
+                return Result.Ok(Expr.Text(text))
+            case Kind.Symbol:
+                if text == "*":
+                    return Result.Ok(Expr.Star)
+                if text == "-":
+                    return Result.Ok(
+                        Expr.Unary(operator="-", value=try self.expression(45))
+                    )
+                if text == "(":
+                    inner = try self.expression(0)
+                    try self.expect(")")
+                    return Result.Ok(Expr.Nested(inner))
+                return Result.Err(f"expected an expression, found {text}")
+            case Kind.End:
+                return Result.Err("expected an expression, found the end")
+            case Kind.Word:
+                pass
+        if upper == "NOT":
+            return Result.Ok(Expr.Unary(operator="NOT ", value=try self.expression(15)))
+        if upper == "CASE":
+            return self.case_expression()
+        if self.accept("("):
+            distinct = self.accept("DISTINCT")
+            mut arguments: list[Expr] = []
+            if not self.is_symbol(")"):
+                arguments = try self.expressions()
+            try self.expect(")")
+            return Result.Ok(
+                Expr.Call(name=text, distinct=distinct, arguments=arguments)
+            )
+        mut path = [text]
+        while self.accept("."):
+            path.append(try self.name())
+        return Result.Ok(Expr.Name(path))
+
+    def case_expression(mut self) -> Result[Expr, str]:
+        mut whens: list[(Expr, Expr)] = []
+        while self.accept("WHEN"):
+            condition = try self.expression(0)
+            try self.expect("THEN")
+            whens.append((condition, try self.expression(0)))
+        mut otherwise: Expr | None = None
+        if self.accept("ELSE"):
+            otherwise = try self.expression(0)
+        try self.expect("END")
+        return Result.Ok(Expr.Case(whens=whens, otherwise=otherwise))
+
+    def infix(mut self, left: own Expr, power: int64) -> Result[Expr, str]:
+        negated = self.accept("NOT")
+        if self.accept("IS"):
+            absent = self.accept("NOT")
+            try self.expect("NULL")
+            return Result.Ok(Expr.IsNull(value=left, negated=absent))
+        prefix = "NOT " if negated else ""
+        if self.accept("BETWEEN"):
+            low = try self.expression(20)
+            try self.expect("AND")
+            bounds = Expr.Binary(
+                operator="AND",
+                left=low,
+                right=try self.expression(20),
+            )
+            return Result.Ok(
+                Expr.Binary(operator=prefix + "BETWEEN", left=left, right=bounds)
+            )
+        if self.accept("LIKE"):
+            return Result.Ok(
+                Expr.Binary(
+                    operator=prefix + "LIKE",
+                    left=left,
+                    right=try self.expression(19),
+                )
+            )
+        if self.accept("IN"):
+            try self.expect("(")
+            choices = Expr.Subquery(try self.query()) if self.is_keyword(
+                "SELECT"
+            ) else Expr.Items(try self.expressions())
+            try self.expect(")")
+            return Result.Ok(
+                Expr.Binary(operator=prefix + "IN", left=left, right=choices)
+            )
+        view token = self.tokens[self.at]
+        operator = token.upper.clone() if token.kind == Kind.Word else token.text.clone()
+        self.at += 1
+        return Result.Ok(
+            Expr.Binary(operator=operator, left=left, right=try self.expression(power))
+        )
+
+
+# Printing
+
+
+def write_list(out: mut list[str], items: list[Expr]):
+    for index, item in enumerate(items):
+        if index > 0:
+            out.append(", ")
+        write_expression(out, item)
+
+
+def write_optional(out: mut list[str], word: str, value: Expr | None):
+    match value:
+        case Expr as present:
+            out.append(word.clone())
+            write_expression(out, present)
+        case None:
+            pass
+
+
+def write_expression(out: mut list[str], expression: Expr):
+    match expression:
+        case Expr.Name(path):
+            out.append(".".join(path))
+        case Expr.Number(text):
+            out.append(text.clone())
+        case Expr.Text(text):
+            out.append(f"'{text.replace("'", "''")}'")
+        case Expr.Star:
+            out.append("*")
+        case Expr.Unary(operator, value):
+            out.append(operator.clone())
+            write_expression(out, value)
+        case Expr.Binary(operator, left, right):
+            write_expression(out, left)
+            out.append(f" {operator} ")
+            write_expression(out, right)
+        case Expr.Call(name, distinct, arguments):
+            out.append(name.clone())
+            out.append("(DISTINCT " if distinct else "(")
+            write_list(out, arguments)
+            out.append(")")
+        case Expr.Items(items):
+            out.append("(")
+            write_list(out, items)
+            out.append(")")
+        case Expr.Subquery(query):
+            out.append("(")
+            write_query(out, query)
+            out.append(")")
+        case Expr.IsNull(value, negated):
+            write_expression(out, value)
+            out.append(" IS NOT NULL" if negated else " IS NULL")
+        case Expr.Case(whens, otherwise):
+            out.append("CASE")
+            for condition, result in whens:
+                out.append(" WHEN ")
+                write_expression(out, condition)
+                out.append(" THEN ")
+                write_expression(out, result)
+            write_optional(out, " ELSE ", otherwise)
+            out.append(" END")
+        case Expr.Nested(inner):
+            out.append("(")
+            write_expression(out, inner)
+            out.append(")")
+
+
+def write_table(out: mut list[str], table: Table):
+    out.append(table.name.clone())
+    if table.alias != "":
+        out.append(f" AS {table.alias}")
+
+
+def write_query(out: mut list[str], query: Query):
+    out.append("SELECT DISTINCT " if query.distinct else "SELECT ")
+    for index, column in enumerate(query.columns):
+        if index > 0:
+            out.append(", ")
+        write_expression(out, column.value)
+        if column.alias != "":
+            out.append(f" AS {column.alias}")
+    out.append(" FROM ")
+    write_table(out, query.table)
+    for join in query.joins:
+        out.append(f" {join.kind} ")
+        write_table(out, join.table)
+        out.append(" ON ")
+        write_expression(out, join.condition)
+    write_optional(out, " WHERE ", query.where)
+    if query.group.len() > 0:
+        out.append(" GROUP BY ")
+        write_list(out, query.group)
+    write_optional(out, " HAVING ", query.having)
+    for index, order in enumerate(query.order):
+        out.append(", " if index > 0 else " ORDER BY ")
+        write_expression(out, order.value)
+        out.append(order.direction.clone())
+    write_optional(out, " LIMIT ", query.limit)
+
+
+# The queries
+
+
+def condition(rng: mut Rng) -> str:
+    r = rng.next()
+    n = r // 8 % 1000
+    match r % 8:
+        case 0:
+            return f"o.total > {n}.{n % 90 + 10} and not (c.age between 18 and {n % 60 + 20})"
+        case 1:
+            return f"c.name like 'O''Neil{n}%'"
+        case 2:
+            return f"o.status in ('new', 'paid', 'sent{n}')"
+        case 3:
+            return "c.deleted_at is null"
+        case 4:
+            return f"(o.total * 2 - o.discount / {n + 1} >= -{n} or o.vip != 0)"
+        case 5:
+            return f"o.region not in (select id from regions where size < {n} and open = 1)"
+        case 6:
+            return f"c.email is not null and c.score+{n} <= o.total % 7"
+        case _:
+            return f"c.city not like 'San%' and  o.id <> {n}"
+
+
+def query(rng: mut Rng) -> str:
+    r = rng.next()
+    mut conditions: list[str] = []
+    for _ in range(1 + r % 5):
+        conditions.append(condition(rng))
+    joined = (" or " if r % 7 == 0 else " and ").join(conditions)
+    distinct = "distinct " if r % 4 == 0 else ""
+    kind = ["join", "left join", "inner join"][r % 3].clone()
+    mut text = f"select {distinct}c.id, c.name as customer, count(*) as orders,\n  sum(o.total * (1 - o.discount)) as revenue, case when c.age > {r % 80} then 'senior' when c.age is null then '?' else lower(c.segment) end as segment\nfrom customers as c {kind} orders as o on c.id = o.customer_id\nwhere {joined}"
+    if r % 3 != 0:
+        text += f"\ngroup by c.id, c.name having count(distinct o.id) > {r % 9} order by revenue desc, c.name"
+    if r % 2 == 0:
+        text += f" limit {r % 500}"
+    return text
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=137)
+    queries = [query(rng) for _ in range(1000)]
+    mut read = 0
+    mut written = 0
+    mut joins = 0
+    mut checksum = 0
+    for turn in range(count):
+        view sql = queries[turn % 1000]
+        read += sql.byte_len()
+        mut parser = Parser(tokens=tokenize(sql), at=0)
+        match parser.query():
+            case Result.Ok(tree):
+                joins += tree.joins.len()
+                mut out: list[str] = []
+                write_query(out, tree)
+                text = "".join(out)
+                written += text.byte_len()
+                if turn < 1000:
+                    for byte in text.to_bytes():
+                        checksum = (checksum * 31 + (byte as int64)) % 1000000007
+            case Result.Err(error):
+                print(error)
+    print(
+        f"sql_parse queries={count} read={read} written={written} joins={joins} checksum={checksum}"
+    )

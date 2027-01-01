@@ -1,0 +1,126 @@
+# Writes a vocabulary as a Hugging Face tokenizer.json, byte for byte as
+# SPEC.md section 9 shows.
+from bytelevel import ByteChars, new_byte_chars
+from jsontext import append_json_string
+from pretokenize import PATTERN
+from vocabulary import Vocabulary
+
+
+def add(out: mut list[uint8], text: str):
+    out.extend(text.to_bytes())
+
+
+public def token_name(
+    vocabulary: Vocabulary,
+    chars: ByteChars,
+    id: int64,
+) -> list[uint8]:
+    """A token as the file writes it: a special token by its name, any other
+    in byte characters."""
+    requires 0 <= id
+    if id >= vocabulary.size():
+        return []
+    if vocabulary.is_special(id):
+        return vocabulary.tokens[id].copy()
+    return chars.encode(vocabulary.tokens[id])
+
+
+def added_tokens(out: mut list[uint8], vocabulary: Vocabulary):
+    count = vocabulary.special_count()
+    if count == 0:
+        add(out, "  \"added_tokens\": [],\n")
+        return
+    add(out, "  \"added_tokens\": [\n")
+    for i in range(count):
+        id = vocabulary.special_ids[i]
+        add(out, f"    {{\"id\": {id}, \"content\": ")
+        append_json_string(out, vocabulary.special_names[i])
+        add(
+            out,
+            ", \"single_word\": false, \"lstrip\": false, \"rstrip\": false, \"normalized\": false, \"special\": true}",
+        )
+        if i + 1 < count:
+            add(out, ",")
+        add(out, "\n")
+    add(out, "  ],\n")
+
+
+def components(out: mut list[uint8]):
+    add(out, "  \"normalizer\": null,\n")
+    add(
+        out,
+        "  \"pre_tokenizer\": {\"type\": \"Sequence\", \"pretokenizers\": [{\"type\": \"Split\", \"pattern\": {\"Regex\": ",
+    )
+    append_json_string(out, PATTERN.to_bytes())
+    add(
+        out,
+        "}, \"behavior\": \"Isolated\", \"invert\": false}, {\"type\": \"ByteLevel\", \"add_prefix_space\": false, \"trim_offsets\": false, \"use_regex\": false}]},\n",
+    )
+    add(out, "  \"post_processor\": null,\n")
+    add(
+        out,
+        "  \"decoder\": {\"type\": \"ByteLevel\", \"add_prefix_space\": false, \"trim_offsets\": false, \"use_regex\": false},\n",
+    )
+
+
+def model_head(out: mut list[uint8]):
+    add(out, "  \"model\": {\n")
+    add(out, "    \"type\": \"BPE\",\n")
+    add(out, "    \"dropout\": null,\n")
+    add(out, "    \"unk_token\": null,\n")
+    add(out, "    \"continuing_subword_prefix\": null,\n")
+    add(out, "    \"end_of_word_suffix\": null,\n")
+    add(out, "    \"fuse_unk\": false,\n")
+    add(out, "    \"byte_fallback\": false,\n")
+    add(out, "    \"ignore_merges\": false,\n")
+
+
+def vocab_lines(out: mut list[uint8], vocabulary: Vocabulary, chars: ByteChars):
+    add(out, "    \"vocab\": {\n")
+    size = vocabulary.size()
+    for id in range(size):
+        add(out, "      ")
+        append_json_string(out, token_name(vocabulary, chars, id))
+        add(out, f": {id}")
+        if id + 1 < size:
+            add(out, ",")
+        add(out, "\n")
+    add(out, "    },\n")
+
+
+def merge_lines(out: mut list[uint8], vocabulary: Vocabulary, chars: ByteChars):
+    count = vocabulary.merge_count()
+    if count == 0:
+        add(out, "    \"merges\": []\n")
+        return
+    add(out, "    \"merges\": [\n")
+    for rank in range(count):
+        add(out, "      [")
+        left = vocabulary.merge_left[rank]
+        right = vocabulary.merge_right[rank]
+        if left >= 0 and right >= 0:
+            append_json_string(out, token_name(vocabulary, chars, left))
+            add(out, ", ")
+            append_json_string(out, token_name(vocabulary, chars, right))
+        add(out, "]")
+        if rank + 1 < count:
+            add(out, ",")
+        add(out, "\n")
+    add(out, "    ]\n")
+
+
+public def tokenizer_json(vocabulary: Vocabulary) -> list[uint8]:
+    chars = new_byte_chars()
+    mut out: list[uint8] = []
+    add(out, "{\n")
+    add(out, "  \"version\": \"1.0\",\n")
+    add(out, "  \"truncation\": null,\n")
+    add(out, "  \"padding\": null,\n")
+    added_tokens(out, vocabulary)
+    components(out)
+    model_head(out)
+    vocab_lines(out, vocabulary, chars)
+    merge_lines(out, vocabulary, chars)
+    add(out, "  }\n")
+    add(out, "}\n")
+    return out

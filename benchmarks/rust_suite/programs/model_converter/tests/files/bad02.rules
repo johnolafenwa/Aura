@@ -1,0 +1,2 @@
+maybe drop "nothing"
+rename "layers.{n:d}.q" to "l.{n-1}"

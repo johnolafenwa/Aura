@@ -1,0 +1,80 @@
+# Runs numbers through a stack of wide feed-forward layers, which is mostly dense
+# float32 matrix products.
+import sys
+import time
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+# A matrix of numbers between -scale / 2 and scale / 2.
+def random_matrix(
+    rows: int64,
+    columns: int64,
+    scale: float64,
+    rng: mut Rng,
+) -> Array[float32]:
+    mut values = list[float32].with_capacity(rows * columns)
+    for _ in range(rows * columns):
+        values.append(((rng.next().to_float() / 2147483647.0 - 0.5) * scale) as float32)
+    return Array[float32].from_list(values, [rows, columns])
+
+
+class Layer:
+    widen: Array[float32]
+    narrow: Array[float32]
+    bias: Array[float32]
+
+    # Widens each row four times, drops the negative numbers, narrows it again and
+    # adds the result to the input.
+    def forward(self, x: Array[float32]) -> Array[float32]:
+        hidden = (x.matmul(self.widen) + self.bias).maximum(0.0)
+        return x + hidden.matmul(self.narrow)
+
+
+def make_layer(width: int64, rng: mut Rng) -> Layer:
+    scale = 2.0 / (width.to_float() ** 0.5)
+    return Layer(
+        widen=random_matrix(width, 4 * width, scale, rng),
+        narrow=random_matrix(4 * width, width, scale, rng),
+        bias=random_matrix(1, 4 * width, 0.1, rng),
+    )
+
+
+# How alike the rows are: every row times every other row.
+def similarity(x: Array[float32]) -> Array[float32]:
+    return x.matmul(x.transpose()) / (x.shape()[1].to_float() as float32)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    width = to_int(sys.args()[0])
+    depth = to_int(sys.args()[1])
+    mut rng = Rng(state=307)
+    layers = [make_layer(width, rng) for _ in range(depth)]
+    mut x = random_matrix(width, width, 2.0, rng)
+    started = time.monotonic()
+    for layer in layers:
+        x = layer.forward(x)
+    alike = similarity(x)
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    mut trace = 0.0
+    for i in range(width):
+        trace += alike[i, i] as float64
+    peak = x.abs().max() as float64
+    print(
+        f"matmul_f32 width={width} depth={depth} energy={trace / width.to_float():.4f} alike={alike.abs().mean():.4f} peak={peak:.3f}"
+    )

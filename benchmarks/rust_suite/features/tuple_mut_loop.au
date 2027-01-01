@@ -1,0 +1,29 @@
+# Moves a list of (position, speed) pairs in place.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 41
+    mut bodies: list[(float64, float64)] = []
+    for _ in range(n):
+        seed = step(seed)
+        bodies.append(((seed % 1000).to_float(), (seed % 7 - 3).to_float()))
+    for _ in range(4):
+        for body in mut bodies:
+            place, speed = body
+            if place > 990.0 or place < 10.0:
+                body = (place - speed * 0.5, -speed)
+            else:
+                body = (place + speed * 0.5, speed)
+    mut total = 0.0
+    mut energy = 0.0
+    for place, speed in bodies:
+        total += place
+        energy += speed * speed
+    print(f"tuple_mut_loop n={n} total={total:.1f} energy={energy:.1f}")

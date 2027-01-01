@@ -1,0 +1,18 @@
+# Searches lists with in, index and count.
+import sys
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    values = [i * 37 % n for i in range(n)]
+    mut found = 0
+    mut places = 0
+    mut seen = 0
+    for i in range(400):
+        wanted = i * 11 % (n + n // 4)
+        if wanted in values:
+            found += 1
+            places += values.index(wanted)
+            seen += values.count(wanted)
+    print(f"list_membership n={n} found={found} places={places} seen={seen}")

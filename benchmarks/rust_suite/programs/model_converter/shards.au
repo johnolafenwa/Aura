@@ -1,0 +1,36 @@
+# Models in several files, SPEC.md section 6: the names of the parts, and how
+# tensors are divided over them.
+
+
+public def part_name(stem: str, number: int64, count: int64, ending: str) -> str:
+    """`stem-00001-of-00003.gguf`. Numbers start at 1."""
+    return f"{stem}-{number:05d}-of-{count:05d}{ending}"
+
+
+public def stem_of(name: str, ending: str) -> str:
+    """A file's name without its ending, which it has."""
+    stem = name.strip_suffix(ending)
+    if stem is None:
+        return name.clone()
+    return stem
+
+
+public def divide(sizes: list[int64], limit: int64) -> list[list[int64]]:
+    """The places of the sizes in groups, in order. A group ends before the
+    size that would bring it over `limit`, so a group over the limit has one
+    size. There is always a group."""
+    requires limit >= 1
+    ensures len(result) >= 1
+    mut groups: list[list[int64]] = []
+    mut open: list[int64] = []
+    mut used = 0
+    for i in range(len(sizes)):
+        size = sizes[i]
+        if len(open) > 0 and (size > limit or used > limit - size):
+            groups.append(open)
+            open = []
+            used = 0
+        open.append(i)
+        used += size
+    groups.append(open)
+    return groups

@@ -1,0 +1,8 @@
+id,user_id,item,amount,quantity,channel,gift,at,extra
+1,1,pen,1.5,2,web,true,2024-01-01T01:00:00,x
+2,1,pen,12.25,,app,,2024-01-01T05:59:59,x
+3,2,"ink, blue",3,1,web,false,2024-01-01T06:00:00,x
+4,1,pad,-0.0001,5,test,true,2024-01-01T07:00:00,x
+5,3,pen,7.5000,3,,true,2024-01-01T12:00:00,x
+5,3,pen,7.5000,3,,true,2024-01-01T12:00:00,x
+6,2,pen,100000000.0000,1000000000000,web,false,2024-01-02T18:30:00,x

@@ -1,0 +1,40 @@
+# Runs a small network made of layer objects, with weights in rows.
+import sys
+
+
+class Layer:
+    weights: list[list[float32]]
+    bias: list[float32]
+
+    def forward(self, inputs: list[float32]) -> list[float32]:
+        mut out: list[float32] = []
+        for i, row in enumerate(self.weights):
+            mut total = self.bias[i]
+            for k in range(len(row)):
+                total += row[k] * inputs[k]
+            out.append(max(total, 0.0))
+        return out
+
+
+def layer(size: int64, salt: int64) -> Layer:
+    weights: list[list[float32]] = [
+        [
+            ((i * 7 + k * salt) % 19 - 9) as float32 / 64.0 for k in range(size)
+        ] for i in range(size)
+    ]
+    return Layer(weights=weights, bias=[(i % 3) as float32 / 8.0 for i in range(size)])
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    layers = [layer(64, salt) for salt in range(3, 7)]
+    mut check = 0.0
+    for i in range(n):
+        mut values: list[float32] = [
+            ((i + k) % 10) as float32 / 10.0 for k in range(64)
+        ]
+        for layer_now in layers:
+            values = layer_now.forward(values)
+        check += sum(values) as float64
+    print(f"float_layer_objects n={n} check={check:.2f}")

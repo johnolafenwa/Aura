@@ -1,0 +1,49 @@
+# An object swaps the strategy it holds as a trait object.
+import sys
+
+
+trait Rule:
+    def next(self, value: int64) -> int64
+
+
+class Double:
+    limit: int64
+
+
+class Drop:
+    by: int64
+
+
+impl Rule for Double:
+    def next(self, value: int64) -> int64:
+        return value * 2 % self.limit
+
+
+impl Rule for Drop:
+    def next(self, value: int64) -> int64:
+        return max(value - self.by, 1)
+
+
+class Machine:
+    rule: dyn Rule
+    value: int64
+    changes: int64
+
+    def tick(mut self):
+        self.value = self.rule.next(self.value)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut machine = Machine(rule=Double(limit=10007), value=1, changes=0)
+    mut total = 0
+    for i in range(n):
+        machine.tick()
+        total += machine.value
+        if i % 100 == 50:
+            machine.rule = Drop(by=i % 13)
+            machine.changes += 1
+        elif i % 100 == 99:
+            machine.rule = Double(limit=10007)
+    print(f"trait_object_field n={n} total={total} changes={machine.changes}")

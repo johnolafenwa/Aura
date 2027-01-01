@@ -1,0 +1,38 @@
+projects=1 runs=1 sweeps=0 points=8 segments=1 stored=147 logged=12
+step,value
+0,1
+1,2
+3,4
+4,5
+5,6
+6,7.5
+run=3
+run 3
+project p
+name "three"
+state running
+created 1003
+ok
+ok
+ok
+records=2 dropped=18
+run 3
+project p
+name "three"
+state running
+created 1003
+param z 1
+ok
+ok
+records=0 dropped=0
+projects=1 runs=1 sweeps=0 points=8 segments=1 stored=147 logged=12
+error: no such run
+run=3
+ok
+ok
+records=0 dropped=33
+projects=1 runs=1 sweeps=0 points=8 segments=1 stored=147 logged=12
+error: io
+error: io
+error: syntax
+status 0

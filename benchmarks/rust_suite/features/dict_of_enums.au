@@ -1,0 +1,48 @@
+# Follows settings whose values are numbers, text or switches.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+enum Setting:
+    Number(int64)
+    Text(str)
+    Switch(bool)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    names = n // 8 + 1
+    mut table: dict[int64, Setting] = {}
+    mut seed = 83
+    for _ in range(n):
+        seed = step(seed)
+        key = seed % names
+        kind = seed // 1024 % 3
+        if kind == 0:
+            table[key] = Setting.Number(seed % 100)
+        elif kind == 1:
+            table[key] = Setting.Text(f"text{seed % 50}")
+        else:
+            table[key] = Setting.Switch(seed % 2 == 0)
+    mut total = 0
+    mut letters = 0
+    mut on = 0
+    for round in range(8):
+        for key in range(names):
+            match table.lookup(key):
+                case Lookup.Found(setting):
+                    match setting:
+                        case Setting.Number(value):
+                            total += value
+                        case Setting.Text(text):
+                            letters += text.byte_len()
+                        case Setting.Switch(state):
+                            if state:
+                                on += 1
+                case Lookup.Missing:
+                    pass
+    print(f"dict_of_enums n={n} total={total} letters={letters} on={on}")

@@ -1,0 +1,56 @@
+# The errors that a statement can report, and their codes in SPEC.md section 7.
+
+
+public enum Fault:
+    """Why a statement failed."""
+    Syntax
+    NoTable
+    NoColumn
+    Ambiguous
+    NoIndex
+    NoFunction
+    Exists
+    Columns
+    Type
+    Overflow
+    NotNull
+    Check
+    Unique
+    Aggregate
+    TooLarge
+    Transaction
+    Corrupt
+    Io
+
+
+public def code(fault: Fault) -> str:
+    """The text after `error: ` in a script's output."""
+    ensures len(result) > 0
+    return match fault:
+        case Fault.Syntax: "syntax"
+        case Fault.NoTable: "no such table"
+        case Fault.NoColumn: "no such column"
+        case Fault.Ambiguous: "ambiguous column"
+        case Fault.NoIndex: "no such index"
+        case Fault.NoFunction: "no such function"
+        case Fault.Exists: "already exists"
+        case Fault.Columns: "columns"
+        case Fault.Type: "type"
+        case Fault.Overflow: "overflow"
+        case Fault.NotNull: "not null"
+        case Fault.Check: "check"
+        case Fault.Unique: "unique"
+        case Fault.Aggregate: "aggregate"
+        case Fault.TooLarge: "too large"
+        case Fault.Transaction: "transaction"
+        case Fault.Corrupt: "corrupt"
+        case Fault.Io: "io"
+
+
+public def ends_transaction(fault: Fault) -> bool:
+    """Whether a failure inside a transaction rolls all of it back."""
+    match fault:
+        case Fault.Syntax | Fault.Transaction:
+            return false
+        case _:
+            return true

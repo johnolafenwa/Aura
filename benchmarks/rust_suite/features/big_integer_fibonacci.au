@@ -1,0 +1,21 @@
+# Adds and multiplies integers with thousands of digits.
+import sys
+from numbers import BigInt
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut a = BigInt.from_int(0)
+    mut b = BigInt.from_int(1)
+    for _ in range(n):
+        next_value = a + b
+        a = b
+        b = next_value
+    mut product = BigInt.from_int(1)
+    for i in range(1, n // 8 + 2):
+        product = product * BigInt.from_int(i)
+    modulus = BigInt.from_int(1000000007)
+    print(
+        f"big_integer_fibonacci n={n} bits={a.bit_length()} tail={str(a % modulus)} product={str((product + a) % modulus)}"
+    )

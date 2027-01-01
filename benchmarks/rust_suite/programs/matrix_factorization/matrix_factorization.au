@@ -1,0 +1,182 @@
+# Learns to guess the stars people would give to films from the stars they gave before,
+# then recommends each person the films they have not seen and would like most.
+import math
+import sys
+
+FACTORS = 16
+SPEED: float32 = 0.03
+SHRINK: float32 = 0.03
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A number from 0 to 1.
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+class Rating:
+    person: int64
+    film: int64
+    stars: float32
+
+
+# The numbers learned for people or for films, with one row of factors for each.
+class Table:
+    factors: list[float32]
+    bias: list[float32]
+
+
+def make_table(count: int64, rng: mut Rng) -> Table:
+    return Table(
+        factors=[((rng.unit() - 0.5) * 0.2) as float32 for _ in range(count * FACTORS)],
+        bias=[0.0 as float32 for _ in range(count)],
+    )
+
+
+class Recommender:
+    average: float32
+    people: Table
+    films: Table
+
+    def guess(self, person: int64, film: int64) -> float32:
+        mut total = self.average + self.people.bias[person] + self.films.bias[film]
+        for i in range(FACTORS):
+            total += self.people.factors[person * FACTORS + i] * self.films.factors[
+                film * FACTORS + i
+            ]
+        return total
+
+    # Moves the numbers of one person and one film a little towards the rating.
+    def learn(mut self, rating: Rating):
+        person = rating.person
+        film = rating.film
+        error = rating.stars - self.guess(person, film)
+        person_bias = self.people.bias[person]
+        film_bias = self.films.bias[film]
+        self.people.bias[person] += SPEED * (error - SHRINK * person_bias)
+        self.films.bias[film] += SPEED * (error - SHRINK * film_bias)
+        for i in range(FACTORS):
+            mine = self.people.factors[person * FACTORS + i]
+            other = self.films.factors[film * FACTORS + i]
+            self.people.factors[person * FACTORS + i] += SPEED * (
+                error * other - SHRINK * mine
+            )
+            self.films.factors[film * FACTORS + i] += SPEED * (
+                error * mine - SHRINK * other
+            )
+
+    # The usual distance between the guesses and the real stars.
+    def distance(self, ratings: list[Rating]) -> float64:
+        mut total = 0.0
+        for rating in ratings:
+            miss = max(
+                min(self.guess(rating.person, rating.film), 5.0),
+                1.0,
+            ) - rating.stars
+            total += (miss * miss) as float64
+        return math.sqrt(total / ratings.len().to_float())
+
+
+# People and films have hidden tastes of 4 numbers. Films with low numbers are seen more.
+def make_ratings(
+    people: int64,
+    films: int64,
+    count: int64,
+    rng: mut Rng,
+) -> list[Rating]:
+    tastes = [rng.unit() * 2.0 - 1.0 for _ in range(4 * people)]
+    styles = [rng.unit() * 2.0 - 1.0 for _ in range(4 * films)]
+    mut seen = set[(int64, int64)]()
+    mut ratings: list[Rating] = []
+    for _ in range(count):
+        person = rng.next() % people
+        limit = 1 + rng.next() % films
+        film = rng.next() % limit
+        mut liking = 3.2 + rng.unit() - 0.5
+        for i in range(4):
+            liking += 1.2 * tastes[4 * person + i] * styles[4 * film + i]
+        if (person, film) not in seen:
+            seen.add((person, film))
+            stars = max(1, min(5, math.floor(liking + 0.5)))
+            ratings.append(Rating(person=person, film=film, stars=stars as float32))
+    return ratings
+
+
+def shuffle(order: mut list[int64], rng: mut Rng):
+    for i in reversed(range(1, order.len())):
+        other = rng.next() % (i + 1)
+        order.swap(i, other)
+
+
+# The five films with the highest guesses that this person has not rated.
+def recommend(
+    model: Recommender,
+    person: int64,
+    rated: list[int64],
+) -> list[(float32, int64)]:
+    seen = {film for film in rated}
+    mut guesses: list[(float32, int64)] = []
+    # The highest guess has the lowest negative, so it comes first.
+    for film in range(model.films.bias.len()):
+        if film not in seen:
+            guesses.append((-model.guess(person, film), film))
+    guesses.sort()
+    return guesses[:5]
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    people = to_int(sys.args()[0])
+    films = to_int(sys.args()[1])
+    count = to_int(sys.args()[2])
+    epochs = to_int(sys.args()[3])
+    mut rng = Rng(state=25013)
+    ratings = make_ratings(people, films, count, rng)
+    found = ratings.len()
+    # One rating in ten is kept back to test the guesses.
+    mut training: list[Rating] = []
+    mut tests: list[Rating] = []
+    mut rated: list[list[int64]] = [[] for _ in range(people)]
+    mut total = 0.0
+    for rating in own ratings:
+        rated[rating.person].append(rating.film)
+        if (training.len() + tests.len()) % 10 == 0:
+            tests.append(rating)
+        else:
+            total += rating.stars as float64
+            training.append(rating)
+    mut model = Recommender(
+        average=(total / training.len().to_float()) as float32,
+        people=make_table(people, rng),
+        films=make_table(films, rng),
+    )
+    before = model.distance(tests)
+    mut order = list(range(training.len()))
+    for _ in range(epochs):
+        shuffle(order, rng)
+        for place in order:
+            model.learn(training[place])
+    asked = min(people, 200)
+    mut stars = 0.0
+    mut films_given = set[int64]()
+    for person in range(asked):
+        for negative, film in recommend(model, person, rated[person]):
+            stars -= negative as float64
+            films_given.add(film)
+    print(
+        f"matrix_factorization people={people} films={films} ratings={found} epochs={epochs} before={before:.4f} fit={model.distance(training):.4f} after={model.distance(tests):.4f} stars={stars / (5 * asked).to_float():.4f} given={films_given.len()}"
+    )

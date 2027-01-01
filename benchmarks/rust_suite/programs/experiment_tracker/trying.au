@@ -1,0 +1,185 @@
+# Statements about sweeps, SPEC.md section 11.
+import math
+from changes import Beginning
+from changes import Change
+from faults import Fault
+from recording import time_of
+from runs import RUNNING
+from runs import state_name
+from statistics import measured
+from store import Store
+from sweeps import BUDGET
+from sweeps import HALVING
+from sweeps import Sweep
+from sweeps import budget_of
+from sweeps import make_sweep
+from syntax import NamedParameter
+from syntax import NamedText
+from syntax import SweepPlan
+from tables import Table
+from tables import new_table
+from units import UNIT
+from units import millionths
+from values import Parameter
+from values import Value
+from values import copied_parameter
+from values import parameter_literal
+from values import parameter_text
+
+
+public def add_sweep(store: mut Store, plan: SweepPlan) -> Result[str, Fault]:
+    project = try store.tracker.project(plan.project)
+    if store.tracker.sweep(plan.name).is_ok():
+        return Result.Err(Fault.Duplicate)
+    sweep = try make_sweep(plan, project)
+    output = f"trials={len(sweep.trials)}\n"
+    try store.commit([Change.Sweep(sweep)])
+    return Result.Ok(output)
+
+
+# Trials.
+
+
+public def start_trial(
+    store: mut Store,
+    name: str,
+    time: int64 | None,
+) -> Result[str, Fault]:
+    """Starts a run for the first trial that has none."""
+    position = try store.tracker.sweep(name)
+    waiting = store.tracker.sweeps[position].waiting()
+    if waiting is None:
+        return Result.Err(Fault.Done)
+    trial = waiting
+    beginning = Beginning(
+        run=store.tracker.next_run,
+        project=store.tracker.sweeps[position].project,
+        parent=0,
+        time=try time_of(store, time),
+        name=f"{name}-{trial + 1}",
+    )
+    run = beginning.run
+    parameters = trial_parameters(store.tracker.sweeps[position], trial)
+    mut output = f"run={run} trial={trial + 1}"
+    for item in parameters:
+        output += f" {item.name}={parameter_literal(item.value)}"
+    tag = NamedText(name="sweep", text=name.clone())
+    try store.commit(
+        [
+            Change.Start(beginning),
+            Change.Parameters(run, parameters),
+            Change.Tags(run, [tag]),
+            Change.Trial(position, trial, run),
+        ]
+    )
+    return Result.Ok(output + "\n")
+
+
+def trial_parameters(sweep: Sweep, trial: int64) -> list[NamedParameter]:
+    """The parameters of a trial's run by name."""
+    view values = sweep.trials[trial].values
+    mut found: list[NamedParameter] = []
+    for i, axis in enumerate(sweep.axes):
+        found.append(
+            NamedParameter(name=axis.clone(), value=copied_parameter(values[i]))
+        )
+    if sweep.method == HALVING:
+        budget = budget_of(sweep.keep, sweep.trials[trial].rung)
+        found.append(
+            NamedParameter(name=BUDGET.clone(), value=Parameter.Number(budget * UNIT))
+        )
+    found.sort(key=lambda (item: NamedParameter) -> str: item.name.clone())
+    return found
+
+
+# Halving.
+
+
+class Standing:
+    """A trial and what it is ordered by. The least is the best."""
+    trial: int64
+    key: float64
+
+
+public def advance(store: mut Store, name: str) -> Result[str, Fault]:
+    """Starts the next rung with the best trials of this one."""
+    position = try store.tracker.sweep(name)
+    view sweep = store.tracker.sweeps[position]
+    if sweep.method != HALVING:
+        return Result.Err(Fault.Type)
+    rung = sweep.rung()
+    if rung == sweep.rounds - 1:
+        return Result.Err(Fault.Done)
+    try check_ended(store, sweep, rung)
+    standings = try standings_of(store, sweep, rung)
+    count = max(len(standings) // sweep.keep, 1)
+    kept = [standing.trial for standing in standings[:count]]
+    best = kept[0] + 1
+    try store.commit([Change.Rung(position, kept)])
+    return Result.Ok(f"rung={rung + 1} kept={count} best={best}\n")
+
+
+def check_ended(store: Store, sweep: Sweep, rung: int64) -> Result[None, Fault]:
+    """Whether every trial of a rung has a run that is not running."""
+    for trial in sweep.trials:
+        if trial.rung == rung and (trial.run == 0 or is_running(store, trial.run)):
+            return Result.Err(Fault.State)
+    return Result.Ok(None)
+
+
+def is_running(store: Store, run: int64) -> bool:
+    return run in store.tracker.runs and store.tracker.runs[run].state == RUNNING
+
+
+def standings_of(
+    store: Store,
+    sweep: Sweep,
+    rung: int64,
+) -> Result[list[Standing], Fault]:
+    """The trials of a rung, the best one first."""
+    mut found: list[Standing] = []
+    for i, trial in enumerate(sweep.trials):
+        if trial.rung != rung:
+            continue
+        match try trial_value(store, sweep, trial.run):
+            case Value.Real(value):
+                key = -millionths(value) if sweep.highest else millionths(value)
+                found.append(Standing(trial=i, key=key))
+            case _:
+                found.append(Standing(trial=i, key=math.inf))
+    found.sort(key=lambda (standing: Standing) -> float64: standing.key)
+    return Result.Ok(found)
+
+
+def trial_value(store: Store, sweep: Sweep, run: int64) -> Result[Value, Fault]:
+    """What a trial's run reached. It is missing for a deleted run."""
+    view measure = sweep.measure
+    if measure is None or run not in store.tracker.runs:
+        return Result.Ok(Value.Missing)
+    return measured(store, store.tracker.runs[run], measure)
+
+
+public def trials(store: Store, name: str) -> Result[Table, Fault]:
+    """All trials of a sweep."""
+    view sweep = store.tracker.sweeps[try store.tracker.sweep(name)]
+    mut names = ["trial", "rung", "run", "state"]
+    names.extend(sweep.axes.copy())
+    mut table = new_table(names)
+    for i, trial in enumerate(sweep.trials):
+        mut row: list[str | None] = [f"{i + 1}", f"{trial.rung}"]
+        if trial.run == 0:
+            row.append(None)
+            row.append("waiting")
+        else:
+            row.append(f"{trial.run}")
+            row.append(run_state(store, trial.run))
+        for value in trial.values:
+            row.append(parameter_text(value))
+        table.rows.append(row)
+    return Result.Ok(table)
+
+
+def run_state(store: Store, run: int64) -> str:
+    if run not in store.tracker.runs:
+        return "deleted"
+    return state_name(store.tracker.runs[run].state)

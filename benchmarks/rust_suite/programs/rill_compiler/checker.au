@@ -1,0 +1,278 @@
+# Resolve names and check all code before removing dead paths.
+import arithmetic
+import bound
+import intrinsics
+import symbols
+from bound import Action
+from bound import Expr
+from bound import Fork
+from bound import Procedure
+from bound import Region
+from bound import Repeat
+from bound import Target
+from intrinsics import Builtin
+from symbols import Directory
+from symbols import Locals
+from symbols import Signature
+from syntax import Assignment
+from syntax import Block
+from syntax import Branch
+from syntax import Call
+from syntax import Declaration
+from syntax import Expression
+from syntax import Function
+from syntax import Loop
+from syntax import Statement
+from syntax import Type
+from syntax import Update
+
+
+def require_type(expected: Type, actual: Type) -> Result[None, str]:
+    if expected != actual:
+        return Result.Err("type")
+    return Result.Ok(None)
+
+
+def check_primitive(
+    primitive: Builtin,
+    arguments: list[Expression],
+    directory: Directory,
+    locals: Locals,
+) -> Result[Expr, str]:
+    if len(arguments) != intrinsics.arity(primitive):
+        return Result.Err("arity")
+    expected = intrinsics.argument(primitive)
+    output = intrinsics.output(primitive)
+    mut values: list[Expr] = []
+    for arg in arguments:
+        value = try expression(arg, directory, locals)
+        try require_type(expected, value.kind)
+        values.append(value)
+    return Result.Ok(bound.invoke(output, Target.Primitive(primitive), values))
+
+
+def check_arguments(
+    arguments: list[Expression],
+    signature: Signature,
+    directory: Directory,
+    locals: Locals,
+) -> Result[list[Expr], str]:
+    if len(arguments) != len(signature.parameters):
+        return Result.Err("arity")
+    mut values: list[Expr] = []
+    for i in range(len(arguments)):
+        value = try expression(arguments[i], directory, locals)
+        try require_type(signature.parameters[i], value.kind)
+        values.append(value)
+    return Result.Ok(values)
+
+
+def check_call(site: Call, directory: Directory, locals: Locals) -> Result[Expr, str]:
+    match intrinsics.lookup(site.name):
+        case Builtin as primitive:
+            return check_primitive(primitive, site.args, directory, locals)
+        case None:
+            pass
+    index = try directory.index(site.name)
+    sig = directory.signatures[index]
+    args = try check_arguments(site.args, sig, directory, locals)
+    return Result.Ok(bound.invoke(sig.output, Target.Procedure(index), args))
+
+
+def condition(
+    node: Expression,
+    directory: Directory,
+    locals: Locals,
+) -> Result[Expr, str]:
+    value = try expression(node, directory, locals)
+    try require_type(Type.Boolean, value.kind)
+    return Result.Ok(value)
+
+
+def expression(
+    node: Expression,
+    directory: Directory,
+    locals: Locals,
+) -> Result[Expr, str]:
+    match node:
+        case Expression.Number(value):
+            return Result.Ok(bound.constant(Type.Integer, value))
+        case Expression.Flag(value):
+            return Result.Ok(bound.constant(Type.Boolean, arithmetic.flag(value)))
+        case Expression.Reference(name):
+            variable = try locals.find(name)
+            return Result.Ok(bound.load(variable.kind, variable.slot))
+        case Expression.Prefix(op, operand):
+            value = try expression(operand, directory, locals)
+            kind = arithmetic.unary_type(op)
+            try require_type(kind, value.kind)
+            return Result.Ok(bound.prefix(kind, op, value))
+        case Expression.Infix(op, pair):
+            left = try expression(pair.left, directory, locals)
+            right = try expression(pair.right, directory, locals)
+            kind = try arithmetic.binary_type(op, left.kind, right.kind)
+            return Result.Ok(bound.infix(kind, op, left, right))
+        case Expression.Conditional(choice):
+            test = try condition(choice.condition, directory, locals)
+            yes = try expression(choice.yes, directory, locals)
+            no = try expression(choice.no, directory, locals)
+            try require_type(yes.kind, no.kind)
+            kind = yes.kind
+            return Result.Ok(bound.choose(kind, test, yes, no))
+        case Expression.Invoke(site):
+            return check_call(site, directory, locals)
+
+
+def declare(
+    item: Declaration,
+    directory: Directory,
+    locals: mut Locals,
+) -> Result[Action, str]:
+    # The initializer sees the outer binding, even if the new name hides it.
+    initial = try expression(item.initial, directory, locals)
+    try require_type(item.variable.kind, initial.kind)
+    slot = try locals.define(item.variable, item.writable)
+    return Result.Ok(Action.Initialize(slot, item.writable, initial))
+
+
+def assign(
+    item: Assignment,
+    directory: Directory,
+    locals: Locals,
+) -> Result[Action, str]:
+    variable = try locals.find(item.name)
+    if not variable.writable:
+        return Result.Err("immutable")
+    value = try expression(item.operand, directory, locals)
+    try require_type(variable.kind, value.kind)
+    match item.change:
+        case Update.Replace:
+            return Result.Ok(Action.Store(variable.slot, value))
+        case Update.Apply(op):
+            try require_type(Type.Integer, variable.kind)
+            read = bound.load(variable.kind, variable.slot)
+            result_value = bound.infix(Type.Integer, op, read, value)
+            return Result.Ok(Action.Store(variable.slot, result_value))
+
+
+class Context:
+    locals: Locals
+    output: Type
+    depth: int64
+
+    def nested(mut self, block: Block, directory: Directory) -> Result[Region, str]:
+        self.locals.enter()
+        body = try self.region(block, directory)
+        self.locals.leave()
+        return Result.Ok(body)
+
+    def branch(mut self, branch: Branch, directory: Directory) -> Result[Action, str]:
+        test = try condition(branch.condition, directory, self.locals)
+        yes = try self.nested(branch.yes, directory)
+        no = try self.nested(branch.no, directory)
+        return Result.Ok(Action.Branch(Fork(condition=test, yes=yes, no=no)))
+
+    def repeat(mut self, statement: Loop, directory: Directory) -> Result[Action, str]:
+        test = try condition(statement.condition, directory, self.locals)
+        self.depth += 1
+        body = try self.nested(statement.body, directory)
+        self.depth -= 1
+        return Result.Ok(Action.Repeat(Repeat(condition=test, body=body)))
+
+    def statement(
+        mut self,
+        node: Statement,
+        directory: Directory,
+    ) -> Result[Action, str]:
+        match node:
+            case Statement.Declare(item):
+                return declare(item, directory, self.locals)
+            case Statement.Assign(item):
+                return assign(item, directory, self.locals)
+            case Statement.Print(value):
+                checked = try expression(value, directory, self.locals)
+                return Result.Ok(Action.Emit(checked))
+            case Statement.Assert(value):
+                checked = try condition(value, directory, self.locals)
+                return Result.Ok(Action.Require(checked))
+            case Statement.Return(value):
+                checked = try expression(value, directory, self.locals)
+                try require_type(self.output, checked.kind)
+                return Result.Ok(Action.Return(checked))
+            case Statement.When(branch):
+                return self.branch(branch, directory)
+            case Statement.While(loop_body):
+                return self.repeat(loop_body, directory)
+            case Statement.Group(body):
+                region = try self.nested(body, directory)
+                return Result.Ok(Action.Scope(region))
+            case Statement.Break:
+                if self.depth == 0:
+                    return Result.Err("loop")
+                return Result.Ok(Action.Exit)
+            case Statement.Continue:
+                if self.depth == 0:
+                    return Result.Err("loop")
+                return Result.Ok(Action.Next)
+
+    def region(mut self, block: Block, directory: Directory) -> Result[Region, str]:
+        first = self.locals.active_start()
+        mut actions: list[Action] = []
+        mut returns = false
+        mut reachable = true
+        for source in block.statements:
+            action = try self.statement(source, directory)
+            if reachable:
+                if always_returns(action):
+                    returns = true
+                    reachable = false
+                elif transfers(action):
+                    reachable = false
+            actions.append(action)
+        end = self.locals.count()
+        return Result.Ok(Region(actions=actions, returns=returns, first=first, end=end))
+
+
+def always_returns(action: Action) -> bool:
+    match action:
+        case Action.Return(_):
+            return true
+        case Action.Branch(branch):
+            return branch.yes.returns and branch.no.returns
+        case Action.Scope(body):
+            return body.returns
+        case _:
+            return false
+
+
+def transfers(action: Action) -> bool:
+    match action:
+        case Action.Exit:
+            return true
+        case Action.Next:
+            return true
+        case _:
+            return false
+
+
+public def check_function(
+    function: Function,
+    directory: Directory,
+) -> Result[Procedure, str]:
+    locals = try symbols.locals_for(function)
+    mut context = Context(
+        locals=locals,
+        output=function.output,
+        depth=0,
+    )
+    body = try context.region(function.body, directory)
+    if not body.returns:
+        return Result.Err("return")
+    return Result.Ok(
+        Procedure(
+            parameters=len(function.parameters),
+            output=function.output,
+            slots=context.locals.types(),
+            body=body,
+        )
+    )

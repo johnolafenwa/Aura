@@ -1,0 +1,38 @@
+# The order of a dataset's shards and who reads which, SPEC.md section 7.
+from minstd import Rng
+from minstd import new_rng
+from minstd import seed_of
+from minstd import shuffle
+
+
+public def shard_order(seed: list[int64], count: int64) -> list[int64]:
+    """The numbers below `count` in an order that depends on the seed."""
+    requires count >= 0
+    ensures len(result) == count
+    mut places = list(range(count))
+    mut rng: Rng = new_rng(seed_of(seed))
+    shuffle(places, rng)
+    return places
+
+
+public def share_size(count: int64, lane: int64, lanes: int64) -> int64:
+    """How many of `count` shards a lane gets. The shares of two lanes differ by
+    at most one."""
+    ensures 0 <= result and result <= max(count, 0)
+    ensures lanes <= 0 or result - max(count, 0) // lanes <= 1
+    if count <= 0 or lane < 0 or lane >= lanes:
+        return 0
+    return count // lanes + (1 if lane < count % lanes else 0)
+
+
+public def share_of(order: list[int64], lane: int64, lanes: int64) -> list[int64]:
+    """The shards at the places of a lane: its number and every `lanes` after."""
+    return [order[place] for place in range(lane, len(order), lanes)]
+
+
+public def turn_after(worker: int64, workers: int64) -> int64:
+    """The worker whose turn comes next."""
+    ensures 0 <= result and (workers <= 0 or result < workers)
+    if worker < 0 or worker >= workers - 1:
+        return 0
+    return worker + 1

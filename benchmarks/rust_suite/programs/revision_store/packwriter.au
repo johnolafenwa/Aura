@@ -1,0 +1,115 @@
+# All variable fields have a restricted alphabet. No payload token can
+# contain a space or newline. Sort maps before writing for reproducibility.
+import fs
+import io
+import names
+from objects import Commit
+from objects import Pool
+from objects import Tree
+from repository import Merge
+from repository import Shelf
+from repository import Store
+
+
+class Writer:
+    rows: list[str]
+
+    def record(mut self, text: str):
+        self.rows.append(text.clone())
+
+    def blobs(mut self, pool: Pool):
+        count = pool.size()
+        self.record(f"blobs {count}")
+        for index in range(pool.texts.len()):
+            id = index + 1
+            text = pool.texts[index].clone()
+            self.record(f"blob {id} {text}")
+
+    def snapshot(mut self, kind: str, tree: Tree):
+        count = tree.size()
+        self.record(f"{kind} {count}")
+        for path in tree.paths():
+            id = tree.find(path)
+            self.record(f"file {path} {id}")
+
+    def commit(mut self, id: int64, commit: Commit):
+        first = commit.first
+        second = commit.second
+        message = commit.message.clone()
+        self.record(f"commit {id} {first} {second} {message}")
+        self.snapshot("tree", commit.tree)
+
+    def revisions(mut self, history: list[Commit]):
+        count = history.len()
+        self.record(f"history {count}")
+        for id in range(count):
+            self.commit(id, history[id])
+
+    def refs(mut self, kind: str, references: dict[str, int64]):
+        count = references.len()
+        self.record(f"{kind} {count}")
+        for name in sorted(references.keys()):
+            target = references[name]
+            self.record(f"ref {name} {target}")
+
+    def merge(mut self, state: Merge):
+        base = state.base
+        incoming = state.incoming
+        count = state.conflicts.len()
+        self.record(f"merge {base} {incoming} {count}")
+        mut paths = [path.clone() for path in state.conflicts]
+        paths.sort()
+        for path in paths:
+            self.record(f"conflict {path}")
+
+    def shelf(mut self, name: str, item: Shelf):
+        base = item.base
+        self.record(f"shelf {name} {base}")
+        self.snapshot("index", item.index)
+        self.snapshot("work", item.work)
+
+    def shelves(mut self, items: dict[str, Shelf]):
+        count = items.len()
+        self.record(f"shelves {count}")
+        for name in sorted(items.keys()):
+            self.shelf(name, items[name])
+
+    def repository(mut self, store: Store):
+        self.blobs(store.pool)
+        self.revisions(store.history)
+        self.refs("branches", store.branches)
+        self.refs("tags", store.tags)
+        self.record(f"current {store.current}")
+        self.snapshot("index", store.index)
+        self.snapshot("work", store.work)
+        self.merge(store.merge)
+        self.shelves(store.shelves)
+        self.record("end")
+
+    def pack(self) -> str:
+        payload = "\n".join(self.rows)
+        count = self.rows.len()
+        digest = names.checksum(0, payload)
+        return f"revision-store 1 {count} {digest}\n{payload}"
+
+
+public def serialize(store: Store) -> str:
+    mut writer = Writer(rows=[])
+    writer.repository(store)
+    return writer.pack()
+
+
+def checked(result: own Result[None, io.Error]) -> Result[None, str]:
+    match own result:
+        case Result.Ok(_):
+            return Result.Ok(None)
+        case Result.Err(_):
+            return Result.Err("io")
+
+
+public def save(store: Store, directory: str) -> Result[None, str]:
+    data = serialize(store)
+    temporary = f"{directory}/store.tmp"
+    path = f"{directory}/store.pack"
+    try checked(fs.write_bytes(temporary, data.to_bytes()))
+    return checked(fs.rename(temporary, path))

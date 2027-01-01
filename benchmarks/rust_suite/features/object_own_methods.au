@@ -1,0 +1,39 @@
+# Builds messages with methods that consume and return the object.
+import sys
+
+
+class Message:
+    subject: str
+    tags: list[str]
+    urgent: bool
+
+    def tag(own self, name: str) -> Message:
+        mut tags = self.tags
+        tags.append(name.clone())
+        return Message(subject=self.subject, tags=tags, urgent=self.urgent)
+
+    def hurry(own self) -> Message:
+        return Message(subject=self.subject, tags=self.tags, urgent=true)
+
+    def size(self) -> int64:
+        mut total = self.subject.byte_len()
+        for tag in self.tags:
+            total += tag.byte_len()
+        return total
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut total = 0
+    mut urgent = 0
+    for i in range(n):
+        mut message = Message(subject=f"note {i}", tags=[], urgent=false).tag(
+            "inbox"
+        ).tag("work")
+        if i % 3 == 0:
+            message = message.hurry()
+        if message.urgent:
+            urgent += 1
+        total += message.size()
+    print(f"object_own_methods n={n} total={total} urgent={urgent}")

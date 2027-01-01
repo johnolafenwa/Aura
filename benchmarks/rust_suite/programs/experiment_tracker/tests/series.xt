@@ -1,0 +1,23 @@
+# Smoothing, thinning, charts and reports.
+project p;
+start p "a <b> & \"c\"" at 1; start p "two" at 2; start p "flat" at 3; start p "none" at 4;
+log 1 step 0 m = 1; log 1 step 1 m = 3; log 1 step 2 m = 2; log 1 step 3 m = nan; log 1 step 4 m = 8; log 1 step 5 m = 5; log 1 step 6 m = 13; log 1 step 8 m = -2; log 1 step 9 m = 0.5; log 1 step 20 m = 4; log 1 step 21 m = 4; log 1 step 22 m = 9; log 1 step 30 m = 3.25;
+log 2 step 2 m = 0.001; log 2 step 4 m = 10; log 2 step 5 m = 100; log 2 step 100 m = 1000;
+log 3 step 5 flat = 7; log 4 step 5 flat = nan; log 4 step 1 m = nan;
+set 1 param opt = "adam"; set 2 param opt = "adam"; set 1 param lr = 0.5; set 2 param lr = 0.25;
+series 1 m; series 1 m smooth ema 0.9; series 1 m smooth ema 0; series 1 m smooth mean 3; series 1 m smooth median 4; series 1 m smooth median 1; series 1 m points 5; series 1 m points 3; series 1 m points 12; series 1 m points 11; series 1 m smooth mean 2 points 6;
+series 4 flat; series 3 flat smooth ema 0.5 points 3; series 3 m; series 9 m;
+series 1 m smooth ema 1; series 1 m smooth ema 1000000001; series 1 m smooth ema -1; series 1 m smooth mean 0; series 1 m smooth mean 10001; series 1 m points 2; series 1 m points 100001; series 1 m smooth cubic 3; series 1 m points 5 smooth mean 3;
+chart p metric m to "a.svg"; chart p metric m to "b.svg" band param.opt log; chart p metric m to "c.svg" where id == 2 log points 3 size 300 300 title "T < \"5\"";
+chart p metric m to "d.svg" band param.lr > 0.3 smooth mean 2 points 4; chart p metric m to "e.svg" band param.none; chart p metric flat to "f.svg"; chart p metric flat to "g.svg" log; chart p metric flat to "h.svg" band param.lr;
+chart p metric m to "x.svg" where id == 4; chart p metric nope to "x.svg"; chart nope metric m to "x.svg"; chart p metric m to "x.svg" where bogus; chart p metric m to "x.svg" band count(); chart p metric m to "x.svg" size 299 300; chart p metric m to "no/dir.svg"; chart p metric m to "x.svg" log smooth ema 0.5;
+report p to "r1.html"; report p to "r2.html" title "All & more" by metric.m.max; report nope to "r3.html"; report p to "r3.html" by m;
+project tiny; report tiny to "r3.html" by metric.m;
+start tiny "small" ; log 5 step 0 v = 0.000000001; log 5 step 1 v = 0.000000002; log 5 step 2 v = 0.000000004; log 5 step 3 w = 1000000000; log 5 step 4 w = -1000000000; log 5 step 1000000000000000000 w = 999999999.999999999;
+chart tiny metric v to "t1.svg"; chart tiny metric v to "t2.svg" log; chart tiny metric w to "t3.svg"; series 5 w; series 5 v; runs tiny select metric.w.area as a, metric.w.slope as s, metric.w.mean as m, metric.w.std as d, metric.v.std as e;
+start tiny "n1"; start tiny "n2"; start tiny "n3"; start tiny "n4"; start tiny "n5"; start tiny "n6"; start tiny "n7"; start tiny "n8"; start tiny "n9"; start tiny "n10"; start tiny "n11"; start tiny "n12"; start tiny "n13";
+log 6 step 1 v = 1; log 7 step 1 v = 2; log 8 step 1 v = 3; log 9 step 1 v = 4; log 10 step 1 v = 5; log 11 step 1 v = 6; log 12 step 1 v = 7; log 13 step 1 v = 8; log 14 step 1 v = 9; log 15 step 1 v = 10; log 16 step 1 v = 11; log 17 step 1 v = 12; log 18 step 1 v = 13;
+chart tiny metric v to "many.svg"; chart tiny metric v to "all.svg" band "x";
+# Steps so large that reals are further apart than 1.
+project far; start far "one"; log 19 step 1000000000000000000 m = 4; log 19 step 9007199254740992 n = 4; log 19 step 9007199254740991 k = 4;
+chart far metric m to "far1.svg"; chart far metric m to "far2.svg" band state log; chart far metric n to "far3.svg"; chart far metric k to "far4.svg"; report far to "far.html";

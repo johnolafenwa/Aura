@@ -1,0 +1,114 @@
+# Shrinks feature maps the way image models do, with max and average pooling of several
+# window sizes, strides and paddings, written out as plain loops.
+import math
+import sys
+import time
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A number from 0 to 1.
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+# Numbers between -scale / 2 and scale / 2.
+def random_array(shape: list[int64], scale: float64, rng: mut Rng) -> Array[float32]:
+    mut count = 1
+    for size in shape:
+        count *= size
+    mut values = list[float32].with_capacity(count)
+    for _ in range(count):
+        values.append(((rng.unit() - 0.5) * scale) as float32)
+    return Array[float32].from_list(values, shape)
+
+
+enum Kind:
+    Largest
+    Average
+
+
+class Pool:
+    kind: Kind
+    size: int64
+    stride: int64
+    padding: int64
+
+    # Windows that reach over an edge use only the numbers inside.
+    def forward(self, x: Array[float32]) -> Array[float32]:
+        shape = x.shape()
+        height = (shape[2] + 2 * self.padding - self.size) // self.stride + 1
+        width = (shape[3] + 2 * self.padding - self.size) // self.stride + 1
+        mut result = Array[float32].zeros([shape[0], shape[1], height, width])
+        for picture in range(shape[0]):
+            for channel in range(shape[1]):
+                for row in range(height):
+                    top = max(row * self.stride - self.padding, 0)
+                    bottom = min(row * self.stride - self.padding + self.size, shape[2])
+                    for column in range(width):
+                        left = max(column * self.stride - self.padding, 0)
+                        right = min(
+                            column * self.stride - self.padding + self.size,
+                            shape[3],
+                        )
+                        match self.kind:
+                            case Kind.Largest:
+                                mut largest = (-math.inf) as float32
+                                for i in range(top, bottom):
+                                    for j in range(left, right):
+                                        largest = max(
+                                            largest,
+                                            x[picture, channel, i, j],
+                                        )
+                                result[picture, channel, row, column] = largest
+                            case Kind.Average:
+                                mut total: float32 = 0.0
+                                for i in range(top, bottom):
+                                    for j in range(left, right):
+                                        total += x[picture, channel, i, j]
+                                count = (bottom - top) * (right - left)
+                                result[picture, channel, row, column] = total / (
+                                    count.to_float() as float32
+                                )
+        return result
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    channels = to_int(sys.args()[1])
+    size = to_int(sys.args()[2])
+    mut rng = Rng(state=8317)
+    pools = [
+        Pool(kind=Kind.Largest, size=3, stride=2, padding=1),
+        Pool(kind=Kind.Average, size=3, stride=1, padding=1),
+        Pool(kind=Kind.Largest, size=2, stride=2, padding=0),
+        Pool(kind=Kind.Average, size=5, stride=1, padding=2),
+    ]
+    mut x = random_array([count, channels, size, size], 2.0, rng)
+    started = time.monotonic()
+    mut means: list[str] = []
+    for pool in pools:
+        x = pool.forward(x)
+        means.append(f"{x.mean():.4f}")
+    # One number for each channel, from the whole map.
+    whole = x.reshape([count, channels, -1]).fast_sum(-1) / (
+        (x.shape()[2] * x.shape()[3]).to_float() as float32
+    )
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    print(
+        f"pooling pictures={count} channels={channels} side={x.shape()[2]} means={",".join(means)} least={whole.min() as float64:.4f} most={whole.max() as float64:.4f}"
+    )

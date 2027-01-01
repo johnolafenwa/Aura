@@ -1,0 +1,226 @@
+# Learns to predict prices of flats with gradient boosted trees. Every number is first put in
+# one of 32 bins, so that a split is found from sums for each bin.
+import math
+import sys
+
+BINS = 32
+FEATURES = 8
+SPEED = 0.2
+SHRINK = 1.0
+LEAST_ROWS = 5
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A number from 0 to 1.
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+class Flats:
+    # One list of values for each feature.
+    columns: list[list[float64]]
+    prices: list[float64]
+
+
+# The price follows from a few of the features, with steps and pairs that work together.
+def make_flats(count: int64, rng: mut Rng) -> Flats:
+    mut columns: list[list[float64]] = [[] for _ in range(FEATURES)]
+    mut prices: list[float64] = []
+    for _ in range(count):
+        for feature in range(FEATURES):
+            value = rng.unit()
+            columns[feature].append(value * value if feature % 2 == 1 else value)
+        size = columns[0][-1]
+        distance = columns[1][-1]
+        age = columns[2][-1]
+        floor = columns[3][-1]
+        mut price = 3.0 * size - 2.0 * distance + (rng.unit() - 0.5) * 0.4
+        if age > 0.7 and size < 0.5:
+            price -= 1.0
+        if floor > 0.4:
+            price += math.sin(6.0 * size)
+        prices.append(price)
+    return Flats(columns=columns, prices=prices)
+
+
+# The values between the bins, so that every bin gets about as many of the rows.
+def find_edges(values: list[float64]) -> list[float64]:
+    mut ordered = values.copy()
+    ordered.sort()
+    return [ordered[ordered.len() * bin // BINS] for bin in range(1, BINS)]
+
+
+# The number of edges that are not above the value.
+def find_bin(edges: list[float64], value: float64) -> int64:
+    mut low = 0
+    mut high = edges.len()
+    while low < high:
+        middle = (low + high) // 2
+        if edges[middle] <= value:
+            low = middle + 1
+        else:
+            high = middle
+    return low
+
+
+# A leaf has no feature (-1) and a value. Other nodes send rows with a bin up to `bin` to the
+# left child, and the others to the right child after it.
+class Node:
+    feature: int64
+    bin: int64
+    left: int64
+    value: float64
+
+
+class Split:
+    gain: float64
+    feature: int64
+    bin: int64
+
+
+class Total:
+    slope: float64
+    rows: int64
+
+
+# What a node is worth when all its rows get the best single value.
+def worth(slope: float64, rows: int64) -> float64:
+    return slope * slope / (rows.to_float() + SHRINK)
+
+
+# Tries every bin of every feature as the place to split these rows.
+def find_split(
+    bins: list[list[uint8]],
+    slopes: list[float64],
+    rows: list[int64],
+) -> Split:
+    mut best = Split(gain=0.000001, feature=-1, bin=0)
+    mut all = 0.0
+    for row in rows:
+        all += slopes[row]
+    whole = worth(all, rows.len())
+    for feature in range(FEATURES):
+        mut totals = [Total(slope=0.0, rows=0) for _ in range(BINS)]
+        for row in rows:
+            bin = bins[feature][row] as int64
+            totals[bin].slope += slopes[row]
+            totals[bin].rows += 1
+        mut slope = 0.0
+        mut count = 0
+        for bin in range(BINS - 1):
+            slope += totals[bin].slope
+            count += totals[bin].rows
+            others = rows.len() - count
+            if count >= LEAST_ROWS and others >= LEAST_ROWS:
+                gain = worth(slope, count) + worth(all - slope, others) - whole
+                if gain > best.gain:
+                    best = Split(gain=gain, feature=feature, bin=bin)
+    return best
+
+
+class Tree:
+    nodes: list[Node]
+
+    # Splits the rows until the tree is deep enough, and changes the guesses of its leaves.
+    def grow(
+        mut self,
+        place: int64,
+        bins: list[list[uint8]],
+        slopes: list[float64],
+        rows: list[int64],
+        depth: int64,
+        guesses: mut list[float64],
+    ):
+        if depth > 0:
+            split = find_split(bins, slopes, rows)
+            if split.feature >= 0:
+                view column = bins[split.feature]
+                lower = [row for row in rows if (column[row] as int64) <= split.bin]
+                upper = [row for row in rows if (column[row] as int64) > split.bin]
+                left = self.nodes.len()
+                self.nodes[place] = Node(
+                    feature=split.feature,
+                    bin=split.bin,
+                    left=left,
+                    value=0.0,
+                )
+                self.nodes.append(Node(feature=-1, bin=0, left=0, value=0.0))
+                self.nodes.append(Node(feature=-1, bin=0, left=0, value=0.0))
+                self.grow(left, bins, slopes, lower, depth - 1, guesses)
+                self.grow(left + 1, bins, slopes, upper, depth - 1, guesses)
+                return
+        mut slope = 0.0
+        for row in rows:
+            slope += slopes[row]
+        value = SPEED * slope / (rows.len().to_float() + SHRINK)
+        self.nodes[place].value = value
+        for row in rows:
+            guesses[row] += value
+
+    def predict(self, bins: list[list[uint8]], row: int64) -> float64:
+        mut place = 0
+        while self.nodes[place].feature >= 0:
+            view node = self.nodes[place]
+            if (bins[node.feature][row] as int64) <= node.bin:
+                place = node.left
+            else:
+                place = node.left + 1
+        return self.nodes[place].value
+
+
+def distance(guesses: list[float64], prices: list[float64]) -> float64:
+    mut total = 0.0
+    for guess, price in zip(guesses, prices):
+        total += (guess - price) * (guess - price)
+    return math.sqrt(total / prices.len().to_float())
+
+
+def put_in_bins(flats: Flats, edges: list[list[float64]]) -> list[list[uint8]]:
+    return [
+        [
+            find_bin(edges[feature], value) as uint8 for value in column
+        ] for feature, column in enumerate(flats.columns)
+    ]
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    tree_count = to_int(sys.args()[1])
+    depth = to_int(sys.args()[2])
+    mut rng = Rng(state=26017)
+    training = make_flats(count, rng)
+    tests = make_flats(count // 4, rng)
+    edges = [find_edges(column) for column in training.columns]
+    bins = put_in_bins(training, edges)
+    test_bins = put_in_bins(tests, edges)
+    average = sum(training.prices) / count.to_float()
+    mut guesses = [average for _ in range(count)]
+    mut test_guesses = [average for _ in tests.prices]
+    before = distance(test_guesses, tests.prices)
+    rows = list(range(count))
+    mut nodes = 0
+    for _ in range(tree_count):
+        slopes = [price - guess for price, guess in zip(training.prices, guesses)]
+        mut tree = Tree(nodes=[Node(feature=-1, bin=0, left=0, value=0.0)])
+        tree.grow(0, bins, slopes, rows, depth, guesses)
+        for row in range(test_guesses.len()):
+            test_guesses[row] += tree.predict(test_bins, row)
+        nodes += tree.nodes.len()
+    print(
+        f"boosted_trees rows={count} trees={tree_count} depth={depth} nodes={nodes} before={before:.5f} fit={distance(guesses, training.prices):.5f} after={distance(test_guesses, tests.prices):.5f}"
+    )

@@ -1,0 +1,80 @@
+# Mirror four document revisions with deletes, same-size edits and atomic replacements.
+import fs
+import io
+import sys
+
+
+class Stats:
+    writes: int64
+    removed: int64
+    size: int64
+
+
+def publish(live: str, n: int64, version: int64) -> Result[None, io.Error]:
+    requires 1 <= n <= 10000000
+    requires 0 <= version < 4
+    for i in range(n):
+        path = f"{live}/doc{i}"
+        if (i + version) % 11 == 0:
+            if fs.exists(path):
+                try fs.remove_file(path)
+        else:
+            revision = (i % 5 + version) // 5
+            text = f"page:{i}:{revision}\n".repeat(1 + i % 19)
+            try fs.write_string(path, text)
+    return Result.Ok(None)
+
+
+def sync(live: str, backup: str, stats: mut Stats) -> Result[None, io.Error]:
+    for name in try fs.read_dir(live):
+        source = f"{live}/{name}"
+        destination = f"{backup}/{name}"
+        if fs.exists(destination):
+            if (try fs.read_bytes(source)) == (try fs.read_bytes(destination)):
+                continue
+        temp = f"{destination}.tmp"
+        count = try fs.copy_file(source, temp)
+        try fs.rename(temp, destination)
+        stats.size += count
+        stats.writes += 1
+    for name in try fs.read_dir(backup):
+        if not fs.exists(f"{live}/{name}"):
+            try fs.remove_file(f"{backup}/{name}")
+            stats.removed += 1
+    return Result.Ok(None)
+
+
+def run(n: int64, root: str) -> Result[str, io.Error]:
+    requires 1 <= n <= 10000000
+    try fs.create_dir(root)
+    live = f"{root}/live"
+    backup = f"{root}/backup"
+    try fs.create_dir(live)
+    try fs.create_dir(backup)
+    mut stats = Stats(writes=0, removed=0, size=0)
+    for version in range(4):
+        try publish(live, n, version)
+        try sync(live, backup, stats)
+    files = (try fs.read_dir(backup)).len()
+    return Result.Ok(
+        f"snapshot_sync files={files} writes={stats.writes} removed={stats.removed} bytes={stats.size}"
+    )
+
+
+def main() -> int32:
+    args = sys.args()
+    if args.len() != 2:
+        return 2
+    match parse_int64(args[0]):
+        case Result.Ok(n):
+            if n < 1 or n > 10000000:
+                return 2
+            match run(n, f"{args[1]}/snapshot_sync"):
+                case Result.Ok(line):
+                    print(line)
+                    return 0
+                case Result.Err(error):
+                    print(error)
+                    return 1
+        case Result.Err(_):
+            return 2

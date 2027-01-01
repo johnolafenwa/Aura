@@ -1,0 +1,217 @@
+# The configuration of a service, SPEC.md section 6.
+import json
+from faults import Fault
+from faults import new_fault
+from files import object_in
+from json_input import Fields
+from json_input import fields_of
+from json_input import object_text
+from json_input import text_value
+from json_input import whole_value
+
+MOST_DATASETS = 16
+MILLION = 1000000
+# The most tokens in a batch.
+MOST_PLACES = 4194304
+
+FIELDS: list[str] = [
+    "seed",
+    "vocab",
+    "datasets",
+    "mixing",
+    "shuffle_shards",
+    "buffer",
+    "packing",
+    "open_rows",
+    "sequence",
+    "batch",
+    "partial",
+    "ranks",
+    "workers",
+    "prefetch",
+    "damaged",
+]
+DATASET_FIELDS: list[str] = [
+    "manifest",
+    "weight",
+    "epochs",
+    "min_tokens",
+    "max_tokens",
+]
+
+
+public class DatasetSettings:
+    public manifest: str
+    public weight: int64
+    # How often to go through the dataset, or 0 for without end.
+    public epochs: int64
+    public min_tokens: int64
+    # The longest sample to use, or 0 for any.
+    public max_tokens: int64
+
+    def value(self) -> json.Value:
+        values: dict[str, json.Value] = {
+            "manifest": text_value(self.manifest),
+            "weight": whole_value(self.weight),
+            "epochs": whole_value(self.epochs),
+            "min_tokens": whole_value(self.min_tokens),
+            "max_tokens": whole_value(self.max_tokens),
+        }
+        return json.Value.Object(values)
+
+    public def copied(self) -> DatasetSettings:
+        return DatasetSettings(
+            manifest=self.manifest.clone(),
+            weight=self.weight,
+            epochs=self.epochs,
+            min_tokens=self.min_tokens,
+            max_tokens=self.max_tokens,
+        )
+
+
+public class Settings:
+    public seed: int64
+    public vocab: str
+    public datasets: list[DatasetSettings]
+    # Whether datasets are mixed evenly and not by chance.
+    public is_even: bool
+    public shuffle_shards: bool
+    public buffer: int64
+    # Whether samples are split over rows and not kept whole.
+    public is_split: bool
+    public open_rows: int64
+    public sequence: int64
+    public batch: int64
+    public partial: bool
+    public ranks: int64
+    public workers: int64
+    public prefetch: int64
+    # Whether damaged shards are left out.
+    public skips_damaged: bool
+
+    public def lanes(self) -> int64:
+        return self.ranks * self.workers
+
+    public def text(self) -> str:
+        """The settings that decide what the service gives, all written out."""
+        values: dict[str, json.Value] = {
+            "seed": whole_value(self.seed),
+            "vocab": text_value(self.vocab),
+            "datasets": json.Value.Array([item.value() for item in self.datasets]),
+            "mixing": text_value("even" if self.is_even else "random"),
+            "shuffle_shards": json.Value.Bool(self.shuffle_shards),
+            "buffer": whole_value(self.buffer),
+            "packing": text_value("split" if self.is_split else "fit"),
+            "open_rows": whole_value(self.open_rows),
+            "sequence": whole_value(self.sequence),
+            "batch": whole_value(self.batch),
+            "partial": json.Value.Bool(self.partial),
+            "ranks": whole_value(self.ranks),
+            "workers": whole_value(self.workers),
+            "damaged": text_value("skip" if self.skips_damaged else "fail"),
+        }
+        return object_text(values)
+
+    public def copied(self) -> Settings:
+        return Settings(
+            seed=self.seed,
+            vocab=self.vocab.clone(),
+            datasets=[item.copied() for item in self.datasets],
+            is_even=self.is_even,
+            shuffle_shards=self.shuffle_shards,
+            buffer=self.buffer,
+            is_split=self.is_split,
+            open_rows=self.open_rows,
+            sequence=self.sequence,
+            batch=self.batch,
+            partial=self.partial,
+            ranks=self.ranks,
+            workers=self.workers,
+            prefetch=self.prefetch,
+            skips_damaged=self.skips_damaged,
+        )
+
+
+public def read_settings(data: list[uint8], name: str) -> Result[Settings, Fault]:
+    """Reads a configuration file. It does not look at the files that it names."""
+    mut fields: Fields = try object_in(data, name)
+    match own check_settings(fields):
+        case Result.Ok(settings):
+            return Result.Ok(settings)
+        case Result.Err(place):
+            return Result.Err(new_fault("config", place))
+
+
+def check_settings(fields: mut Fields) -> Result[Settings, str]:
+    """Makes the settings, or gives the place of the first wrong field."""
+    ensures match result:
+        case Result.Ok(settings): settings.ranks >= 1 and settings.workers >= 1
+        case Result.Err(_): true
+    ensures match result:
+        case Result.Ok(settings): settings.batch * settings.sequence <= MOST_PLACES
+        case Result.Err(_): true
+    ensures match result:
+        case Result.Ok(settings): settings.prefetch >= 1 and settings.open_rows >= 1
+        case Result.Err(_): true
+    try fields.allow_only(FIELDS)
+    seed = try fields.within("seed", 1, 2147483646)
+    vocab = try fields.path_text("vocab")
+    mut datasets: list[DatasetSettings] = []
+    items = try fields.items("datasets")
+    if items.is_empty() or len(items) > MOST_DATASETS:
+        return Result.Err("datasets")
+    for item in own items:
+        place = f"datasets[{datasets.len()}]"
+        datasets.append(try read_dataset(item, place))
+    mixing = try fields.choice_or("mixing", ["random", "even"], "random")
+    shuffle_shards = try fields.flag_or("shuffle_shards", true)
+    buffer = try fields.within_or("buffer", 1, 65536, 256)
+    packing = try fields.choice_or("packing", ["split", "fit"], "split")
+    open_rows = try fields.within_or("open_rows", 1, 64, 1)
+    sequence = try fields.within("sequence", 2, 32768)
+    batch = try fields.within("batch", 1, 4096)
+    if batch * sequence > MOST_PLACES:
+        return Result.Err("batch")
+    partial = try fields.flag_or("partial", true)
+    ranks = try fields.within_or("ranks", 1, 64, 1)
+    workers = try fields.within_or("workers", 1, 16, 1)
+    prefetch = try fields.within_or("prefetch", 1, 1024, 4)
+    damaged = try fields.choice_or("damaged", ["fail", "skip"], "fail")
+    return Result.Ok(
+        Settings(
+            seed=seed,
+            vocab=vocab,
+            datasets=datasets,
+            is_even=mixing == "even",
+            shuffle_shards=shuffle_shards,
+            buffer=buffer,
+            is_split=packing == "split",
+            open_rows=open_rows,
+            sequence=sequence,
+            batch=batch,
+            partial=partial,
+            ranks=ranks,
+            workers=workers,
+            prefetch=prefetch,
+            skips_damaged=damaged == "skip",
+        )
+    )
+
+
+def read_dataset(value: own json.Value, place: str) -> Result[DatasetSettings, str]:
+    mut fields: Fields = try fields_of(value, place + ".", place)
+    try fields.allow_only(DATASET_FIELDS)
+    manifest = try fields.path_text("manifest")
+    weight = try fields.within_or("weight", 1, MILLION, 1)
+    epochs = try fields.within_or("epochs", 0, MILLION, 0)
+    min_tokens = try fields.within_or("min_tokens", 1, MILLION, 1)
+    max_tokens = try fields.within_or("max_tokens", 0, MILLION, 0)
+    return Result.Ok(
+        DatasetSettings(
+            manifest=manifest,
+            weight=weight,
+            epochs=epochs,
+            min_tokens=min_tokens,
+            max_tokens=max_tokens,
+        )
+    )

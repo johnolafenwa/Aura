@@ -1,0 +1,20 @@
+# Takes rows out of an Array and puts changed rows back.
+import sys
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    rows = 64
+    columns = 128
+    mut table = Array[float32].zeros([rows, columns])
+    for row in range(rows):
+        for column in range(columns):
+            table[row, column] = ((row * 3 + column) % 7) as float32
+    mut total = 0.0
+    for round in range(n):
+        for row in range(rows):
+            line = table[row, :] * 0.5
+            total += line.sum() as float64
+            table[(row + 1) % rows, :] = line + (round % 3) as float32
+    print(f"array_row_slices n={n} total={total:.2f}")

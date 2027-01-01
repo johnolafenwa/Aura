@@ -1,0 +1,38 @@
+# Encodes bytes as hexadecimal and base64 and reads them back.
+import bytes
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut data: list[uint8] = []
+    mut seed = 13
+    for _ in range(n):
+        seed = step(seed)
+        data.append((seed % 256) as uint8)
+    hexed = bytes.hex_encode(data)
+    coded = bytes.base64_encode(data)
+    mut same = 0
+    mut total = 0
+    match bytes.hex_decode(hexed):
+        case Result.Ok(back):
+            if back == data:
+                same += 1
+            for value in back:
+                total += value as int64
+        case Result.Err(_):
+            pass
+    match bytes.base64_decode(coded):
+        case Result.Ok(back):
+            if back == data:
+                same += 1
+        case Result.Err(_):
+            pass
+    print(
+        f"bytes_round_trip n={n} same={same} total={total} sizes={hexed.byte_len()},{coded.byte_len()}"
+    )

@@ -1,0 +1,258 @@
+# A directory with a vocabulary, shards and an index of them, SPEC.md section 5.
+import fs
+import json
+from faults import Fault
+from faults import fault
+from faults import stored
+from jsontext import parse_object
+from jsontext import quoted
+from jsontext import text_field
+from jsontext import whole_field
+from shards import Expected
+from shards import Shard
+from shards import read_shard
+from shards import shard_bytes
+from vocabulary import LARGEST_VOCABULARY
+from vocabulary import Vocabulary
+from vocabulary import learn_vocabulary
+from vocabulary import read_vocabulary
+from vocabulary import write_vocabulary
+
+
+public class Item:
+    """A shard as the index lists it."""
+    public file: str
+    public split: str
+    public documents: int64
+    public tokens: int64
+
+
+public class Dataset:
+    public vocabulary: Vocabulary
+    public items: list[Item]
+    # The contents, in the order of the items.
+    public shards: list[Shard]
+
+    public def split(self, name: str) -> list[list[int64]]:
+        """The tokens of each shard of a split."""
+        mut found: list[list[int64]] = []
+        for i, item in enumerate(self.items):
+            if item.split == name:
+                found.append(self.shards[i].tokens.copy())
+        return found
+
+    public def describe(self) -> list[str]:
+        """The dataset as a script prints it."""
+        train = totals(self.items, "train")
+        validation = totals(self.items, "validation")
+        mut lines = [
+            f"vocabulary={self.vocabulary.size()} train={train} validation={validation}"
+        ]
+        for i, item in enumerate(self.items):
+            counts = f"documents={item.documents} tokens={item.tokens}"
+            lines.append(f"{item.file} {counts} hash={self.shards[i].hash}")
+        return lines
+
+
+def totals(items: list[Item], split: str) -> str:
+    mut documents = 0
+    mut tokens = 0
+    for item in items:
+        if item.split == split:
+            documents += item.documents
+            tokens += item.tokens
+    return f"{documents}/{tokens}"
+
+
+# Preparing.
+
+
+class Packer:
+    """Collects documents and writes a shard whenever it has enough."""
+    directory: str
+    split: str
+    vocabulary: int64
+    wanted: int64
+    written: int64
+    lengths: list[int64]
+    tokens: list[int64]
+    items: list[Item]
+
+    def add(mut self, document: own list[int64]) -> Result[None, Fault]:
+        self.lengths.append(len(document))
+        self.tokens.extend(document)
+        if len(self.tokens) >= self.wanted:
+            try self.close()
+        return Result.Ok(None)
+
+    def close(mut self) -> Result[None, Fault]:
+        """Writes the collected documents, if there are any."""
+        if self.lengths.is_empty():
+            return Result.Ok(None)
+        file = f"{self.split}-{self.written:05d}.tok"
+        path = f"{self.directory}/{file}"
+        data = shard_bytes(self.lengths, self.tokens, self.vocabulary)
+        try stored(fs.write_bytes(path, data), path)
+        self.items.append(
+            Item(
+                file=file,
+                split=self.split.clone(),
+                documents=len(self.lengths),
+                tokens=len(self.tokens),
+            )
+        )
+        self.written += 1
+        self.lengths = []
+        self.tokens = []
+        return Result.Ok(None)
+
+
+def new_packer(directory: str, split: str, vocabulary: int64, wanted: int64) -> Packer:
+    return Packer(
+        directory=directory.clone(),
+        split=split.clone(),
+        vocabulary=vocabulary,
+        wanted=wanted,
+        written=0,
+        lengths=[],
+        tokens=[],
+        items=[],
+    )
+
+
+public def is_validation(document: int64, every: int64) -> bool:
+    """Whether a document is kept out of training."""
+    requires document >= 0 and every >= 0
+    if every == 0:
+        return false
+    return document % every == every - 1
+
+
+public def prepare(
+    documents: list[str],
+    directory: str,
+    shard_tokens: int64,
+    validation: int64,
+) -> Result[None, Fault]:
+    """Writes the dataset of these documents."""
+    requires shard_tokens >= 1 and validation >= 0
+    vocabulary = try learn_vocabulary(documents)
+    try stored(fs.create_dir_all(directory), directory)
+    try write_vocabulary(f"{directory}/vocabulary.json", vocabulary)
+    size = vocabulary.size()
+    mut items: list[Item] = []
+    for split in ["train", "validation"]:
+        mut packer = new_packer(directory, split, size, shard_tokens)
+        for i in range(len(documents)):
+            if is_validation(i, validation) == (split == "validation"):
+                mut tokens = try vocabulary.encode(documents[i])
+                tokens.append(vocabulary.end())
+                try packer.add(tokens)
+        try packer.close()
+        for item in packer.items:
+            items.append(copied(item))
+    path = f"{directory}/index.json"
+    return stored(fs.write_string(path, index_text(items, size)), path)
+
+
+def copied(item: Item) -> Item:
+    return Item(
+        file=item.file.clone(),
+        split=item.split.clone(),
+        documents=item.documents,
+        tokens=item.tokens,
+    )
+
+
+def index_text(items: list[Item], vocabulary: int64) -> str:
+    mut parts: list[str] = []
+    for item in items:
+        names = f"\"file\":{quoted(item.file)},\"split\":{quoted(item.split)}"
+        parts.append(
+            f"{{\"documents\":{item.documents},{names},\"tokens\":{item.tokens}}}"
+        )
+    return f"{{\"shards\":[{",".join(parts)}],\"vocabulary\":{vocabulary}}}"
+
+
+# Opening.
+
+
+class Index:
+    items: list[Item]
+    vocabulary: int64
+    invariant 1 <= self.vocabulary and self.vocabulary <= LARGEST_VOCABULARY
+
+
+def bad_index() -> Fault:
+    return fault("index", "")
+
+
+def read_index(path: str) -> Result[Index, Fault]:
+    data = try stored(fs.read_bytes(path), path)
+    match own parse_object(data):
+        case dict[str, json.Value] as fields:
+            if len(fields) != 2:
+                return Result.Err(bad_index())
+            vocabulary = whole_field(fields, "vocabulary")
+            if vocabulary is None:
+                return Result.Err(bad_index())
+            if vocabulary < 1 or vocabulary > LARGEST_VOCABULARY:
+                return Result.Err(bad_index())
+            mut found = fields
+            match own found.remove("shards"):
+                case Lookup.Found(value):
+                    items = try read_items(value)
+                    return Result.Ok(Index(items=items, vocabulary=vocabulary))
+                case Lookup.Missing:
+                    return Result.Err(bad_index())
+        case None:
+            return Result.Err(bad_index())
+
+
+def read_items(value: own json.Value) -> Result[list[Item], Fault]:
+    mut items: list[Item] = []
+    match own json.into_array(value):
+        case list[json.Value] as values:
+            for one in own values:
+                items.append(try read_item(one))
+            return Result.Ok(items)
+        case None:
+            return Result.Err(bad_index())
+
+
+def read_item(value: own json.Value) -> Result[Item, Fault]:
+    match own json.into_object(value):
+        case dict[str, json.Value] as fields:
+            documents = whole_field(fields, "documents")
+            tokens = whole_field(fields, "tokens")
+            file = text_field(fields, "file")
+            split = text_field(fields, "split")
+            if documents is None or tokens is None or len(fields) != 4:
+                return Result.Err(bad_index())
+            if file is None or split is None:
+                return Result.Err(bad_index())
+            if split != "train" and split != "validation":
+                return Result.Err(bad_index())
+            return Result.Ok(
+                Item(file=file, split=split, documents=documents, tokens=tokens)
+            )
+        case None:
+            return Result.Err(bad_index())
+
+
+public def open_dataset(directory: str) -> Result[Dataset, Fault]:
+    """Reads a dataset and checks all its files."""
+    index = try read_index(f"{directory}/index.json")
+    vocabulary = try read_vocabulary(
+        f"{directory}/vocabulary.json",
+        index.vocabulary,
+    )
+    mut shards: list[Shard] = []
+    for item in index.items:
+        expected = Expected(
+            documents=item.documents,
+            tokens=item.tokens,
+            vocabulary=index.vocabulary,
+        )
+        shards.append(try read_shard(f"{directory}/{item.file}", expected))
+    return Result.Ok(Dataset(vocabulary=vocabulary, items=index.items, shards=shards))

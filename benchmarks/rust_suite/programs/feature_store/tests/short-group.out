@@ -1,0 +1,9 @@
+> apply "short-group.features"
+entity u new
+source a new
+view v@1 new
+service s new
+> drift s "one-group"
+error: empty
+> drift s "short-group"
+error: corrupt

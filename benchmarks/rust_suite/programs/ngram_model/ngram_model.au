@@ -1,0 +1,191 @@
+# Learns a three-word language model from text and ranks new documents by how odd they are.
+#
+# It counts runs of one, two and three words. A run that was never seen falls back
+# to the shorter one at a lower weight. Documents with a low perplexity read like
+# the training text, which is how web text is filtered.
+import math
+import sys
+
+STARTS = [
+    "b",
+    "br",
+    "c",
+    "d",
+    "f",
+    "gl",
+    "h",
+    "k",
+    "l",
+    "m",
+    "n",
+    "p",
+    "s",
+    "st",
+    "t",
+    "w",
+]
+MIDDLES = ["a", "e", "i", "o", "u", "ai", "ee", "ou"]
+WORDS = 20000
+UNKNOWN = 0
+BEGIN = 1
+BACK_OFF = 0.4
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def make_word(id: int64) -> str:
+    mut word = ""
+    mut left = id
+    while true:
+        word += STARTS[left % 16] + MIDDLES[left // 16 % 8]
+        left = left // 128
+        if left == 0:
+            return word
+
+
+# A word mostly depends on the one before it. A share of the words, `noise` in 16, is random.
+def make_document(length: int64, noise: int64, words: list[str], rng: mut Rng) -> str:
+    mut parts: list[str] = []
+    mut last = 0
+    for _ in range(length):
+        if rng.next() % 16 < noise:
+            last = rng.next() % (1 + rng.next() % WORDS)
+        else:
+            last = (last * 7919 + rng.next() % 4 * 61 + 17) % (WORDS // 4)
+        parts.append(words[last].clone())
+    return " ".join(parts)
+
+
+class Model:
+    # Words seen twice or more. The others share one id.
+    ids: dict[str, int64]
+    total: int64
+    singles: list[int64]
+    pairs: dict[(int64, int64), int64]
+    triples: dict[(int64, int64, int64), int64]
+
+    def encode(self, document: str) -> list[int64]:
+        mut ids = [BEGIN, BEGIN]
+        for word in document.split(" "):
+            match self.ids.lookup(word):
+                case Lookup.Found(id):
+                    ids.append(id)
+                case Lookup.Missing:
+                    ids.append(UNKNOWN)
+        return ids
+
+    def learn(mut self, document: str):
+        ids = self.encode(document)
+        self.singles[BEGIN] += 1
+        # The words that start a document follow the pair (BEGIN, BEGIN).
+        for i in range(1, ids.len()):
+            pair = (ids[i - 1], ids[i])
+            match mut self.pairs.lookup(pair):
+                case Lookup.Found(count):
+                    count += 1
+                case Lookup.Missing:
+                    self.pairs[pair] = 1
+            if i > 1:
+                self.singles[ids[i]] += 1
+                self.total += 1
+                triple = (ids[i - 2], ids[i - 1], ids[i])
+                match mut self.triples.lookup(triple):
+                    case Lookup.Found(count):
+                        count += 1
+                    case Lookup.Missing:
+                        self.triples[triple] = 1
+
+    # How likely the last word is after the two before it.
+    def chance(self, first: int64, second: int64, word: int64) -> float64:
+        match self.triples.lookup((first, second, word)):
+            case Lookup.Found(count):
+                return count.to_float() / self.pairs[(first, second)].to_float()
+            case Lookup.Missing:
+                pass
+        match self.pairs.lookup((second, word)):
+            case Lookup.Found(count):
+                return BACK_OFF * count.to_float() / self.singles[second].to_float()
+            case Lookup.Missing:
+                pass
+        smooth = (self.singles[word] + 1).to_float() / (
+            self.total + self.singles.len()
+        ).to_float()
+        return BACK_OFF * BACK_OFF * smooth
+
+    def perplexity(self, document: str) -> float64:
+        ids = self.encode(document)
+        mut sum = 0.0
+        for i in range(2, ids.len()):
+            sum += math.log(self.chance(ids[i - 2], ids[i - 1], ids[i]))
+        return math.exp(-sum / (ids.len() - 2).to_float())
+
+
+def make_model(documents: list[str]) -> Model:
+    mut counts: dict[str, int64] = {}
+    for document in documents:
+        for word in document.split(" "):
+            match mut counts.lookup(word):
+                case Lookup.Found(count):
+                    count += 1
+                case Lookup.Missing:
+                    counts[word.clone()] = 1
+    mut ids: dict[str, int64] = {}
+    for word, count in counts.items():
+        if count > 1:
+            id = ids.len() + 2
+            ids[word.clone()] = id
+    singles = [0] * (ids.len() + 2)
+    mut model = Model(ids=ids, total=0, singles=singles, pairs={}, triples={})
+    for document in documents:
+        model.learn(document)
+    return model
+
+
+class Scored:
+    document: int64
+    perplexity: float64
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=353)
+    words = [make_word(id) for id in range(WORDS)]
+    mut training: list[str] = []
+    for _ in range(count):
+        length = 100 + rng.next() % 400
+        training.append(make_document(length, 3, words, rng))
+    model = make_model(training)
+    mut scored: list[Scored] = []
+    for i in range(count // 2):
+        length = 50 + rng.next() % 200
+        noise = rng.next() % 17
+        document = make_document(length, noise, words, rng)
+        scored.append(Scored(document=i, perplexity=model.perplexity(document)))
+    scored.sort(key=lambda score: score.perplexity)
+    # Only the more likely half is kept.
+    kept = scored.len() // 2
+    mut sum = 0.0
+    mut checksum = 0
+    for i in range(kept):
+        view score = scored[i]
+        sum += score.perplexity
+        checksum = (checksum * 31 + score.document) % 1000000007
+        checksum = (checksum * 31 + round(score.perplexity * 100.0)) % 1000000007
+    print(
+        f"ngram_model documents={count} vocabulary={model.singles.len()} words={model.total} pairs={model.pairs.len()} triples={model.triples.len()} kept={kept} mean={sum / kept.to_float():.3f} limit={scored[kept].perplexity:.3f} checksum={checksum}"
+    )

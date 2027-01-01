@@ -1,0 +1,219 @@
+# Makes the benchmark's corpus from a seed: prose from a pool of made-up words,
+# with messy spacing, copies, near copies, short and junk documents, special
+# tokens, control characters and bad lines, SPEC.md section 12.
+from jsontext import append_json_string
+from minstd import Minstd, new_minstd
+
+ONSETS = [
+    "",
+    "b",
+    "br",
+    "c",
+    "ch",
+    "d",
+    "f",
+    "g",
+    "gr",
+    "h",
+    "j",
+    "k",
+    "l",
+    "m",
+    "n",
+    "p",
+    "pl",
+    "r",
+    "s",
+    "sh",
+    "st",
+    "t",
+    "th",
+    "tr",
+    "v",
+    "w",
+    "z",
+]
+VOWELS = ["a", "e", "i", "o", "u", "ai", "ea", "ou", "y", "é", "ö", "ü"]
+CODAS = ["", "", "n", "r", "s", "t", "l", "nd", "ng", "st", "ck", "x"]
+FOREIGN = ["東京", "日本語", "москва", "привет", "Ελλάδα", "naïve", "😀"]
+SEPARATORS = [" ", "  ", "\t", "\u{a0}", "\r\n", " \n\n\n "]
+JUNK = ["#", "$", "%", "--", "==", "|", "+", "@"]
+public POOL_SIZE: int64 = 4000
+
+
+def capitalised(word: str) -> str:
+    """The word with its first byte upper case when it is a to z."""
+    mut data = word.to_bytes()
+    if len(data) > 0 and data[0] >= 97 and data[0] <= 122:
+        data[0] -= 32
+    match own str.from_bytes(data):
+        case Result.Ok(text):
+            return text
+        case Result.Err(_):
+            return word.clone()
+
+
+def upper_ascii(word: str) -> str:
+    mut data = word.to_bytes()
+    for i in range(len(data)):
+        byte = data[i]
+        if byte >= 97 and byte <= 122:
+            data[i] -= 32
+    match own str.from_bytes(data):
+        case Result.Ok(text):
+            return text
+        case Result.Err(_):
+            return word.clone()
+
+
+public class Generator:
+    rng: Minstd
+    pool: list[str]
+
+    def word(mut self) -> str:
+        count = 1 + self.rng.below(3)
+        mut word = ""
+        for _ in range(count):
+            onset = self.rng.below(27)
+            vowel = self.rng.below(12)
+            word += ONSETS[onset] + VOWELS[vowel]
+        coda = self.rng.below(12)
+        return word + CODAS[coda]
+
+    def make_pool(mut self):
+        for i in range(POOL_SIZE):
+            if i % 97 == 0:
+                self.pool.append(FOREIGN[i // 97 % 7].clone())
+            else:
+                made = self.word()
+                self.pool.append(made)
+
+    def pick(mut self) -> str:
+        reach = 1 + self.rng.below(POOL_SIZE)
+        place = self.rng.below(reach)
+        return self.pool[place].clone()
+
+    def sentence(mut self) -> str:
+        count = 3 + self.rng.below(12)
+        mut text = ""
+        for j in range(count):
+            if j > 0:
+                if self.rng.below(12) == 0:
+                    text += ", "
+                else:
+                    text += " "
+            mut word = ""
+            if self.rng.below(30) == 0:
+                word = self.rng.below(100000).to_string()
+            else:
+                word = self.pick()
+            if j == 0:
+                word = capitalised(word)
+            text += word
+        end = self.rng.below(10)
+        if end == 0:
+            return text + "?"
+        if end == 1:
+            return text + "!"
+        return text + "."
+
+    def prose(mut self) -> str:
+        count = 1 + self.rng.below(6)
+        mut text = ""
+        for i in range(count):
+            if i > 0:
+                if self.rng.below(4) == 0:
+                    text += "\n\n"
+                else:
+                    text += " "
+            text += self.sentence()
+        return text
+
+    def messy(mut self) -> str:
+        count = 8 + self.rng.below(20)
+        mut text = "  "
+        for j in range(count):
+            if j > 0:
+                text += SEPARATORS[self.rng.below(6)]
+            mut word = self.pick()
+            if self.rng.below(5) == 0:
+                word = upper_ascii(word)
+            text += word
+        return text + ". \n"
+
+    def junk(mut self) -> str:
+        count = 10 + self.rng.below(30)
+        mut text = ""
+        for j in range(count):
+            if j > 0:
+                text += " "
+            symbol = self.rng.below(8)
+            number = self.rng.below(1000)
+            text += JUNK[symbol] + number.to_string()
+        return text
+
+    def short(mut self) -> str:
+        count = 1 + self.rng.below(3)
+        mut words: list[str] = []
+        for _ in range(count):
+            words.append(self.pick())
+        return " ".join(words)
+
+    def bad_line(mut self) -> str:
+        if self.rng.below(2) == 0:
+            return "{\"text\": \"" + self.sentence()
+        return "{\"title\": \"" + self.sentence() + "\"}"
+
+    def earlier(mut self, texts: list[str]) -> str:
+        """A text made before, chosen at random."""
+        requires len(texts) >= 1
+        place = self.rng.below(len(texts))
+        return texts[place].clone()
+
+    def document(mut self, texts: list[str]) -> str | None:
+        """The next document's text, or None for a bad line (left to `line`)."""
+        kind = self.rng.below(100)
+        if kind < 70:
+            return self.prose()
+        if kind < 78:
+            return self.messy()
+        if kind < 84:
+            if len(texts) == 0:
+                return self.prose()
+            return self.earlier(texts)
+        if kind < 89:
+            if len(texts) == 0:
+                return self.prose()
+            copy = self.earlier(texts)
+            return copy + " " + self.pick()
+        if kind < 93:
+            return self.short()
+        if kind < 96:
+            return self.junk()
+        if kind < 98:
+            first = self.sentence()
+            return first + "<|endoftext|>" + self.sentence()
+        if kind < 99:
+            first = self.sentence()
+            return "\u{7}\u{feff}" + first + "\u{200b}" + self.sentence()
+        return None
+
+
+public def make_corpus(documents: int64) -> list[uint8]:
+    """The bytes of `corpus.jsonl`."""
+    mut generator = Generator(rng=new_minstd(), pool=[])
+    generator.make_pool()
+    mut texts: list[str] = []
+    mut out: list[uint8] = []
+    for _ in range(documents):
+        match own generator.document(texts):
+            case str as text:
+                out.extend("{\"text\":".to_bytes())
+                append_json_string(out, text.to_bytes())
+                out.extend("}\n".to_bytes())
+                texts.append(text)
+            case None:
+                line = generator.bad_line()
+                out.extend(line.to_bytes())
+                out.append(10)
+    return out

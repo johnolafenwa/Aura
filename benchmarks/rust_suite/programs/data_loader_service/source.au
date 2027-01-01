@@ -1,0 +1,246 @@
+# The samples of one dataset in one lane: shard after shard, through a buffer
+# that shuffles them, epoch after epoch, SPEC.md section 7.
+from faults import Fault
+from faults import new_fault
+from minstd import Rng
+from minstd import new_rng
+from minstd import seed_of
+from plan import Plan
+from rows import Sample
+from samples import Entry
+from states import Bad
+from states import Place
+from states import SourceState
+
+
+public class Source:
+    dataset: int64
+    lane: int64
+    # The buffer and the generator are kept outside the state while the lane works.
+    state: SourceState
+    rng: Rng
+    buffer: list[Sample]
+    # The shards of this epoch, and the samples of the one that was opened last.
+    share: list[int64]
+    entries: list[Entry]
+
+    public def has_ended(self) -> bool:
+        ensures result == self.state.ended
+        return self.state.ended
+
+    public def draw(mut self, plan: Plan) -> Result[Sample | None, Fault]:
+        """The next sample, or None when the dataset ends."""
+        while not self.state.ended:
+            try self.fill(plan)
+            if len(self.buffer) > 0:
+                return Result.Ok(self.pick())
+            epochs = plan.settings.datasets[self.dataset].epochs
+            if self.state.given == 0 or self.state.epoch + 1 == epochs:
+                self.state.ended = true
+            else:
+                next = self.state.epoch + 1
+                self.start_epoch(plan, next)
+        return Result.Ok(None)
+
+    def pick(mut self) -> Sample:
+        """Takes any sample of the buffer. The last one gets its place."""
+        requires len(self.buffer) > 0
+        ensures len(self.buffer) == len(old(self.buffer)) - 1
+        last = len(self.buffer) - 1
+        i = self.rng.below(last + 1)
+        self.buffer.swap(i, last)
+        sample = self.buffer.pop()
+        self.state.given += 1
+        self.state.samples += 1
+        self.state.tokens += len(sample.tokens)
+        return sample
+
+    def fill(mut self, plan: Plan) -> Result[None, Fault]:
+        """Reads until the buffer is full or the epoch has no more samples."""
+        while len(self.buffer) < plan.settings.buffer:
+            if self.state.sample < 0:
+                if self.state.opened == len(self.share):
+                    return Result.Ok(None)
+                try self.open_next(plan)
+            else:
+                self.read(plan)
+        return Result.Ok(None)
+
+    def read(mut self, plan: Plan):
+        """Decodes the next sample of the open shard and keeps it, unless it is
+        too short or too long."""
+        view options = plan.settings.datasets[self.dataset]
+        number = self.state.sample
+        shard = self.share[self.state.opened - 1]
+        sample = sample_of(
+            self.entries[number],
+            Place(shard=shard, sample=number),
+            plan,
+        )
+        self.state.sample = number + 1 if number + 1 < len(self.entries) else -1
+        count = len(sample.tokens) - 1
+        if count < options.min_tokens:
+            self.state.short += 1
+        elif options.max_tokens > 0 and count > options.max_tokens:
+            self.state.long += 1
+        else:
+            self.buffer.append(sample)
+
+    def open_next(mut self, plan: Plan) -> Result[None, Fault]:
+        """Opens the next shard of the epoch."""
+        shard = self.share[self.state.opened]
+        match own plan.manifests[self.dataset].open(shard, plan.vocabulary.count()):
+            case Result.Ok(entries):
+                self.state.sample = -1 if entries.is_empty() else 0
+                self.entries = entries
+            case Result.Err(reason):
+                if not plan.settings.skips_damaged:
+                    return Result.Err(plan.manifests[self.dataset].fault(shard, reason))
+                self.note_bad(shard, reason)
+        self.state.opened += 1
+        self.state.shards += 1
+        return Result.Ok(None)
+
+    def note_bad(mut self, shard: int64, reason: str):
+        """Remembers a damaged shard, once."""
+        for bad in self.state.bad:
+            if bad.shard == shard:
+                return
+        self.state.bad.append(Bad(shard=shard, reason=reason.clone()))
+
+    public def start_epoch(mut self, plan: Plan, epoch: int64):
+        seed = [plan.settings.seed, 2, self.dataset, epoch, self.lane]
+        self.rng = new_rng(seed_of(seed))
+        self.share = plan.share(self.dataset, epoch, self.lane)
+        self.state.epoch = epoch
+        self.state.given = 0
+        self.state.opened = 0
+        self.state.sample = -1
+
+    public def saved(self) -> SourceState:
+        mut state = self.state.copied()
+        state.generator = self.rng.saved()
+        state.buffer = [
+            Place(shard=sample.shard, sample=sample.number) for sample in self.buffer
+        ]
+        return state
+
+    public def restore(
+        mut self,
+        plan: Plan,
+        state: SourceState,
+        shelf: mut Shelf,
+    ) -> Result[None, Fault]:
+        """Goes on from a state. The samples of the buffer are read again."""
+        self.start_epoch(plan, state.epoch)
+        self.rng = new_rng(state.generator)
+        self.state = state.copied()
+        self.state.buffer = []
+        if state.sample >= 0 and not state.ended:
+            if state.opened < 1 or state.opened > len(self.share):
+                return Result.Err(new_fault("position", "state"))
+            self.entries = try open_again(
+                plan,
+                self.dataset,
+                self.share[state.opened - 1],
+            )
+            if state.sample >= len(self.entries):
+                return Result.Err(new_fault("position", "state"))
+        self.buffer = []
+        for place in state.buffer:
+            self.buffer.append(try shelf.find(plan, self.dataset, place))
+        return Result.Ok(None)
+
+
+public def new_source(plan: Plan, dataset: int64, lane: int64) -> Source:
+    """A source at the start of the first epoch."""
+    mut source = Source(
+        dataset=dataset,
+        lane=lane,
+        state=new_state(),
+        rng=new_rng(1),
+        buffer=[],
+        share=[],
+        entries=[],
+    )
+    source.start_epoch(plan, 0)
+    return source
+
+
+def new_state() -> SourceState:
+    return SourceState(
+        epoch=0,
+        given=0,
+        opened=0,
+        sample=-1,
+        generator=1,
+        ended=false,
+        samples=0,
+        tokens=0,
+        shards=0,
+        short=0,
+        long=0,
+        bad=[],
+        buffer=[],
+    )
+
+
+def sample_of(entry: Entry, place: Place, plan: Plan) -> Sample:
+    """Decodes a sample and adds the end token."""
+    ensures len(result.tokens) >= 1
+    tokens = entry.tokens(plan.vocabulary)
+    prompt = tokens.prompt
+    mut ids = tokens.ids
+    ids.append(plan.vocabulary.end() as uint16)
+    return Sample(shard=place.shard, number=place.sample, prompt=prompt, tokens=ids)
+
+
+def open_again(plan: Plan, dataset: int64, shard: int64) -> Result[list[Entry], Fault]:
+    """Opens a shard that a position needs. Damage is a fault, whatever the
+    settings say."""
+    match own plan.manifests[dataset].open(shard, plan.vocabulary.count()):
+        case Result.Ok(entries):
+            return Result.Ok(entries)
+        case Result.Err(reason):
+            return Result.Err(plan.manifests[dataset].fault(shard, reason))
+
+
+class OpenShard:
+    dataset: int64
+    shard: int64
+    entries: list[Entry]
+
+
+public class Shelf:
+    """The shards that were opened to go on from a position."""
+    shards: list[OpenShard]
+
+    public def find(
+        mut self,
+        plan: Plan,
+        dataset: int64,
+        place: Place,
+    ) -> Result[Sample, Fault]:
+        """Decodes a sample that a position names."""
+        at = try self.open(plan, dataset, place.shard)
+        if place.sample >= len(self.shards[at].entries):
+            return Result.Err(new_fault("position", "state"))
+        return Result.Ok(sample_of(self.shards[at].entries[place.sample], place, plan))
+
+    def open(
+        mut self,
+        plan: Plan,
+        dataset: int64,
+        shard: int64,
+    ) -> Result[int64, Fault]:
+        """Where a shard is on the shelf. It is opened if it isn't there."""
+        for i, open in enumerate(self.shards):
+            if open.dataset == dataset and open.shard == shard:
+                return Result.Ok(i)
+        entries = try open_again(plan, dataset, shard)
+        self.shards.append(OpenShard(dataset=dataset, shard=shard, entries=entries))
+        return Result.Ok(len(self.shards) - 1)
+
+
+public def new_shelf() -> Shelf:
+    return Shelf(shards=[])

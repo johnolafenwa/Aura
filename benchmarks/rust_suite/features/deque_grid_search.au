@@ -1,0 +1,29 @@
+# Walks a maze outwards with a deque of positions.
+import sys
+from collections import Deque
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut far: list[list[int64]] = [[-1] * n for _ in range(n)]
+    mut queue = Deque[(int64, int64)]()
+    far[0][0] = 0
+    queue.push_back((0, 0))
+    mut total = 0
+    while queue.len() > 0:
+        row, column = queue.pop_front()
+        distance = far[row][column]
+        total += distance
+        for down, right in [(1, 0), (0, 1), (-1, 0), (0, -1)]:
+            next_row = row + down
+            next_column = column + right
+            if next_row < 0 or next_column < 0 or next_row >= n or next_column >= n:
+                continue
+            if far[next_row][
+                next_column
+            ] >= 0 or next_row * 7 % 5 == 3 and next_column % 9 != 4:
+                continue
+            far[next_row][next_column] = distance + 1
+            queue.push_back((next_row, next_column))
+    print(f"deque_grid_search n={n} total={total} corner={far[n - 1][n - 1]}")

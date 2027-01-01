@@ -1,0 +1,129 @@
+# Packs text into fewer bits with Huffman's codes, and unpacks it again.
+import sys
+from collections import Heap
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+# A leaf holds a byte. Any other node holds the positions of two more nodes.
+copy class Tree:
+    byte: int64
+    left: int64
+    right: int64
+
+
+copy class Branch:
+    weight: int64
+    node: int64
+
+
+impl Ord for Branch
+
+
+copy class Code:
+    bits: uint64
+    length: int64
+
+
+def build_tree(data: list[uint8]) -> list[Tree]:
+    mut counts: list[int64] = [0] * 256
+    for byte in data:
+        counts[byte as int64] += 1
+    mut nodes: list[Tree] = []
+    mut heap = Heap[Branch]()
+    for byte in range(256):
+        if counts[byte] > 0:
+            heap.push(Branch(weight=counts[byte], node=nodes.len()))
+            nodes.append(Tree(byte=byte, left=-1, right=-1))
+    while heap.len() > 1:
+        first = heap.pop()
+        second = heap.pop()
+        heap.push(Branch(weight=first.weight + second.weight, node=nodes.len()))
+        nodes.append(Tree(byte=-1, left=first.node, right=second.node))
+    return nodes
+
+
+def find_codes(nodes: list[Tree], at: int64, code: Code, codes: mut list[Code]):
+    node = nodes[at]
+    if node.byte >= 0:
+        codes[node.byte] = code
+        return
+    find_codes(
+        nodes,
+        node.left,
+        Code(bits=code.bits << 1, length=code.length + 1),
+        codes,
+    )
+    find_codes(
+        nodes,
+        node.right,
+        Code(bits=code.bits << 1 | 1, length=code.length + 1),
+        codes,
+    )
+
+
+def pack(data: list[uint8], codes: list[Code]) -> list[uint8]:
+    mut out: list[uint8] = []
+    mut waiting: uint64 = 0
+    mut held = 0
+    for byte in data:
+        code = codes[byte as int64]
+        waiting = waiting << (code.length as uint64) | code.bits
+        held += code.length
+        while held >= 8:
+            held -= 8
+            out.append((waiting >> (held as uint64) & 255) as uint8)
+        waiting &= (1 << (held as uint64)) - 1
+    if held > 0:
+        out.append((waiting << ((8 - held) as uint64) & 255) as uint8)
+    return out
+
+
+def unpack(packed: list[uint8], nodes: list[Tree], size: int64) -> list[uint8]:
+    mut out: list[uint8] = []
+    root = nodes.len() - 1
+    mut at = root
+    for byte in packed:
+        for shift in range(8):
+            bit = byte >> ((7 - shift) as uint8) & 1
+            at = nodes[at].right if bit == 1 else nodes[at].left
+            if nodes[at].byte >= 0:
+                out.append(nodes[at].byte as uint8)
+                at = root
+                if out.len() == size:
+                    return out
+    return out
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    size = to_int(sys.args()[0])
+    mut rng = Rng(state=167)
+    # Low letters are far more common than high ones.
+    data = [(97 + rng.next() % (1 + rng.next() % 26)) as uint8 for _ in range(size)]
+    nodes = build_tree(data)
+    # Without the type written out, reading a code's fields later does not build in 0.19.0.
+    mut codes: list[Code] = [Code(bits=0, length=0)] * 256
+    find_codes(nodes, nodes.len() - 1, Code(bits=0, length=0), codes)
+    packed = pack(data, codes)
+    mut checksum = 0
+    for byte in packed:
+        checksum = (checksum * 31 + (byte as int64)) % 1000000007
+    longest = max([code.length for code in codes])
+    print(
+        f"huffman_pack size={size} packed={packed.len()} longest={longest} checksum={checksum} same={unpack(packed, nodes, size) == data}"
+    )

@@ -1,0 +1,201 @@
+# Turns speech into log-mel features, the input of models such as Whisper.
+#
+# Each clip is cut into overlapping frames. A frame goes through a Hann window, a fast
+# Fourier transform and 80 mel filters, and the logarithms are scaled as Whisper does.
+# Making the recording is not timed as work.
+import math
+import sys
+import time
+
+RATE = 16000
+RECORDING = 960000
+WINDOW = 400
+SIZE = 512
+HOP = 160
+BINS = 257
+MELS = 80
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+# Two gliding tones that fade in and out, with noise, as 16-bit samples.
+def make_recording(rng: mut Rng) -> list[int32]:
+    mut samples = list[int32].with_capacity(RECORDING)
+    mut low = 0.0
+    mut high = 0.0
+    for i in range(RECORDING):
+        t = i.to_float() / RATE.to_float()
+        low += 150.0 + 90.0 * math.sin(t * 1.7)
+        high += 1900.0 + 1300.0 * math.sin(t * 0.6)
+        loudness = 0.5 + 0.5 * math.sin(t * 5.0)
+        tone = 9000.0 * math.sin(math.tau * low / RATE.to_float()) + 3000.0 * math.sin(
+            math.tau * high / RATE.to_float()
+        )
+        noise = (rng.next() % 401 - 200).to_float()
+        samples.append((tone * loudness + noise) as int32)
+    return samples
+
+
+def mel(hertz: float64) -> float64:
+    return 2595.0 * math.log10(1.0 + hertz / 700.0)
+
+
+def hertz(mel: float64) -> float64:
+    return 700.0 * (math.pow(10.0, mel / 2595.0) - 1.0)
+
+
+# Triangles that are evenly spaced on the mel scale. Each has a weight for every bin.
+def mel_filters() -> list[list[float64]]:
+    top = mel(RATE.to_float() / 2.0)
+    edges = [hertz(top * i.to_float() / (MELS + 1).to_float()) for i in range(MELS + 2)]
+    mut filters: list[list[float64]] = []
+    for m in range(MELS):
+        mut weights: list[float64] = []
+        for bin in range(BINS):
+            at = bin.to_float() * RATE.to_float() / SIZE.to_float()
+            rising = (at - edges[m]) / (edges[m + 1] - edges[m])
+            falling = (edges[m + 2] - at) / (edges[m + 2] - edges[m + 1])
+            weights.append(
+                max(0.0, min(rising, falling)) * 2.0 / (edges[m + 2] - edges[m])
+            )
+        filters.append(weights)
+    return filters
+
+
+class Fourier:
+    turns_re: list[float64]
+    turns_im: list[float64]
+
+    # In place, for a power of two.
+    def transform(self, re: mut list[float64], im: mut list[float64]):
+        n = re.len()
+        mut j = 0
+        for i in range(1, n):
+            mut bit = n >> 1
+            while j & bit != 0:
+                j ^= bit
+                bit >>= 1
+            j |= bit
+            if i < j:
+                re.swap(i, j)
+                im.swap(i, j)
+        mut width = 2
+        while width <= n:
+            half = width // 2
+            step = n // width
+            for start in range(0, n, width):
+                for k in range(half):
+                    turn_re = self.turns_re[k * step]
+                    turn_im = self.turns_im[k * step]
+                    a = start + k
+                    b = a + half
+                    moved_re = re[b] * turn_re - im[b] * turn_im
+                    moved_im = re[b] * turn_im + im[b] * turn_re
+                    kept_re = re[a]
+                    kept_im = im[a]
+                    re[a] = kept_re + moved_re
+                    im[a] = kept_im + moved_im
+                    re[b] = kept_re - moved_re
+                    im[b] = kept_im - moved_im
+            width *= 2
+
+
+def new_fourier() -> Fourier:
+    angles = [-math.tau * k.to_float() / SIZE.to_float() for k in range(SIZE // 2)]
+    return Fourier(
+        turns_re=[math.cos(a) for a in angles],
+        turns_im=[math.sin(a) for a in angles],
+    )
+
+
+# The sample at a place of the clip, which is mirrored at both ends.
+def mirrored(clip: Span[int32], at: int64) -> float64:
+    mut place = at
+    if place < 0:
+        place = -place
+    if place >= clip.len():
+        place = 2 * (clip.len() - 1) - place
+    return clip[place].to_float() / 32768.0
+
+
+# One row for each frame and one column for each mel filter.
+def log_mel(
+    clip: Span[int32],
+    window: list[float64],
+    filters: list[list[float64]],
+    fourier: Fourier,
+) -> list[list[float64]]:
+    mut rows: list[list[float64]] = []
+    mut loudest = -10.0
+    offset = (SIZE - WINDOW) // 2 - SIZE // 2
+    for frame in range(clip.len() // HOP):
+        mut re = [0.0] * SIZE
+        mut im = [0.0] * SIZE
+        for i in range(WINDOW):
+            re[i + (SIZE - WINDOW) // 2] = mirrored(
+                clip,
+                frame * HOP + offset + i,
+            ) * window[i]
+        fourier.transform(re, im)
+        power = [re[bin] * re[bin] + im[bin] * im[bin] for bin in range(BINS)]
+        mut row = list[float64].with_capacity(MELS)
+        for filter in filters:
+            mut energy = 0.0
+            for bin, weight in enumerate(filter):
+                energy += weight * power[bin]
+            value = math.log10(max(energy, 0.0000000001))
+            loudest = max(loudest, value)
+            row.append(value)
+        rows.append(row)
+    for row in mut rows:
+        for value in mut row:
+            value = (max(value, loudest - 8.0) + 4.0) / 4.0
+    return rows
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    clips = to_int(sys.args()[0])
+    length = to_int(sys.args()[1]) * RATE
+    mut rng = Rng(state=309)
+    recording = make_recording(rng)
+    window = [
+        0.5 - 0.5 * math.cos(
+            math.tau * i.to_float() / WINDOW.to_float()
+        ) for i in range(WINDOW)
+    ]
+    filters = mel_filters()
+    fourier = new_fourier()
+    mut frames = 0
+    mut sum = 0.0
+    mut squares = 0.0
+    mut slope = 0.0
+    started = time.monotonic()
+    for _clip in range(clips):
+        first = rng.next() % (RECORDING - length)
+        rows = log_mel(recording[first:first + length], window, filters, fourier)
+        for row in rows:
+            for place, value in enumerate(row):
+                sum += value
+                squares += value * value
+                slope += value * (place * (frames % 3)).to_float()
+            frames += 1
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    values = (frames * MELS).to_float()
+    print(
+        f"mel_spectrogram clips={clips} frames={frames} mean={sum / values:.4f} square={squares / values:.4f} slope={slope / values:.3f}"
+    )

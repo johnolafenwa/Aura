@@ -1,0 +1,127 @@
+# Charge per-user token buckets in logical ticks. A denial returns negative retry ticks.
+import io
+import net
+import sys
+import time
+
+
+def number(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return 0
+
+
+def request(i: int64, r: int64) -> str:
+    return f"TAKE {r % 12} {i // 4} {1 + r // 12 % 17}"
+
+
+copy class Bucket:
+    available: int64
+    tick: int64
+
+
+def charge(buckets: mut dict[int64, Bucket], line: str) -> int64:
+    parts = line.split(" ")
+    user = number(parts[1])
+    tick = number(parts[2])
+    cost = number(parts[3])
+    mut available = 36
+    match buckets.get(user):
+        case Lookup.Found(old):
+            available = min(36, old.available + 2 * (tick - old.tick))
+        case Lookup.Missing:
+            pass
+    if available < cost:
+        buckets[user] = Bucket(available=available, tick=tick)
+        return -((cost - available + 1) // 2)
+    buckets[user] = Bucket(available=available - cost, tick=tick)
+    return available - cost + 1
+
+
+def serve(addresses: Queue[str]) -> Result[None, io.Error]:
+    mut buckets: dict[int64, Bucket] = {}
+    with listener = try net.listen("127.0.0.1:0"):
+        _ = addresses.put(try listener.local_addr())
+        with stream = try listener.accept():
+            while true:
+                match own try stream.read_line():
+                    case str as line:
+                        answer = charge(buckets, line)
+                        try stream.write_all(f"{answer}\n")
+                    case None:
+                        return Result.Ok(None)
+
+
+def address(queue: Queue[str]) -> Result[str, io.Error]:
+    match own queue.get(timeout=5s):
+        case QueueReceive.Item(value):
+            return Result.Ok(value)
+        case _:
+            return Result.Err(io.Error.TimedOut)
+
+
+def print_latency(times: own list[int64]):
+    mut ordered = times
+    ordered.sort()
+    n = ordered.len()
+    if n > 0:
+        eprint(
+            f"latency_us p50={ordered[n // 2]} p99={ordered[n * 99 // 100]} max={ordered[n - 1]}"
+        )
+
+
+def run(count: int64) -> Result[str, io.Error]:
+    requires 1 <= count <= 100000000
+    mut rng = 97
+    mut total = 0
+    mut positive = 0
+    mut checksum = 0
+    mut times: list[int64] = []
+    with group = TaskGroup():
+        addresses = Queue[str](capacity=1)
+        server = group.start(serve, addresses)
+        destination = try address(addresses)
+        with stream = try net.connect(destination):
+            for i in range(count):
+                rng = rng * 48271 % 2147483647
+                message = request(i, rng) + "\n"
+                started = time.monotonic()
+                try stream.write_all(message)
+                match own try stream.read_line():
+                    case str as reply:
+                        times.append(((time.monotonic() - started).to_ms() * 1000.0) as int64)
+                        value = number(reply)
+                        if value == 0:
+                            return Result.Err(io.Error.InvalidData)
+                        if value > 0:
+                            positive += 1
+                        total += abs(value)
+                        checksum = (checksum * 131 + value + 1000000007) % 1000000007
+                    case None:
+                        return Result.Err(io.Error.UnexpectedEof)
+        match own server.result():
+            case TaskResult.Ready(result):
+                try result
+            case _:
+                return Result.Err(io.Error.Other(message="server failed"))
+    print_latency(times)
+    return Result.Ok(
+        f"token_gateway requests={count} allowed={positive} total={total} checksum={checksum}"
+    )
+
+
+def main() -> int32:
+    args = sys.args()
+    if args.len() != 1:
+        return 1
+    count = number(args[0])
+    if 1 <= count <= 100000000:
+        match run(count):
+            case Result.Ok(line):
+                print(line)
+                return 0
+            case Result.Err(error):
+                eprint(error)
+    return 1

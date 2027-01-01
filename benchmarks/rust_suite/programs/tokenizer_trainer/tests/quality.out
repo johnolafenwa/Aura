@@ -1,0 +1,17 @@
+wrote train.jsonl bytes=147
+wrote test.jsonl bytes=120
+error state
+train documents=3 bad=0 words=27 distinct=12 merges=19 vocab=277 longest=4
+load vocab=277 merges=19 special=2
+quality documents=4 bad=1 bytes=57 tokens=25 compression=2.280 words=10 whole=60.0 coverage=6.5 singles=18 longest=4 roundtrip=4 entropy=4.214
+quality documents=4 bad=1 bytes=57 tokens=25 compression=2.280 words=10 whole=60.0 coverage=6.5 singles=18 longest=4 roundtrip=4 entropy=4.214
+quality documents=4 bad=1 bytes=57 tokens=25 compression=2.280 words=10 whole=60.0 coverage=6.5 singles=18 longest=4 roundtrip=4 entropy=4.214
+quality documents=3 bad=0 bytes=109 tokens=30 compression=3.633 words=27 whole=96.3 coverage=5.1 singles=3 longest=4 roundtrip=3 entropy=3.765
+wrote empty.jsonl bytes=0
+quality documents=0 bad=0 bytes=0 tokens=0 compression=0.000 words=0 whole=0.0 coverage=0.0 singles=0 longest=0 roundtrip=0 entropy=0.000
+wrote specials.jsonl bytes=19
+quality documents=1 bad=0 bytes=7 tokens=1 compression=7.000 words=0 whole=0.0 coverage=0.0 singles=0 longest=0 roundtrip=1 entropy=0.000
+error io
+train documents=3 bad=0 words=27 distinct=12 merges=0 vocab=258 longest=1
+load vocab=258 merges=0 special=2
+quality documents=4 bad=1 bytes=57 tokens=39 compression=1.462 words=10 whole=10.0 coverage=6.6 singles=37 longest=1 roundtrip=4 entropy=3.852

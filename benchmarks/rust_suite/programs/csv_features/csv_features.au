@@ -1,0 +1,210 @@
+# Turns a table of customers into a matrix of numbers for training a model.
+#
+# Gaps in number columns get the median and a column that marks them. Numbers are scaled
+# to mean 0 and deviation 1 and clipped, and each category becomes a column of zeros and
+# ones. Writing the table is not timed as work.
+import csv
+import fs
+import io
+import math
+import sys
+import time
+
+NUMBERS = ["age", "income", "balance", "visits"]
+CATEGORIES = ["city", "plan"]
+CITIES = [
+    "Lagos",
+    "Paris",
+    "\"St. John's, NL\"",
+    "Osaka",
+    "São Paulo",
+    "Leeds",
+    "\"Portland, OR\"",
+    "Accra",
+    "Pune",
+    "",
+]
+PLANS = ["free", "basic", "team", "company"]
+LIMIT = 3.0
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+# One in ten ages, incomes and balances is missing.
+def write_table(path: str, rows: int64, rng: mut Rng) -> Result[None, io.Error]:
+    with file = try fs.create(path):
+        try file.write_all("customer,age,income,balance,visits,city,plan,label\n")
+        for row in range(rows):
+            age = "" if rng.next() % 10 == 0 else (18 + rng.next() % 70).to_string()
+            income = "" if rng.next() % 10 == 0 else f"{rng.next() % 1000 * (rng.next() % 1000)}.{rng.next() % 100:02d}"
+            balance = "" if rng.next() % 10 == 0 else f"{rng.next() % 20000 - 5000}.{rng.next() % 10}"
+            visits = rng.next() % 40
+            city = CITIES[rng.next() % (1 + rng.next() % 10)].clone()
+            plan = PLANS[rng.next() % 4].clone()
+            try file.write_all(
+                f"{row},{age},{income},{balance},{visits},{city},{plan},{rng.next() % 2}\n"
+            )
+    return Result.Ok(None)
+
+
+class Table:
+    # A missing number is None.
+    numbers: dict[str, list[float64 | None]]
+    categories: dict[str, list[str]]
+    labels: list[int64]
+
+
+def number(text: str) -> float64 | None:
+    match parse_float64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return None
+
+
+def read_table(path: str) -> Result[Table, csv.Error]:
+    mut reader = try csv.reader(try fs.open(path))
+    header = try reader.read_header()
+    mut table = Table(numbers={}, categories={}, labels=[])
+    for name in NUMBERS:
+        table.numbers[name.clone()] = []
+    for name in CATEGORIES:
+        table.categories[name.clone()] = []
+    while true:
+        found = try reader.read_dict(header)
+        if found is None:
+            break
+        record = found
+        for name in NUMBERS:
+            table.numbers[name].append(number(record[name]))
+        for name in CATEGORIES:
+            text = record[name].clone()
+            table.categories[name].append("unknown" if text == "" else text)
+        table.labels.append(1 if record["label"] == "1" else 0)
+    return Result.Ok(table)
+
+
+def median(values: list[float64]) -> float64:
+    ordered = sorted(values)
+    middle = ordered.len() // 2
+    if ordered.len() % 2 == 1:
+        return ordered[middle]
+    return (ordered[middle - 1] + ordered[middle]) / 2.0
+
+
+class Features:
+    names: list[str]
+    columns: list[Array[float32]]
+    gaps: int64
+    clipped: int64
+
+    # Adds the scaled column, and one that marks its gaps if it has any.
+    def add_number(mut self, name: str, values: list[float64 | None]):
+        mut present: list[float64] = []
+        for value in values:
+            if value is not None:
+                present.append(value)
+        middle = median(present)
+        mut filled = Array[float64].full([values.len()], middle)
+        mut marks = Array[float32].zeros([values.len()])
+        for i, value in enumerate(values):
+            if value is None:
+                marks[i] = 1.0
+            else:
+                filled[i] = value
+        moved = filled - filled.mean()
+        deviation = math.sqrt((moved * moved).sum() / (values.len() - 1).to_float())
+        scaled = moved / deviation
+        self.clipped += scaled.abs().greater(LIMIT).count()
+        clipped = scaled.maximum(-LIMIT).minimum(LIMIT)
+        self.names.append(name.clone())
+        self.columns.append(clipped as Array[float32])
+        gaps = values.len() - present.len()
+        if gaps > 0:
+            self.gaps += gaps
+            self.names.append(f"{name}_missing")
+            self.columns.append(marks)
+
+    # One column for each category, in alphabetical order.
+    def add_category(mut self, name: str, values: list[str]):
+        mut seen: set[str] = {}
+        for value in values:
+            if value not in seen:
+                seen.add(value.clone())
+        mut places: dict[str, int64] = {}
+        mut columns: list[Array[float32]] = []
+        for value in sorted(seen):
+            self.names.append(f"{name}_{value}")
+            places[value.clone()] = columns.len()
+            columns.append(Array[float32].zeros([values.len()]))
+        for i, value in enumerate(values):
+            columns[places[value]][i] = 1.0
+        self.columns.extend(columns)
+
+
+def build(table: Table) -> Features:
+    mut features = Features(names=[], columns=[], gaps=0, clipped=0)
+    for name in NUMBERS:
+        features.add_number(name, table.numbers[name])
+    for name in CATEGORIES:
+        features.add_category(name, table.categories[name])
+    return features
+
+
+# The mean of each feature over the customers with label 1, weighted by its place.
+def report(features: Features, labels: list[int64]):
+    mut positive = 0
+    for label in labels:
+        positive += label
+    mut squares = 0.0
+    mut link = 0.0
+    mut name_bytes = 0
+    for place, name in enumerate(features.names):
+        view column = features.columns[place]
+        name_bytes += name.byte_len()
+        mut sum = 0.0
+        for i, label in enumerate(labels):
+            value = column[i] as float64
+            squares += value * value
+            if label == 1:
+                sum += value
+        link += sum / positive.to_float() * (place + 1).to_float()
+    rows = labels.len()
+    print(
+        f"csv_features rows={rows} features={features.names.len()} name_bytes={name_bytes} gaps={features.gaps} clipped={features.clipped} positive={positive} square={squares / rows.to_float():.3f} link={link:.4f}"
+    )
+
+
+def run(directory: str, rows: int64) -> Result[None, csv.Error]:
+    path = f"{directory}/customers.csv"
+    mut rng = Rng(state=308)
+    try write_table(path, rows, rng)
+    started = time.monotonic()
+    table = try read_table(path)
+    features = build(table)
+    report(features, table.labels)
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    return Result.Ok(None)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    match run(sys.args()[0].clone(), to_int(sys.args()[1])):
+        case Result.Ok(_):
+            pass
+        case Result.Err(error):
+            print(error)

@@ -1,0 +1,112 @@
+# Whether the names and the calls in expressions are good, and what columns are
+# called, SPEC.md section 6.
+from faults import Fault
+from syntax import Expr
+from syntax import Field
+from syntax import Function
+from syntax import Item
+
+
+public def is_aggregate(function: Function) -> bool:
+    return match function:
+        case Function.Count: true
+        case Function.Total: true
+        case Function.Mean: true
+        case Function.Low: true
+        case Function.High: true
+        case Function.Median: true
+        case Function.Deviation: true
+        case _: false
+
+
+def fits(function: Function, count: int64) -> Result[None, Fault]:
+    """Whether a function can have this many arguments."""
+    is_good = match function:
+        case Function.Unknown: try no_function()
+        case Function.If: count == 3
+        case Function.Coalesce: count >= 2
+        case Function.Count: count <= 1
+        case _: count == 1
+    if is_good:
+        return Result.Ok(None)
+    return Result.Err(Fault.Type)
+
+
+def no_function() -> Result[bool, Fault]:
+    return Result.Err(Fault.NoFunction)
+
+
+public def check(expr: Expr, allows_aggregates: bool) -> Result[None, Fault]:
+    """The first mistake from left to right, a call before its arguments."""
+    match expr:
+        case Expr.Field(field, _):
+            if field == Field.Unknown:
+                return Result.Err(Fault.NoField)
+        case Expr.Not(operand):
+            return check(operand, allows_aggregates)
+        case Expr.Negative(operand):
+            return check(operand, allows_aggregates)
+        case Expr.IsMissing(operand):
+            return check(operand, allows_aggregates)
+        case Expr.Fits(operand, _):
+            return check(operand, allows_aggregates)
+        case Expr.In(operand, _):
+            return check(operand, allows_aggregates)
+        case Expr.Binary(_, sides):
+            try check(sides.left, allows_aggregates)
+            return check(sides.right, allows_aggregates)
+        case Expr.Call(function, arguments):
+            try fits(function, len(arguments))
+            is_total = is_aggregate(function)
+            if is_total and not allows_aggregates:
+                return Result.Err(Fault.Type)
+            for argument in arguments:
+                try check(argument, allows_aggregates and not is_total)
+        case Expr.Constant(_) | Expr.Param(_) | Expr.Tag(_) | Expr.Metric(_):
+            pass
+    return Result.Ok(None)
+
+
+public def check_optional(expr: Expr | None) -> Result[None, Fault]:
+    """The check of a `where` or a `band`, if it is there."""
+    if expr is None:
+        return Result.Ok(None)
+    return check(expr, false)
+
+
+public def has_aggregate(expr: Expr) -> bool:
+    match expr:
+        case Expr.Not(operand):
+            return has_aggregate(operand)
+        case Expr.Negative(operand):
+            return has_aggregate(operand)
+        case Expr.IsMissing(operand):
+            return has_aggregate(operand)
+        case Expr.Fits(operand, _):
+            return has_aggregate(operand)
+        case Expr.In(operand, _):
+            return has_aggregate(operand)
+        case Expr.Binary(_, sides):
+            return has_aggregate(sides.left) or has_aggregate(sides.right)
+        case Expr.Call(function, arguments):
+            if is_aggregate(function):
+                return true
+            for argument in arguments:
+                if has_aggregate(argument):
+                    return true
+            return false
+        case _:
+            return false
+
+
+public def column_name(item: Item, position: int64) -> str:
+    """The name of the item at a position from 0."""
+    view alias = item.alias
+    if alias is not None:
+        return alias.clone()
+    return match item.expr:
+        case Expr.Field(_, name): name.clone()
+        case Expr.Param(name): f"param.{name}"
+        case Expr.Tag(name): f"tag.{name}"
+        case Expr.Metric(measure): measure.text()
+        case _: f"column{position + 1}"

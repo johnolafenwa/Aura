@@ -1,0 +1,2 @@
+maybe drop "nothing"
+stack "layers.{n:d}.{p}" by n into "l"

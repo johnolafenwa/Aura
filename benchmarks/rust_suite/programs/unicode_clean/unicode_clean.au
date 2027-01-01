@@ -1,0 +1,105 @@
+# Tidies messages in several scripts: plain quotes and dashes, single spaces, no
+# invisible characters, and a count of each script.
+import sys
+
+PHRASES = [
+    "“Smart quotes” and an em—dash",
+    "naïve café,\u{a0}déjà vu…",
+    "Καλημέρα  κόσμε",
+    "Привет,\tмир!",
+    "ship it 🚀🎉 now",
+    "zero\u{200b}width\u{200b} joins",
+    "plain old ASCII text, nothing odd",
+    "日本語の文章です。",
+]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Tally:
+    latin: int64 = 0
+    greek: int64 = 0
+    cyrillic: int64 = 0
+    asian: int64 = 0
+    emoji: int64 = 0
+
+
+def tidy(text: str, tally: mut Tally) -> str:
+    mut out = ""
+    mut spaced = false
+    for ch in text.chars():
+        code = ord(ch)
+        if code == 0x200b:
+            continue
+        if ch == " " or ch == "\t" or code == 0xa0:
+            if not spaced:
+                out += " "
+            spaced = true
+            continue
+        spaced = false
+        if ch == "“" or ch == "”":
+            out += "\""
+        elif ch == "—":
+            out += " - "
+        elif ch == "…":
+            out += "..."
+        else:
+            if code >= 0x1f300:
+                tally.emoji += 1
+            elif code >= 0x3000:
+                tally.asian += 1
+            elif code >= 0x400 and code < 0x500:
+                tally.cyrillic += 1
+            elif code >= 0x370 and code < 0x400:
+                tally.greek += 1
+            elif (code >= 0x61 and code <= 0x7a) or (code >= 0x41 and code <= 0x5a) or (
+                code >= 0xc0 and code < 0x250
+            ):
+                tally.latin += 1
+            out += ch
+    return out
+
+
+# The first `width` characters, with dots when there are more.
+def preview(text: str, width: int64) -> str:
+    if text.len() <= width:
+        return text.clone()
+    return text[:width - 1] + "…"
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    messages = to_int(sys.args()[0])
+    mut rng = Rng(state=139)
+    mut tally = Tally()
+    mut characters = 0
+    mut bytes = 0
+    mut checksum = 0
+    mut last = ""
+    for _ in range(messages):
+        mut parts: list[str] = []
+        for _part in range(3 + rng.next() % 5):
+            parts.append(PHRASES[rng.next() % 8].clone())
+        clean = tidy(" ".join(parts), tally)
+        characters += clean.len()
+        bytes += clean.byte_len()
+        last = preview(clean, 24)
+        for ch in last.to_upper().chars():
+            checksum = (checksum * 31 + ord(ch)) % 1000000007
+    print(
+        f"unicode_clean messages={messages} characters={characters} bytes={bytes} latin={tally.latin} greek={tally.greek} cyrillic={tally.cyrillic} asian={tally.asian} emoji={tally.emoji} checksum={checksum} last={last}"
+    )

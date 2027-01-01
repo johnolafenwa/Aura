@@ -1,0 +1,53 @@
+# The built-in functions and how many arguments they take, SPEC.md section 3.
+from elements import Binary
+from elements import Unary
+from typed import Builtin
+
+
+public def find(name: str) -> Builtin | None:
+    """The built-in function of this name."""
+    return match name:
+        case "exp": Builtin.Map(Unary.Exp)
+        case "log": Builtin.Map(Unary.Log)
+        case "sqrt": Builtin.Map(Unary.Sqrt)
+        case "tanh": Builtin.Map(Unary.Tanh)
+        case "relu": Builtin.Map(Unary.Relu)
+        case "abs": Builtin.Map(Unary.Abs)
+        case "sigmoid": Builtin.Sigmoid
+        case "silu": Builtin.Silu
+        case "square": Builtin.Square
+        case "max": Builtin.Pairwise(Binary.Max)
+        case "min": Builtin.Pairwise(Binary.Min)
+        case "greater": Builtin.Pairwise(Binary.Greater)
+        case "equal": Builtin.Pairwise(Binary.Equal)
+        case "less": Builtin.Less
+        case "sum": Builtin.Sum
+        case "mean": Builtin.Mean
+        case "max_over": Builtin.MaxOver
+        case "softmax": Builtin.Softmax
+        case "log_softmax": Builtin.LogSoftmax
+        case "permute": Builtin.Permute
+        case "reshape": Builtin.Reshape
+        case "rename": Builtin.Rename
+        case "expand": Builtin.Expand
+        case "index": Builtin.Index
+        case "one_hot": Builtin.OneHot
+        case "gather": Builtin.Gather
+        case "conv": Builtin.Conv
+        case _: None
+
+
+public def arity(function: Builtin) -> int64 | None:
+    """The number of arguments, or None for one or more."""
+    return match function:
+        case Builtin.Map(_): 1
+        case Builtin.Sigmoid: 1
+        case Builtin.Silu: 1
+        case Builtin.Square: 1
+        case Builtin.Index: 1
+        case Builtin.Sum: None
+        case Builtin.Mean: None
+        case Builtin.MaxOver: None
+        case Builtin.Permute: None
+        case Builtin.Conv: 6
+        case _: 2

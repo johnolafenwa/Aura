@@ -1,0 +1,244 @@
+# Cuts scripts into tokens, SPEC.md section 3.
+import math
+from letters import NEWLINE
+from letters import continues_name
+from letters import digits_end
+from letters import is_digit
+from letters import is_space
+from letters import name_end
+from letters import starts_name
+from letters import text_of
+from values import rounded
+
+
+public enum Kind:
+    Name
+    Whole
+    Real
+    # A text or a block.
+    Text
+    Symbol
+    # After the last token.
+    End
+
+
+public class Token:
+    """`text` is a name, a symbol, or the contents of a text."""
+    public kind: Kind
+    public text: str
+    public line: int64
+    # The value of a whole.
+    public whole: int64
+    # The value of a real.
+    public real: float64
+
+
+SINGLE: list[uint8] = b"{}[](),;:.=<>+-*/%"
+LARGEST: int64 = 9223372036854775807
+
+QUOTE: uint8 = 34
+BACKSLASH: uint8 = 92
+HASH: uint8 = 35
+
+
+class Scanner:
+    """A position in the bytes of a script. A failure is the line in which the
+    bad token starts."""
+    data: list[uint8]
+    at: int64
+    line: int64
+    # Whether this is an expression in a template, which has no comments and
+    # no blocks.
+    is_inner: bool
+    invariant 0 <= self.at and self.at <= len(self.data)
+
+    public def byte_at(self, at: int64) -> uint8:
+        """A byte, and 0 after the end."""
+        if at < 0 or at >= len(self.data):
+            return 0
+        return self.data[at]
+
+    public def skip_space(mut self) -> Result[None, int64]:
+        """Moves past white space and comments."""
+        while self.at < len(self.data):
+            invariant 0 <= self.at and self.at <= len(self.data)
+            byte = self.data[self.at]
+            if byte == HASH:
+                if self.is_inner:
+                    return Result.Err(self.line)
+                while self.at < len(self.data) and self.data[self.at] != NEWLINE:
+                    invariant 0 <= self.at and self.at <= len(self.data)
+                    self.at += 1
+            elif is_space(byte):
+                if byte == NEWLINE:
+                    self.line += 1
+                self.at += 1
+            else:
+                break
+        return Result.Ok(None)
+
+    public def plain(self, kind: Kind, text: own str) -> Token:
+        return Token(kind=kind, text=text, line=self.line, whole=0, real=0.0)
+
+    public def take(mut self, end: int64) -> str:
+        """The text up to `end`."""
+        requires self.at <= end and end <= len(self.data)
+        start = self.at
+        self.at = end
+        return text_of(self.data[start:end])
+
+    public def read_token(mut self) -> Result[Token, int64]:
+        """The token at the position, which is not white space."""
+        requires self.at < len(self.data)
+        byte = self.data[self.at]
+        if starts_name(byte):
+            end = name_end(self.data, self.at)
+            name = self.take(end)
+            return Result.Ok(self.plain(Kind.Name, name))
+        if is_digit(byte):
+            return self.read_number()
+        if byte == QUOTE:
+            return self.read_text()
+        next = self.byte_at(self.at + 1)
+        if byte == 60 and next == 60 and starts_name(self.byte_at(self.at + 2)):
+            return self.read_block()
+        double = self.at + 2
+        if next == 61 and double <= len(self.data):
+            if byte == 61 or byte == 33 or byte == 60 or byte == 62:
+                symbol = self.take(double)
+                return Result.Ok(self.plain(Kind.Symbol, symbol))
+        if SINGLE.contains(byte):
+            single = self.at + 1
+            symbol = self.take(single)
+            return Result.Ok(self.plain(Kind.Symbol, symbol))
+        return Result.Err(self.line)
+
+    public def read_number(mut self) -> Result[Token, int64]:
+        """A whole with an optional unit of time, or a real."""
+        end = digits_end(self.data, self.at)
+        if self.byte_at(end) == 46 and is_digit(self.byte_at(end + 1)):
+            if end + 1 > len(self.data):
+                return Result.Err(self.line)
+            last = digits_end(self.data, end + 1)
+            text = self.take(last)
+            number = rounded(parse_float64(text).unwrap_or(math.inf))
+            if number is None or continues_name(self.byte_at(self.at)):
+                return Result.Err(self.line)
+            mut token = self.plain(Kind.Real, "")
+            token.real = number
+            return Result.Ok(token)
+        number = parse_int64(self.take(end)).unwrap_or(-1)
+        unit = try self.read_unit()
+        if number < 0 or number > LARGEST // unit:
+            return Result.Err(self.line)
+        mut token = self.plain(Kind.Whole, "")
+        token.whole = number * unit
+        return Result.Ok(token)
+
+    public def read_unit(mut self) -> Result[int64, int64]:
+        """How many milliseconds the letters after a number stand for."""
+        end = name_end(self.data, self.at)
+        match self.take(end):
+            case "" | "ms":
+                return Result.Ok(1)
+            case "s":
+                return Result.Ok(1000)
+            case "m":
+                return Result.Ok(60000)
+            case _:
+                return Result.Err(self.line)
+
+    public def read_text(mut self) -> Result[Token, int64]:
+        """A text from quote to quote on one line."""
+        requires self.at < len(self.data)
+        mut bytes: list[uint8] = []
+        self.at += 1
+        while self.at < len(self.data) and self.data[self.at] != NEWLINE:
+            invariant 0 <= self.at and self.at <= len(self.data)
+            byte = self.data[self.at]
+            self.at += 1
+            if byte == QUOTE:
+                return Result.Ok(self.plain(Kind.Text, text_of(bytes)))
+            if byte == BACKSLASH:
+                match self.byte_at(self.at):
+                    case 34:
+                        bytes.append(QUOTE)
+                    case 92:
+                        bytes.append(BACKSLASH)
+                    case 110:
+                        bytes.append(NEWLINE)
+                    case 116:
+                        bytes.append(9)
+                    case _:
+                        return Result.Err(self.line)
+                self.at = min(self.at + 1, len(self.data))
+            else:
+                bytes.append(byte)
+        return Result.Err(self.line)
+
+    public def read_block(mut self) -> Result[Token, int64]:
+        """Lines up to one that starts with the name after `<<`."""
+        line = self.line
+        if self.is_inner or self.at + 2 > len(self.data):
+            return Result.Err(line)
+        self.at += 2
+        name = self.data[self.at:name_end(self.data, self.at)]
+        self.at = min(self.at + len(name), len(self.data))
+        if self.byte_at(self.at) != NEWLINE or self.at >= len(self.data):
+            return Result.Err(line)
+        self.at += 1
+        start = self.at
+        mut lines = 1
+        while not self.is_end(name):
+            invariant 0 <= start and start <= self.at
+            invariant 0 <= self.at and self.at <= len(self.data)
+            while self.at < len(self.data) and self.data[self.at] != NEWLINE:
+                invariant start <= self.at and self.at <= len(self.data)
+                self.at += 1
+            if self.at >= len(self.data):
+                return Result.Err(line)
+            self.at += 1
+            lines += 1
+        if start > self.at:
+            return Result.Err(line)
+        text = text_of(self.data[start:self.at])
+        token = self.plain(Kind.Text, text)
+        self.at = min(self.at + len(name), len(self.data))
+        self.line += lines
+        return Result.Ok(token)
+
+    public def is_end(self, name: list[uint8]) -> bool:
+        """Whether the line at the position ends a block."""
+        for i in range(len(name)):
+            invariant 0 <= self.at and self.at <= len(self.data)
+            if self.byte_at(self.at + i) != name[i]:
+                return false
+        return not continues_name(self.byte_at(self.at + len(name)))
+
+
+public class Tokens:
+    """The tokens of a text, and an `End` in its last line."""
+    public items: list[Token]
+    invariant len(self.items) >= 1
+
+
+def split(data: own list[uint8], is_inner: bool) -> Result[Tokens, int64]:
+    mut scanner = Scanner(data=data, at=0, line=1, is_inner=is_inner)
+    mut items: list[Token] = []
+    try scanner.skip_space()
+    while scanner.at < len(scanner.data):
+        invariant 0 <= scanner.at and scanner.at <= len(scanner.data)
+        items.append(try scanner.read_token())
+        try scanner.skip_space()
+    items.append(scanner.plain(Kind.End, ""))
+    return Result.Ok(Tokens(items=items))
+
+
+public def split_script(text: str) -> Result[Tokens, int64]:
+    """The tokens of a script, or the line of the first bad one."""
+    return split(text.to_bytes(), false)
+
+
+public def split_inner(text: str) -> Result[Tokens, int64]:
+    """The tokens of an expression in a template."""
+    return split(text.to_bytes(), true)

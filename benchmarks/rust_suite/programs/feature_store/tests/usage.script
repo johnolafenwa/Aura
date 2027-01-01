@@ -1,0 +1,86 @@
+  	 apply "base.features" 	
+# a comment
+   # another
+apply
+apply base.features
+apply "base.features" "more"
+apply "base.features" # as in the language
+apply "absent.features"
+apply "open
+apply "a\q"
+frob
+Apply "base.features"
+"text"
+7
+7x
+@2024-13-01
+@1000001
+$
+compute spend
+compute spend to
+compute spend to open
+compute spend to 5
+compute spend@0 to closed
+compute spend@2 to closed
+compute nothing to closed
+compute spend@1 to @2024-01-01
+compute spend from closed
+backfill spend from closed
+backfill spend@1 from @2024-01-01
+compact
+compact spend extra
+compact spend
+materialize spend@9
+materialize pages
+show spend
+show spend "a"
+show spend @2024-01-01
+show spend -5
+show popular 5
+show popular "x"
+show popular - 5
+online spend 5
+online popular 1
+online nothing 1
+serve shop "requests.csv" to "x.csv"
+serve shop "requests.csv" to "x.csv" batch 0
+serve shop "requests.csv" to "x.csv" batch 10001
+serve shop "requests.csv" to "x.csv" batch 1
+serve none "absent.csv" to "x.csv" batch 1
+serve shop "absent.csv" to "x.csv" batch 1
+serve shop "requests-bad.csv" to "x.csv" batch 1
+serve shop "requests-short.csv" to "x.csv" batch 1
+serve shop "requests-lacks.csv" to "x.csv" batch 1
+serve shop "no_header.csv" to "x.csv" batch 1
+training shop "requests-bad.csv" to "t"
+training none "requests-bad.csv" to "t"
+training shop "requests.csv" to "t"
+print "t.csv"
+drift shop "absent"
+drift shop "t"
+drift none "t"
+lineage spend
+lineage spend.nothing
+lineage spend@1.total
+lineage spend@2.total
+lineage orders@1.amount
+lineage orders.user
+lineage orders.user_id
+lineage nothing.x
+describe view
+describe view spend@3
+describe views spend
+describe entity spend
+describe service shop
+describe service shop@1
+list all
+checkpoint now
+reopen now
+check all
+files all
+cut "base.features"
+cut "base.features" -1
+cut "base.features" 100000
+print "base.features"
+flip "base.features" 0
+print x

@@ -1,0 +1,26 @@
+# Splits lines into fields and reads the numbers in them.
+import sys
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut lines: list[str] = []
+    for i in range(n):
+        lines.append(f"{i},{i * 7 % 1000},x{i},{i % 13}.5")
+    text = "\n".join(lines)
+    mut whole = 0
+    mut real = 0.0
+    mut bad = 0
+    for line in text.split("\n"):
+        for field in line.split(","):
+            match parse_int64(field):
+                case Result.Ok(value):
+                    whole += value
+                case Result.Err(_):
+                    match parse_float64(field):
+                        case Result.Ok(value):
+                            real += value
+                        case Result.Err(_):
+                            bad += 1
+    print(f"text_split_parse n={n} whole={whole} real={real:.1f} bad={bad}")

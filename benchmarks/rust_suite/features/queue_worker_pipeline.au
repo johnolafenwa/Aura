@@ -1,0 +1,44 @@
+# Sends jobs through a queue to workers and collects the results.
+import sys
+
+
+class Job:
+    id: int64
+    values: list[int64]
+
+
+def work(jobs: Queue[Job], results: Queue[int64]):
+    for job in jobs:
+        _ = results.put(sum(job.values) * (job.id % 5))
+
+
+def collect(results: Queue[int64], count: int64) -> int64:
+    mut total = 0
+    mut seen = 0
+    for value in results:
+        total += value
+        seen += 1
+        if seen == count:
+            break
+    return total
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    jobs = Queue[Job](capacity=64)
+    results = Queue[int64](capacity=64)
+    mut total = 0
+    with group = TaskGroup():
+        for _ in range(3):
+            group.start_soon(work, jobs, results)
+        collector = group.start(collect, results, n)
+        for i in range(n):
+            _ = jobs.put(Job(id=i, values=[i, i + 1, i % 7]))
+        jobs.close()
+        match collector.result():
+            case TaskResult.Ready(value):
+                total = value
+            case _:
+                total = -1
+    print(f"queue_worker_pipeline n={n} total={total}")

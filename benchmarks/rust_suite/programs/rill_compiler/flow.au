@@ -1,0 +1,208 @@
+# Resolve symbolic destinations into basic blocks. Each block has at most
+# one explicit target plus its fallthrough edge. Keep original order so
+# removing an unreachable block never needs an extra jump.
+import code
+from code import Instruction
+from code import Listing
+
+
+public class Block:
+    public first: int64
+    public end: int64
+    public branch: int64
+    public next_block: int64
+    public reachable: bool
+
+
+public class Graph:
+    public blocks: list[Block]
+    public owner: list[int64]
+
+
+def leaders(program: Listing) -> Result[list[bool], str]:
+    n = program.code.len()
+    if n == 0:
+        return Result.Err("return")
+    mut starts = [false for _ in range(n)]
+    starts[0] = true
+    for i in range(n):
+        if code.ends_block(program.code[i]) and i + 1 < n:
+            starts[i + 1] = true
+        match code.destination(program.code[i]):
+            case int64 as label:
+                if label < 0 or label >= program.addresses.len():
+                    return Result.Err("label")
+                target = program.addresses[label]
+                # The compiler can place a join immediately past the last
+                # return. An unreachable predecessor may still refer to it.
+                if target < 0 or target > n:
+                    return Result.Err("label")
+                if target != n:
+                    starts[target] = true
+            case None:
+                pass
+    return Result.Ok(starts)
+
+
+def partition(starts: list[bool]) -> Graph:
+    mut blocks: list[Block] = []
+    mut owner: list[int64] = []
+    for i in range(len(starts)):
+        if starts[i]:
+            if len(blocks) != 0:
+                blocks[-1].end = i
+            blocks.append(
+                Block(
+                    first=i,
+                    end=len(starts),
+                    branch=-1,
+                    next_block=-1,
+                    reachable=false,
+                )
+            )
+        owner.append(len(blocks) - 1)
+    return Graph(blocks=blocks, owner=owner)
+
+
+def connect(program: Listing, graph: mut Graph):
+    n = len(program.code)
+    for i in range(len(graph.blocks)):
+        end = graph.blocks[i].end
+        last = program.code[end - 1]
+        if code.falls_through(last):
+            graph.blocks[i].next_block = i + 1
+        match code.destination(last):
+            case int64 as label:
+                position = program.addresses[label]
+                if position == n:
+                    graph.blocks[i].branch = len(graph.blocks)
+                else:
+                    graph.blocks[i].branch = graph.owner[position]
+            case None:
+                pass
+
+
+def mark_reachable(graph: mut Graph) -> Result[None, str]:
+    mut pending = [0]
+    while not pending.is_empty():
+        index = pending.pop()
+        if index < 0 or index >= graph.blocks.len():
+            return Result.Err("return")
+        if graph.blocks[index].reachable:
+            continue
+        graph.blocks[index].reachable = true
+        branch = graph.blocks[index].branch
+        next_block = graph.blocks[index].next_block
+        if branch >= 0:
+            pending.append(branch)
+        if next_block >= 0:
+            pending.append(next_block)
+    return Result.Ok(None)
+
+
+def jump_only(block: Block, program: Listing) -> bool:
+    if block.end - block.first != 1:
+        return false
+    match program.code[block.first]:
+        case Instruction.Jump(_):
+            return true
+        case _:
+            return false
+
+
+def final_target(graph: Graph, program: Listing, start: int64) -> int64:
+    # Stop on a cycle. An empty infinite loop must not disappear.
+    mut target = start
+    mut remaining = graph.blocks.len()
+    while remaining > 0:
+        invariant remaining >= 0
+        decreases remaining
+        if not jump_only(graph.blocks[target], program):
+            return target
+        next_target = graph.blocks[target].branch
+        if next_target == target:
+            return target
+        target = next_target
+        remaining -= 1
+    return start
+
+
+def thread_jumps(graph: mut Graph, program: Listing):
+    for i in range(graph.blocks.len()):
+        if not graph.blocks[i].reachable:
+            continue
+        target = graph.blocks[i].branch
+        if target >= 0:
+            destination = final_target(graph, program, target)
+            graph.blocks[i].branch = destination
+
+
+def clear_marks(graph: mut Graph):
+    for i in range(graph.blocks.len()):
+        graph.blocks[i].reachable = false
+
+
+def live_successors(graph: Graph) -> list[int64]:
+    """The next surviving block in layout order, for jump elision."""
+    n = graph.blocks.len()
+    mut following = [-1 for _ in range(n)]
+    mut next_block = -1
+    mut i = n
+    while i > 0:
+        invariant 0 <= i and i <= n
+        decreases i
+        i -= 1
+        following[i] = next_block
+        if graph.blocks[i].reachable:
+            next_block = i
+    return following
+
+
+def emit_last(
+    output: mut list[Instruction],
+    last: Instruction,
+    target: int64,
+    following: int64,
+):
+    match last:
+        case Instruction.Jump(_):
+            if target != following:
+                output.append(Instruction.Jump(target))
+        case _:
+            if target >= 0:
+                output.append(code.redirect(last, target))
+            else:
+                output.append(code.copy(last))
+
+
+def linearize(program: Listing, graph: Graph) -> Listing:
+    following = live_successors(graph)
+    mut output: list[Instruction] = []
+    mut offsets: list[int64] = []
+    for i in range(graph.blocks.len()):
+        block = graph.blocks[i]
+        if not block.reachable:
+            offsets.append(-1)
+            continue
+        offsets.append(output.len())
+        last = block.end - 1
+        for pc in range(block.first, last):
+            output.append(code.copy(program.code[pc]))
+        emit_last(output, program.code[last], block.branch, following[i])
+    return Listing(code=output, addresses=offsets)
+
+
+public def analyze(program: Listing) -> Result[Graph, str]:
+    starts = try leaders(program)
+    mut graph = partition(starts)
+    connect(program, graph)
+    try mark_reachable(graph)
+    return Result.Ok(graph)
+
+
+public def simplify(program: Listing) -> Result[Listing, str]:
+    mut graph = try analyze(program)
+    thread_jumps(graph, program)
+    clear_marks(graph)
+    try mark_reachable(graph)
+    return Result.Ok(linearize(program, graph))

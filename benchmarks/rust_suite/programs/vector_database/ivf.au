@@ -1,0 +1,145 @@
+# The IVF index: live points in lists around centres, so that a search reads
+# only the lists whose centres are close. SPEC.md section 5.
+import whole
+import vectors
+from points import Points
+from postings import add_slot
+from postings import remove_slot
+from vectors import Vectors
+
+# How many vectors for each centre the training looks at.
+SAMPLE: int64 = 64
+
+
+public copy class IvfOptions:
+    # 1 to 65,536.
+    public lists: int64
+    # 0 to 50.
+    public rounds: int64
+
+
+public class Ivf:
+    public options: IvfOptions
+    public centers: Vectors
+    # The live slots around each centre, in ascending order.
+    public lists: list[list[int64]]
+
+    public def add(mut self, points: Points, slot: int64):
+        """Puts a new slot in the list of the closest centre. Without centres
+        its vector is the first."""
+        vector = points.vectors.row(slot)
+        if self.lists.is_empty():
+            self.centers = Vectors(
+                dim=points.vectors.dim,
+                metric=points.vectors.metric,
+                data=vector,
+            )
+            self.lists.append([slot])
+        else:
+            add_slot(self.lists[closest_center(self.centers, vector)], slot)
+
+    public def remove(mut self, points: Points, slot: int64):
+        """Takes out a slot that dies."""
+        if not self.lists.is_empty():
+            home = closest_center(self.centers, points.vectors.row(slot))
+            remove_slot(self.lists[home], slot)
+
+    public def largest(self) -> int64:
+        """The length of the longest list."""
+        ensures result >= 0
+        mut most = 0
+        for slots in self.lists:
+            invariant most >= 0
+            most = max(most, len(slots))
+        return most
+
+    public def order(self, vector: list[int32]) -> list[int64]:
+        """The lists by how close their centres are to a query."""
+        mut keyed: list[(int64, int64)] = []
+        for i in range(len(self.lists)):
+            keyed.append((self.centers.key(i, vector), i))
+        keyed.sort()
+        return [number for _, number in keyed]
+
+
+def closest_center(centers: Vectors, vector: list[int32]) -> int64:
+    """The number of the closest centre. The first wins a tie."""
+    ensures result >= 0
+    mut best = 0
+    mut least = centers.distance(0, vector)
+    for i in range(1, len(centers.data) // centers.dim):
+        invariant best >= 0
+        distance = centers.distance(i, vector)
+        if distance < least:
+            least = distance
+            best = i
+    return best
+
+
+class Sums:
+    """The vectors around each centre, added up."""
+    totals: list[int64]
+    counts: list[int64]
+
+
+def add_up(points: Points, sample: list[int64], centers: Vectors, count: int64) -> Sums:
+    """Assigns each vector of the sample to its closest centre."""
+    dim = centers.dim
+    mut sums = Sums(totals=[0] * (count * dim), counts=[0] * count)
+    for slot in sample:
+        vector = points.vectors.row(slot)
+        center = closest_center(centers, vector)
+        sums.counts[center] += 1
+        for i in range(dim):
+            sums.totals[center * dim + i] += vector[i] as int64
+    return sums
+
+
+def means(sums: Sums, before: Vectors) -> Vectors:
+    """The middle of the vectors around each centre. One without vectors
+    stays."""
+    ensures result.dim == before.dim
+    dim = before.dim
+    mut found = vectors.new_vectors(dim, before.metric)
+    for center in range(len(sums.counts)):
+        invariant found.dim == dim
+        count = sums.counts[center]
+        for i in range(center * dim, center * dim + dim):
+            invariant found.dim == dim
+            if count > 0:
+                mean = whole.rounded_quotient(sums.totals[i], count)
+                found.data.append(mean as int32)
+            else:
+                found.data.append(before.data[i])
+    return found
+
+
+def train(points: Points, live: list[int64], options: IvfOptions) -> Vectors:
+    """The centres. They start as vectors of the collection and move a few
+    times to the middle of the vectors around them."""
+    ensures result.dim == points.vectors.dim
+    size = len(live)
+    count = min(options.lists, size)
+    mut centers = vectors.new_vectors(points.vectors.dim, points.vectors.metric)
+    if size == 0:
+        return centers
+    for i in range(count):
+        invariant centers.dim == points.vectors.dim
+        centers.data.extend(points.vectors.row(live[i * size // count]))
+    sampled = min(size, SAMPLE * count)
+    sample = [live[i * size // sampled] for i in range(sampled)]
+    for _ in range(options.rounds):
+        invariant centers.dim == points.vectors.dim
+        centers = means(add_up(points, sample, centers, count), centers)
+    return centers
+
+
+public def build_ivf(points: Points, options: own IvfOptions) -> Ivf:
+    """An index of the live points."""
+    live = points.live_slots()
+    count = min(options.lists, len(live))
+    centers = train(points, live, options)
+    mut lists: list[list[int64]] = [[] for _ in range(count)]
+    for slot in live:
+        lists[closest_center(centers, points.vectors.row(slot))].append(slot)
+    return Ivf(options=options, centers=centers, lists=lists)

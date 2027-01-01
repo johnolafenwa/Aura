@@ -1,0 +1,142 @@
+# Sorts points into groups with k-means. The first centres are picked far apart with
+# k-means++, and then every centre moves to the middle of its points until the rounds end.
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A number from 0 to 1.
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+# Numbers between -scale / 2 and scale / 2.
+def random_array(shape: list[int64], scale: float64, rng: mut Rng) -> Array[float32]:
+    mut count = 1
+    for size in shape:
+        count *= size
+    mut values = list[float32].with_capacity(count)
+    for _ in range(count):
+        values.append(((rng.unit() - 0.5) * scale) as float32)
+    return Array[float32].from_list(values, shape)
+
+
+# Points around hidden middles. Some middles get many more points than others.
+def make_points(
+    count: int64,
+    size: int64,
+    groups: int64,
+    rng: mut Rng,
+) -> Array[float32]:
+    middles = random_array([groups, size], 8.0, rng)
+    mut points = random_array([count, size], 5.0, rng)
+    for row in range(count):
+        limit = 1 + rng.next() % groups
+        points[row, :] += middles[rng.next() % limit, :]
+    return points
+
+
+# The square of the distance of every point from one centre.
+def distances(points: Array[float32], centre: Array[float32]) -> Array[float32]:
+    gaps = points - centre
+    return (gaps * gaps).fast_sum(1)
+
+
+# Every new centre is a point. Points far from all earlier centres are more likely.
+def pick_centres(points: Array[float32], groups: int64, rng: mut Rng) -> Array[float32]:
+    count = points.shape()[0]
+    mut centres = Array[float32].zeros([groups, points.shape()[1]])
+    centres[0, :] = points[rng.next() % count, :].clone()
+    mut nearest = distances(points, centres[0, :])
+    for group in range(1, groups):
+        mut left = rng.unit() * nearest.mean() * count.to_float()
+        mut chosen = 0
+        while chosen < count - 1:
+            left -= nearest[chosen] as float64
+            if left <= 0.0:
+                break
+            chosen += 1
+        centres[group, :] = points[chosen, :].clone()
+        nearest = nearest.minimum(distances(points, centres[group, :]))
+    return centres
+
+
+class Groups:
+    # The group of every point.
+    labels: list[int64]
+    # The sum of the squares of the distances to the centres.
+    spread: float64
+
+
+# Finds the closest centre of every point. The square of a distance is
+# point * point - 2 * point * centre + centre * centre, so one matrix product does it.
+def assign(
+    points: Array[float32],
+    squares: Array[float32],
+    centres: Array[float32],
+) -> Groups:
+    centre_squares = (centres * centres).fast_sum(1)
+    scores = points.matmul(centres.transpose()) * -2.0 + centre_squares
+    mut labels: list[int64] = []
+    mut spread = 0.0
+    for row in range(points.shape()[0]):
+        mut best = 0
+        for group in range(1, centres.shape()[0]):
+            if scores[row, group] < scores[row, best]:
+                best = group
+        labels.append(best)
+        spread += (squares[row] + scores[row, best]) as float64
+    return Groups(labels=labels, spread=spread)
+
+
+# Moves every centre to the middle of its points. A centre without points stays.
+def move_centres(
+    points: Array[float32],
+    labels: list[int64],
+    centres: mut Array[float32],
+) -> list[int64]:
+    groups = centres.shape()[0]
+    mut sums = Array[float32].zeros(centres.shape())
+    mut sizes = [0 for _ in range(groups)]
+    for row, label in enumerate(labels):
+        sums[label, :] += points[row, :]
+        sizes[label] += 1
+    for group in range(groups):
+        if sizes[group] > 0:
+            centres[group, :] = sums[group, :] / (sizes[group].to_float() as float32)
+    return sizes
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    size = to_int(sys.args()[1])
+    groups = to_int(sys.args()[2])
+    rounds = to_int(sys.args()[3])
+    mut rng = Rng(state=27011)
+    points = make_points(count, size, groups, rng)
+    squares = (points * points).fast_sum(1)
+    mut centres = pick_centres(points, groups, rng)
+    mut found = assign(points, squares, centres)
+    first = found.spread
+    mut sizes: list[int64] = []
+    for _ in range(rounds):
+        sizes = move_centres(points, found.labels, centres)
+        found = assign(points, squares, centres)
+    sizes.sort()
+    print(
+        f"kmeans points={count} size={size} groups={groups} rounds={rounds} first={first / count.to_float():.3f} last={found.spread / count.to_float():.3f} smallest={sizes[0]} largest={sizes[-1]} centre={(centres * centres).mean():.3f}"
+    )

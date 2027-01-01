@@ -1,0 +1,88 @@
+# Checks the files of a model and their recorded checksums, SPEC.md section 12.
+import crc
+from faults import Code
+from faults import Fault
+from faults import corrupt
+from faults import fault
+from mapped import exists
+from mapped import read_text
+from mapped import write_text
+from model import Model
+
+# The recorded checksums are in a file with this ending.
+SUMS: str = ".sums"
+
+
+class Sum:
+    """The checksum and the size that a file should have."""
+    checksum: str
+    size: int64
+    name: str
+
+
+def sums_of(input: Model) -> list[Sum]:
+    mut found: list[Sum] = []
+    for file in input.files:
+        checksum = crc.crc_text(file.checksum())
+        found.append(Sum(checksum=checksum, size=file.size, name=file.name.clone()))
+    return found
+
+
+public def seal(directory: str, input: Model) -> Result[str, Fault]:
+    """Records the checksums of a model's files next to it."""
+    mut lines: list[str] = []
+    for sum in sums_of(input):
+        lines.append(f"{sum.checksum} {sum.size} {sum.name}\n")
+    try write_text(directory, input.name + SUMS, "".join(lines))
+    return Result.Ok(f"sealed files={len(lines)}\n")
+
+
+def read_sums(directory: str, name: str) -> Result[list[Sum], Fault]:
+    mut found: list[Sum] = []
+    for line in (try read_text(directory, name)).split("\n"):
+        if len(line) == 0:
+            continue
+        first = line.split_once(" ")
+        if first is None:
+            return Result.Err(corrupt(name, "bad line"))
+        checksum, rest = first
+        second = rest.split_once(" ")
+        if second is None:
+            return Result.Err(corrupt(name, "bad line"))
+        digits, file = second
+        match parse_int64(digits):
+            case Result.Ok(size):
+                found.append(Sum(checksum=checksum, size=size, name=file))
+            case Result.Err(_):
+                return Result.Err(corrupt(name, "bad line"))
+    return Result.Ok(found)
+
+
+public def check(directory: str, input: Model) -> Result[str, Fault]:
+    """Reads every byte of an opened model. When checksums were recorded, they
+    must be the same."""
+    for place in range(len(input.tensors)):
+        try input.check_scales(place)
+    sums = sums_of(input)
+    name = input.name + SUMS
+    is_sealed = exists(directory, name)
+    if is_sealed:
+        recorded = try read_sums(directory, name)
+        for i in range(len(sums)):
+            if i >= len(recorded) or not is_equal(sums[i], recorded[i]):
+                return Result.Err(fault(Code.Checksum, sums[i].name.clone()))
+        if len(recorded) > len(sums):
+            missing = recorded[len(sums)].name.clone()
+            return Result.Err(fault(Code.Checksum, missing))
+    mut lines: list[str] = []
+    for sum in sums:
+        lines.append(f"{sum.name} bytes={sum.size} crc32={sum.checksum}\n")
+    sealed = "yes" if is_sealed else "no"
+    lines.append(f"ok tensors={len(input.tensors)} files={len(sums)} sealed={sealed}\n")
+    return Result.Ok("".join(lines))
+
+
+def is_equal(left: Sum, right: Sum) -> bool:
+    if left.name != right.name or left.size != right.size:
+        return false
+    return left.checksum == right.checksum

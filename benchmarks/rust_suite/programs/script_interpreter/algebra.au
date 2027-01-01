@@ -1,0 +1,95 @@
+# Set relations and immutable combinations. Equality uses the same key
+# semantics as Map, including identity for functions and objects.
+import ordered
+import values
+from heap import Heap
+from ordered import Collection
+from values import Exit, Value
+
+
+def set_id(storage: Heap, operand: Value) -> Result[int64, Exit]:
+    match operand:
+        case Value.Collection(index):
+            if storage.collections[index].is_map:
+                return Result.Err(Exit.Fault("type"))
+            return Result.Ok(index)
+        case _:
+            return Result.Err(Exit.Fault("type"))
+
+
+def subset(left: Collection, right: Collection) -> bool:
+    if left.size() > right.size():
+        return false
+    for entry in left.entries:
+        if not right.has(entry.key):
+            return false
+    return true
+
+
+def disjoint(left: Collection, right: Collection) -> bool:
+    for entry in left.entries:
+        if right.has(entry.key):
+            return false
+    return true
+
+
+def include_all(target: mut Collection, source: Collection):
+    for entry in source.entries:
+        target.add(entry.key)
+
+
+def include_distinct(target: mut Collection, source: Collection, exclude: Collection):
+    for entry in source.entries:
+        if not exclude.has(entry.key):
+            target.add(entry.key)
+
+
+def include_common(target: mut Collection, source: Collection, other: Collection):
+    for entry in source.entries:
+        if other.has(entry.key):
+            target.add(entry.key)
+
+
+def combine(name: str, left: Collection, right: Collection) -> Collection:
+    mut result = ordered.empty(false)
+    if name == "union":
+        include_all(result, left)
+        include_all(result, right)
+    elif name == "intersection":
+        include_common(result, left, right)
+    elif name == "difference":
+        include_distinct(result, left, right)
+    else:
+        include_distinct(result, left, right)
+        include_distinct(result, right, left)
+    return result
+
+
+def combination(name: str) -> bool:
+    return (
+        name == "union" or name == "intersection" or name == "difference" or name == "symmetricDifference"
+    )
+
+
+public def method(
+    storage: mut Heap,
+    id: int64,
+    name: str,
+    args: list[Value],
+) -> Result[Value, Exit]:
+    relation = name == "isSubsetOf" or name == "isSupersetOf" or name == "isDisjointFrom"
+    if not relation and not combination(name):
+        return Result.Err(Exit.Fault("type"))
+    try values.arity(args, 1, 1)
+    other = try set_id(storage, args[0])
+    if name == "isSubsetOf":
+        yes = subset(storage.collections[id], storage.collections[other])
+        return Result.Ok(Value.Flag(yes))
+    if name == "isSupersetOf":
+        yes = subset(storage.collections[other], storage.collections[id])
+        return Result.Ok(Value.Flag(yes))
+    if name == "isDisjointFrom":
+        yes = disjoint(storage.collections[id], storage.collections[other])
+        return Result.Ok(Value.Flag(yes))
+    result = combine(name, storage.collections[id], storage.collections[other])
+    return Result.Ok(storage.collection(result))

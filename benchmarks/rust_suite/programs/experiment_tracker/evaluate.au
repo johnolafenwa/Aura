@@ -1,0 +1,372 @@
+# The values of expressions, SPEC.md section 6.
+import math
+import patterns
+from faults import Fault
+from runs import Run
+from runs import state_name
+from statistics import deviation_of
+from statistics import measured
+from store import Store
+from syntax import Expr
+from syntax import Field
+from syntax import Function
+from syntax import Operator
+from syntax import Pair
+from units import billionths
+from values import Value
+from values import copied_value
+from values import same_kind
+from values import value_of
+from values import value_order
+
+
+public def is_true(value: Value) -> bool:
+    return match value:
+        case Value.Flag(flag): flag
+        case _: false
+
+
+def finite(number: float64) -> Value:
+    """A result, or missing when it is not finite."""
+    if math.is_finite(number):
+        return Value.Real(number)
+    return Value.Missing
+
+
+# Rows. A row is the numbers of the runs that it is made of.
+
+
+public def value_for(
+    store: Store,
+    expr: Expr,
+    group: list[int64],
+) -> Result[Value, Fault]:
+    """The value of an expression for a row. Outside of aggregates it is that
+    of the row's first run."""
+    match expr:
+        case Expr.Constant(value):
+            return Result.Ok(copied_value(value))
+        case Expr.Not(operand):
+            return Result.Ok(
+                Value.Flag(not is_true(try value_for(store, operand, group)))
+            )
+        case Expr.Negative(operand):
+            return Result.Ok(negated(try value_for(store, operand, group)))
+        case Expr.IsMissing(operand):
+            value = try value_for(store, operand, group)
+            return Result.Ok(Value.Flag(is_missing(value)))
+        case Expr.Fits(operand, pattern):
+            value = try value_for(store, operand, group)
+            return Result.Ok(Value.Flag(fits(value, pattern)))
+        case Expr.In(operand, choices):
+            value = try value_for(store, operand, group)
+            return Result.Ok(Value.Flag(is_among(value, choices)))
+        case Expr.Binary(operator, sides):
+            return binary_value(store, operator, sides, group)
+        case Expr.Call(function, arguments):
+            return call_value(store, function, arguments, group)
+        case _:
+            if group.is_empty():
+                return Result.Ok(Value.Missing)
+            return run_value(store, expr, store.tracker.runs[group[0]])
+
+
+public def value_for_run(store: Store, expr: Expr, run: int64) -> Result[Value, Fault]:
+    return value_for(store, expr, [run])
+
+
+def run_value(store: Store, expr: Expr, run: Run) -> Result[Value, Fault]:
+    """The value of what an expression asks of a run."""
+    match expr:
+        case Expr.Param(name):
+            match run.parameters.lookup(name):
+                case Lookup.Found(value):
+                    return Result.Ok(value_of(value))
+                case Lookup.Missing:
+                    return Result.Ok(Value.Missing)
+        case Expr.Tag(name):
+            match run.tags.lookup(name):
+                case Lookup.Found(text):
+                    return Result.Ok(Value.Text(text.clone()))
+                case Lookup.Missing:
+                    return Result.Ok(Value.Missing)
+        case Expr.Metric(measure):
+            return measured(store, run, measure)
+        case Expr.Field(field, _):
+            return Result.Ok(field_value(run, field))
+        case _:
+            return Result.Ok(Value.Missing)
+
+
+def whole_value(number: int64) -> Value:
+    return Value.Real(number.to_float())
+
+
+def field_value(run: Run, field: Field) -> Value:
+    ended = run.ended
+    return match field:
+        case Field.Id: whole_value(run.number)
+        case Field.Name: Value.Text(run.name.clone())
+        case Field.State: Value.Text(state_name(run.state))
+        case Field.Parent: Value.Missing if run.parent == 0 else whole_value(run.parent)
+        case Field.Depth: whole_value(run.depth)
+        case Field.Created: whole_value(run.created)
+        case Field.Ended: Value.Missing if ended is None else whole_value(ended)
+        case Field.Duration: Value.Missing if ended is None else whole_value(
+            ended - run.created
+        )
+        case Field.Artefacts: whole_value(len(run.artefacts))
+        case Field.Unknown: Value.Missing
+
+
+# Operators.
+
+
+def is_missing(value: Value) -> bool:
+    return match value:
+        case Value.Missing: true
+        case _: false
+
+
+def negated(value: Value) -> Value:
+    return match value:
+        case Value.Real(number): Value.Real(-number)
+        case _: Value.Missing
+
+
+def fits(value: Value, pattern: str) -> bool:
+    return match value:
+        case Value.Text(text): patterns.matches(text, pattern)
+        case _: false
+
+
+def is_equal(left: Value, right: Value) -> bool:
+    """`==`, which is false when a side is missing."""
+    return not is_missing(left) and value_order(left, right) == 0
+
+
+def is_among(value: Value, choices: list[Value]) -> bool:
+    for choice in choices:
+        if is_equal(value, choice):
+            return true
+    return false
+
+
+def binary_value(
+    store: Store,
+    operator: Operator,
+    sides: Pair,
+    group: list[int64],
+) -> Result[Value, Fault]:
+    left = try value_for(store, sides.left, group)
+    if operator == Operator.Or and is_true(left):
+        return Result.Ok(Value.Flag(true))
+    if operator == Operator.And and not is_true(left):
+        return Result.Ok(Value.Flag(false))
+    right = try value_for(store, sides.right, group)
+    return Result.Ok(combined(operator, left, right))
+
+
+def combined(operator: Operator, left: Value, right: Value) -> Value:
+    return match operator:
+        case Operator.Or: Value.Flag(is_true(left) or is_true(right))
+        case Operator.And: Value.Flag(is_true(left) and is_true(right))
+        case Operator.Add: calculated(operator, left, right)
+        case Operator.Subtract: calculated(operator, left, right)
+        case Operator.Multiply: calculated(operator, left, right)
+        case Operator.Divide: calculated(operator, left, right)
+        case _: Value.Flag(is_related(operator, left, right))
+
+
+def calculated(operator: Operator, left: Value, right: Value) -> Value:
+    """The result of arithmetic."""
+    match left:
+        case Value.Real(first):
+            match right:
+                case Value.Real(second):
+                    return number_result(operator, first, second)
+                case _:
+                    return Value.Missing
+        case _:
+            return Value.Missing
+
+
+def number_result(operator: Operator, left: float64, right: float64) -> Value:
+    match operator:
+        case Operator.Add:
+            return finite(left + right)
+        case Operator.Subtract:
+            return finite(left - right)
+        case Operator.Multiply:
+            return finite(left * right)
+        case _:
+            if right == 0.0:
+                return Value.Missing
+            return finite(left / right)
+
+
+def is_related(operator: Operator, left: Value, right: Value) -> bool:
+    """A comparison. Between different kinds and with a missing side it is
+    false."""
+    if is_missing(left) or not same_kind(left, right):
+        return false
+    order = value_order(left, right)
+    match operator:
+        case Operator.Equal:
+            return order == 0
+        case Operator.Unequal:
+            return order != 0
+        case _:
+            pass
+    match left:
+        case Value.Flag(_):
+            return false
+        case _:
+            pass
+    return match operator:
+        case Operator.Less: order < 0
+        case Operator.LessEqual: order <= 0
+        case Operator.Greater: order > 0
+        case _: order >= 0
+
+
+# Functions.
+
+
+def call_value(
+    store: Store,
+    function: Function,
+    arguments: list[Expr],
+    group: list[int64],
+) -> Result[Value, Fault]:
+    match function:
+        case Function.If:
+            if is_true(try value_for(store, arguments[0], group)):
+                return value_for(store, arguments[1], group)
+            return value_for(store, arguments[2], group)
+        case Function.Coalesce:
+            for argument in arguments:
+                value = try value_for(store, argument, group)
+                if not is_missing(value):
+                    return Result.Ok(value)
+            return Result.Ok(Value.Missing)
+        case Function.Count:
+            return count_value(store, arguments, group)
+        case Function.Total | Function.Mean | Function.Low | Function.High:
+            return aggregate_value(store, function, arguments[0], group)
+        case Function.Median | Function.Deviation:
+            return aggregate_value(store, function, arguments[0], group)
+        case _:
+            value = try value_for(store, arguments[0], group)
+            match value:
+                case Value.Real(number):
+                    return Result.Ok(real_function(function, number))
+                case Value.Text(text):
+                    return Result.Ok(text_function(function, text))
+                case _:
+                    return Result.Ok(Value.Missing)
+
+
+def real_function(function: Function, number: float64) -> Value:
+    match function:
+        case Function.Abs:
+            return Value.Real(abs(number))
+        case Function.Root:
+            if number < 0.0:
+                return Value.Missing
+            return Value.Real(math.sqrt(number))
+        case Function.Log10:
+            if number <= 0.0:
+                return Value.Missing
+            return Value.Real(billionths(math.log10(number)))
+        case _:
+            return Value.Missing
+
+
+def text_function(function: Function, text: str) -> Value:
+    return match function:
+        case Function.Lower: Value.Text(patterns.lower(text))
+        case Function.Length: whole_value(text.len())
+        case _: Value.Missing
+
+
+# Aggregates.
+
+
+def count_value(
+    store: Store,
+    arguments: list[Expr],
+    group: list[int64],
+) -> Result[Value, Fault]:
+    """`count()` counts runs, and `count(e)` those that have a value."""
+    if arguments.is_empty():
+        return Result.Ok(whole_value(len(group)))
+    mut count = 0
+    for run in group:
+        if not is_missing(try value_for_run(store, arguments[0], run)):
+            count += 1
+    return Result.Ok(whole_value(count))
+
+
+def aggregate_value(
+    store: Store,
+    function: Function,
+    argument: Expr,
+    group: list[int64],
+) -> Result[Value, Fault]:
+    """An aggregate of the reals that an expression gives."""
+    mut numbers: list[float64] = []
+    for run in group:
+        match try value_for_run(store, argument, run):
+            case Value.Real(number):
+                numbers.append(number)
+            case _:
+                pass
+    if numbers.is_empty():
+        return Result.Ok(Value.Missing)
+    return Result.Ok(total_value(function, numbers))
+
+
+def total_value(function: Function, numbers: list[float64]) -> Value:
+    """An aggregate of one number or more."""
+    match function:
+        case Function.Total:
+            return finite(sum(numbers))
+        case Function.Low:
+            return Value.Real(min(numbers))
+        case Function.High:
+            return Value.Real(max(numbers))
+        case Function.Median:
+            return finite(median(numbers))
+        case _:
+            mean = sum(numbers) / len(numbers).to_float()
+            if function == Function.Mean or not math.is_finite(mean):
+                return finite(mean)
+            return finite(deviation_of(numbers, mean))
+
+
+def median(numbers: list[float64]) -> float64:
+    ordered = sorted(numbers)
+    middle = len(ordered) // 2
+    if len(ordered) % 2 == 1:
+        return ordered[middle]
+    return (ordered[middle - 1] + ordered[middle]) / 2.0
+
+
+# Runs.
+
+
+public def selected(
+    store: Store,
+    project: int64,
+    condition: Expr | None,
+) -> Result[list[int64], Fault]:
+    """The runs of a project for which a condition is true, or all."""
+    runs = store.tracker.runs_of(project)
+    if condition is None:
+        return Result.Ok(runs)
+    mut found: list[int64] = []
+    for run in runs:
+        if is_true(try value_for_run(store, condition, run)):
+            found.append(run)
+    return Result.Ok(found)

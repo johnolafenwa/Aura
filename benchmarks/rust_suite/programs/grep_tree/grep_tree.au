@@ -1,0 +1,165 @@
+# Writes a source tree, then searches it for words with one task per batch of files.
+# Skips the directories that the tree's .ignore file names, as ripgrep does.
+import fs
+import io
+import sys
+
+BATCHES = 16
+# Search more than once, so that writing the tree is a small part of the time.
+ROUNDS = 5
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+copy class Found:
+    files: int64
+    lines: int64
+    line_numbers: int64
+
+
+def source_file(rng: mut Rng) -> str:
+    verbs = ["load", "store", "merge", "parse", "encode", "drop", "retry", "flush"]
+    nouns = [
+        "buffer",
+        "index",
+        "session",
+        "packet",
+        "table",
+        "cursor",
+        "ticket",
+        "shard",
+    ]
+    mut lines: list[str] = []
+    for number in range(100 + rng.next() % 300):
+        r = rng.next()
+        view verb = verbs[r % 8]
+        view noun = nouns[r // 8 % 8]
+        if r // 64 % 50 == 0:
+            lines.append(
+                f"    # TODO({noun}): {verb} the {noun} before the next release"
+            )
+        elif r // 64 % 5 == 0:
+            lines.append(f"def {verb}_{noun}_{number}(value: int64) -> int64:")
+        elif r // 64 % 5 == 1:
+            lines.append("")
+        else:
+            lines.append(f"    {noun}.{verb}(value + {r % 1000}, limit={r % 77})")
+    return "\n".join(lines) + "\n"
+
+
+def write_tree(root: str, files: int64) -> Result[None, io.Error]:
+    mut rng = Rng(state=53)
+    try fs.write_string(f"{root}/.ignore", "target/\nvendor/\n")
+    parts = ["core", "net", "target", "ui", "vendor", "tools"]
+    for directory in range((files + 19) // 20):
+        view part = parts[directory % 6]
+        path = f"{root}/pkg{directory // 6}/{part}/src"
+        try fs.create_dir_all(path)
+        for file in range(20):
+            try fs.write_string(f"{path}/mod{file}.txt", source_file(rng))
+    return Result.Ok(None)
+
+
+def list_files(
+    directory: str,
+    ignored: list[str],
+    found: mut list[str],
+) -> Result[None, io.Error]:
+    for entry in try fs.walk(directory, max_depth=1):
+        if entry.kind == fs.FileKind.Directory:
+            if not (entry.name in ignored):
+                try list_files(entry.path, ignored, found)
+        elif not entry.name.starts_with("."):
+            found.append(entry.path.clone())
+    return Result.Ok(None)
+
+
+def search_files(paths: list[str], word: str) -> Result[Found, io.Error]:
+    mut found = Found(files=0, lines=0, line_numbers=0)
+    for path in paths:
+        text = try fs.read_to_string(path)
+        if word in text:
+            found.files += 1
+            for number, line in enumerate(text.lines()):
+                if word in line:
+                    found.lines += 1
+                    found.line_numbers += number + 1
+    return Result.Ok(found)
+
+
+def search_tree(root: str, word: str) -> Result[Found, io.Error]:
+    mut ignored: list[str] = []
+    for line in (try fs.read_to_string(f"{root}/.ignore")).lines():
+        match own line.strip_suffix("/"):
+            case str as name:
+                ignored.append(name)
+            case None:
+                pass
+    mut paths: list[str] = []
+    try list_files(root, ignored, paths)
+    mut total = Found(files=0, lines=0, line_numbers=0)
+    with group = TaskGroup():
+        mut tasks: list[Task[Result[Found, io.Error]]] = []
+        for batch in range(BATCHES):
+            start = paths.len() * batch // BATCHES
+            end = paths.len() * (batch + 1) // BATCHES
+            tasks.append(group.start(search_files, paths[start:end], word.clone()))
+        for task in own tasks:
+            match own task.result():
+                case TaskResult.Ready(result):
+                    found = try result
+                    total.files += found.files
+                    total.lines += found.lines
+                    total.line_numbers += found.line_numbers
+                case _:
+                    print("a search task failed")
+    return Result.Ok(total)
+
+
+def run(files: int64, root: str) -> Result[None, io.Error]:
+    try write_tree(root, files)
+    mut hits = 0
+    mut lines = 0
+    mut line_numbers = 0
+    words = [
+        "TODO(packet)",
+        "retry_ticket",
+        "limit=76",
+        "flush the shard",
+        "unwrap",
+        "cursor.drop",
+    ]
+    for _ in range(ROUNDS):
+        for word in words:
+            found = try search_tree(root, word)
+            hits += found.files
+            lines += found.lines
+            line_numbers += found.line_numbers
+    print(
+        f"grep_tree files={files} hits={hits} lines={lines} line_numbers={line_numbers}"
+    )
+    return Result.Ok(None)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    args = sys.args()
+    match run(to_int(args[0]), args[1]):
+        case Result.Ok(_):
+            pass
+        case Result.Err(error):
+            print(f"{error}")

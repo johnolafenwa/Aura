@@ -1,0 +1,58 @@
+# The errors that a command can report, SPEC.md section 11.
+
+
+public enum Code:
+    """The kind of an error. Its text comes first in the message."""
+    Syntax
+    Io
+    Corrupt
+    Unsupported
+    Rule
+    Plan
+    Range
+    Config
+    Checksum
+
+
+public class Fault:
+    """An error with its details, which name the file, line or tensor."""
+    public code: Code
+    public detail: str
+
+
+public def fault(code: Code, detail: own str) -> Fault:
+    return Fault(code=code, detail=detail)
+
+
+public def syntax(place: str) -> Fault:
+    """A line of a script or a rule file that breaks the grammar."""
+    return Fault(code=Code.Syntax, detail=place.clone())
+
+
+public def corrupt(file: str, reason: str) -> Fault:
+    """A file that breaks the rules of its format."""
+    return Fault(code=Code.Corrupt, detail=f"{file}: {reason}")
+
+
+public def unsupported(file: str, what: str) -> Fault:
+    """A file that is right but holds something this program cannot use."""
+    return Fault(code=Code.Unsupported, detail=f"{file}: {what}")
+
+
+public def code_text(code: Code) -> str:
+    ensures len(result) > 0
+    return match code:
+        case Code.Syntax: "syntax"
+        case Code.Io: "io"
+        case Code.Corrupt: "corrupt"
+        case Code.Unsupported: "unsupported"
+        case Code.Rule: "rule"
+        case Code.Plan: "plan"
+        case Code.Range: "range"
+        case Code.Config: "config"
+        case Code.Checksum: "checksum"
+
+
+public def message(fault: Fault) -> str:
+    """The line that a failed command prints, without its line break."""
+    return f"error: {code_text(fault.code)}: {fault.detail}"

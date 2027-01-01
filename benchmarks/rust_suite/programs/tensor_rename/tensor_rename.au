@@ -1,0 +1,337 @@
+# Converts the weights of a language model from the layout of one library to that of another,
+# and back.
+#
+# Rules give the name of each tensor in both layouts. One layout stores the queries, keys
+# and values of a layer in one matrix, so that matrix is split and joined again. The two
+# layouts also order the rows of queries and keys differently.
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Tensor:
+    rows: int64
+    columns: int64
+    values: list[float32]
+
+
+impl Eq for Tensor
+
+
+# One part of a joined tensor. The rows of each head are ordered anew unless `heads` is 0.
+class Part:
+    name: str
+    rows: int64
+    heads: int64
+
+
+# In names, {n} stands for the number of the layer. Without parts, the tensor is dropped.
+class Rule:
+    whole: str
+    parts: list[Part]
+
+
+class Shape:
+    layers: int64
+    width: int64
+    heads: int64
+    # Keys and values have fewer heads than queries.
+    shared_heads: int64
+
+    def head_rows(self) -> int64:
+        return self.width // self.heads
+
+    def hidden(self) -> int64:
+        return self.width * 3
+
+    def vocabulary(self) -> int64:
+        return 500
+
+
+def one(whole: str, part: str, rows: int64) -> Rule:
+    return Rule(
+        whole=whole.clone(),
+        parts=[Part(name=part.clone(), rows=rows, heads=0)],
+    )
+
+
+def make_rules(shape: Shape) -> list[Rule]:
+    width = shape.width
+    shared = shape.shared_heads * shape.head_rows()
+    layer = "model.layers.{n}"
+    return [
+        one("model.embed_tokens.weight", "tok_embeddings.weight", shape.vocabulary()),
+        one("model.norm.weight", "norm.weight", 1),
+        one("lm_head.weight", "output.weight", shape.vocabulary()),
+        Rule(
+            whole=layer + ".self_attn.qkv_proj.weight",
+            parts=[
+                Part(
+                    name="layers.{n}.attention.wq.weight",
+                    rows=width,
+                    heads=shape.heads,
+                ),
+                Part(
+                    name="layers.{n}.attention.wk.weight",
+                    rows=shared,
+                    heads=shape.shared_heads,
+                ),
+                Part(name="layers.{n}.attention.wv.weight", rows=shared, heads=0),
+            ],
+        ),
+        one(
+            layer + ".self_attn.o_proj.weight",
+            "layers.{n}.attention.wo.weight",
+            width,
+        ),
+        Rule(
+            whole=layer + ".mlp.gate_up_proj.weight",
+            parts=[
+                Part(
+                    name="layers.{n}.feed_forward.w1.weight",
+                    rows=shape.hidden(),
+                    heads=0,
+                ),
+                Part(
+                    name="layers.{n}.feed_forward.w3.weight",
+                    rows=shape.hidden(),
+                    heads=0,
+                ),
+            ],
+        ),
+        one(
+            layer + ".mlp.down_proj.weight",
+            "layers.{n}.feed_forward.w2.weight",
+            width,
+        ),
+        one(layer + ".input_layernorm.weight", "layers.{n}.attention_norm.weight", 1),
+        one(
+            layer + ".post_attention_layernorm.weight",
+            "layers.{n}.ffn_norm.weight",
+            1,
+        ),
+        Rule(whole=layer + ".self_attn.rotary_emb.inv_freq", parts=[]),
+    ]
+
+
+# Returns the number that stands for {n}, or nothing when the name does not fit. A pattern
+# without {n} gives an empty text.
+def match_name(pattern: str, name: str) -> str | None:
+    wanted = pattern.split(".")
+    found = name.split(".")
+    if wanted.len() != found.len():
+        return None
+    mut number = ""
+    for i in range(wanted.len()):
+        if wanted[i] == "{n}":
+            number = found[i].clone()
+        elif wanted[i] != found[i]:
+            return None
+    return number
+
+
+def copy_row(target: mut list[float32], tensor: Tensor, row: int64):
+    target.extend(tensor.values[row * tensor.columns:(row + 1) * tensor.columns])
+
+
+# Copies `part.rows` rows from `first`. One layout keeps pairs of rows of a head side by
+# side, and the other keeps the first of each pair in the upper half.
+def copy_part(
+    target: mut list[float32],
+    tensor: Tensor,
+    first: int64,
+    part: Part,
+    pairs_apart: bool,
+):
+    if part.heads == 0:
+        for row in range(part.rows):
+            copy_row(target, tensor, first + row)
+        return
+    head_rows = part.rows // part.heads
+    half = head_rows // 2
+    for head in range(part.heads):
+        start = first + head * head_rows
+        for row in range(head_rows):
+            if pairs_apart:
+                copy_row(target, tensor, start + row // 2 + row % 2 * half)
+            else:
+                copy_row(target, tensor, start + row % half * 2 + row // half)
+
+
+class Converted:
+    tensors: dict[str, Tensor]
+    dropped: int64
+    unknown: int64
+
+
+# Cuts a joined tensor into the parts of its rule. `number` is that of its layer.
+def split(result: mut Converted, tensor: Tensor, rule: Rule, number: str):
+    if rule.parts.is_empty():
+        result.dropped += 1
+    mut first = 0
+    for part in rule.parts:
+        mut values = list[float32].with_capacity(part.rows * tensor.columns)
+        copy_part(values, tensor, first, part, true)
+        first += part.rows
+        result.tensors[part.name.replace("{n}", number)] = Tensor(
+            rows=part.rows,
+            columns=tensor.columns,
+            values=values,
+        )
+
+
+# From joined tensors to parts.
+def split_all(model: dict[str, Tensor], rules: list[Rule]) -> Converted:
+    mut result = Converted(tensors={}, dropped=0, unknown=0)
+    for name, tensor in model.items():
+        mut known = false
+        for rule in rules:
+            number = match_name(rule.whole, name)
+            if number is not None:
+                split(result, tensor, rule, number)
+                known = true
+                break
+        if not known:
+            result.unknown += 1
+    return result
+
+
+# The number of the layer when the name is one of the parts of the rule.
+def match_part(rule: Rule, name: str) -> str | None:
+    for part in rule.parts:
+        number = match_name(part.name, name)
+        if number is not None:
+            return number
+    return None
+
+
+# The rule for a part and the number of the layer.
+def find_part(name: str, rules: list[Rule]) -> (int64, str) | None:
+    for i, rule in enumerate(rules):
+        number = match_part(rule, name)
+        if number is not None:
+            return (i, number)
+    return None
+
+
+# From parts to joined tensors. A tensor is joined when its first part comes up.
+def join_all(model: dict[str, Tensor], rules: list[Rule]) -> Converted:
+    mut result = Converted(tensors={}, dropped=0, unknown=0)
+    for name, tensor in model.items():
+        found = find_part(name, rules)
+        if found is None:
+            result.unknown += 1
+            continue
+        index, number = found
+        view rule = rules[index]
+        whole = rule.whole.replace("{n}", number)
+        if whole in result.tensors:
+            continue
+        mut rows = 0
+        mut values: list[float32] = []
+        for part in rule.parts:
+            part_name = part.name.replace("{n}", number)
+            if part_name not in model:
+                result.unknown += 1
+                continue
+            copy_part(values, model[part_name], 0, part, false)
+            rows += part.rows
+        result.tensors[whole] = Tensor(rows=rows, columns=tensor.columns, values=values)
+    return result
+
+
+def random_tensor(rows: int64, columns: int64, rng: mut Rng) -> Tensor:
+    mut values = list[float32].with_capacity(rows * columns)
+    for _ in range(rows):
+        start = rng.next() % 100000
+        for column in range(columns):
+            values.append((start + column) as float32)
+    return Tensor(rows=rows, columns=columns, values=values)
+
+
+def make_model(shape: Shape, rng: mut Rng) -> dict[str, Tensor]:
+    width = shape.width
+    joined = width + 2 * shape.shared_heads * shape.head_rows()
+    mut model: dict[str, Tensor] = {}
+    model["model.embed_tokens.weight"] = random_tensor(shape.vocabulary(), width, rng)
+    for layer in range(shape.layers):
+        start = f"model.layers.{layer}"
+        model[f"{start}.self_attn.qkv_proj.weight"] = random_tensor(joined, width, rng)
+        model[f"{start}.self_attn.o_proj.weight"] = random_tensor(width, width, rng)
+        model[f"{start}.self_attn.rotary_emb.inv_freq"] = random_tensor(1, 16, rng)
+        model[f"{start}.mlp.gate_up_proj.weight"] = random_tensor(
+            2 * shape.hidden(),
+            width,
+            rng,
+        )
+        model[f"{start}.mlp.down_proj.weight"] = random_tensor(
+            width,
+            shape.hidden(),
+            rng,
+        )
+        model[f"{start}.input_layernorm.weight"] = random_tensor(1, width, rng)
+        model[f"{start}.post_attention_layernorm.weight"] = random_tensor(1, width, rng)
+    model["model.norm.weight"] = random_tensor(1, width, rng)
+    model["lm_head.weight"] = random_tensor(shape.vocabulary(), width, rng)
+    return model
+
+
+def checksum(model: dict[str, Tensor], start: int64) -> int64:
+    mut sum = start
+    mut names = [name.clone() for name in model.keys()]
+    names.sort()
+    for name in names:
+        for byte in name.to_bytes():
+            sum = (sum * 31 + byte as int64) % 1000000007
+        for value in model[name].values:
+            sum = (sum * 31 + value as int64) % 1000000007
+    return sum
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    models = to_int(sys.args()[0])
+    layers = to_int(sys.args()[1])
+    width = to_int(sys.args()[2])
+    mut rng = Rng(state=322)
+    mut names = 0
+    mut dropped = 0
+    mut unknown = 0
+    mut same = 0
+    mut sum = 0
+    for i in range(models):
+        heads = width // 16
+        shape = Shape(
+            layers=layers,
+            width=width,
+            heads=heads,
+            shared_heads=max(heads >> i % 3, 1),
+        )
+        rules = make_rules(shape)
+        model = make_model(shape, rng)
+        other = split_all(model, rules)
+        back = join_all(other.tensors, rules)
+        names += model.len() + other.tensors.len()
+        dropped += other.dropped
+        unknown += other.unknown + back.unknown
+        for name, tensor in back.tensors.items():
+            if tensor == model[name]:
+                same += 1
+        sum = checksum(other.tensors, sum)
+    print(
+        f"tensor_rename models={models} names={names} dropped={dropped} unknown={unknown} same={same} checksum={sum}"
+    )

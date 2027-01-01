@@ -1,0 +1,188 @@
+# Parse and validate all command arguments before any tool can emit output.
+# Page and word bounds are checked again against the laid out document.
+import navigation
+import source
+
+
+public enum Format:
+    Render
+    Check
+    Text
+    Outline
+    Links
+    Preflight
+    Html
+    PostScript
+
+
+public enum PageTool:
+    Hit(x: int64, y: int64)
+    Caret(x: int64, y: int64)
+    Inspect
+    Coverage(step: int64)
+    Svg
+
+
+public enum Action:
+    Export(format: Format)
+    Page(number: int64, tool: PageTool)
+    Find(terms: list[str])
+    Select(first: int64, last: int64)
+    Compare(path: str)
+    Navigate(word: int64, moves: list[navigation.Movement])
+    Expand(word: int64, extent: navigation.Unit)
+    Impose(size: int64)
+    Contents(width: int64)
+
+
+public enum Command:
+    Generated(count: int64)
+    File(path: str, action: Action)
+
+
+def output_format(command: str) -> Result[Format, str]:
+    if command == "html":
+        return Result.Ok(Format.Html)
+    if command == "ps":
+        return Result.Ok(Format.PostScript)
+    if command == "render":
+        return Result.Ok(Format.Render)
+    if command == "check":
+        return Result.Ok(Format.Check)
+    if command == "text":
+        return Result.Ok(Format.Text)
+    if command == "outline":
+        return Result.Ok(Format.Outline)
+    if command == "links":
+        return Result.Ok(Format.Links)
+    if command == "preflight":
+        return Result.Ok(Format.Preflight)
+    return Result.Err("usage")
+
+
+class Arguments:
+    values: list[str]
+    position: int64
+
+    def empty(self) -> bool:
+        return self.position == self.values.len()
+
+    def finish(self) -> Result[None, str]:
+        if not self.empty():
+            return Result.Err("usage")
+        return Result.Ok(None)
+
+    def next(mut self) -> Result[str, str]:
+        if self.empty():
+            return Result.Err("usage")
+        value = self.values[self.position].clone()
+        self.position += 1
+        return Result.Ok(value)
+
+    def number(mut self, low: int64, high: int64) -> Result[int64, str]:
+        text = try self.next()
+        return source.decimal(text, low, high)
+
+    def ordinal(mut self) -> Result[int64, str]:
+        return self.number(1, 1000000000)
+
+    def coordinate(mut self) -> Result[int64, str]:
+        return self.number(0, 1000000)
+
+    def page_tool(mut self, command: str) -> Result[PageTool, str]:
+        if command == "inspect":
+            return Result.Ok(PageTool.Inspect)
+        if command == "svg":
+            return Result.Ok(PageTool.Svg)
+        if command == "coverage":
+            step = try self.number(1, 2000)
+            return Result.Ok(PageTool.Coverage(step))
+        x = try self.coordinate()
+        y = try self.coordinate()
+        if command == "hit":
+            return Result.Ok(PageTool.Hit(x, y))
+        if command == "caret":
+            return Result.Ok(PageTool.Caret(x, y))
+        return Result.Err("usage")
+
+    def page(mut self, command: str) -> Result[Action, str]:
+        page = try self.ordinal()
+        tool = try self.page_tool(command)
+        return Result.Ok(Action.Page(page, tool))
+
+    def selection(mut self) -> Result[Action, str]:
+        first = try self.ordinal()
+        last = try self.ordinal()
+        if first > last:
+            return Result.Err("range")
+        return Result.Ok(Action.Select(first, last))
+
+    def expand(mut self) -> Result[Action, str]:
+        word = try self.ordinal()
+        text = try self.next()
+        extent = try navigation.unit(text)
+        return Result.Ok(Action.Expand(word, extent))
+
+    def navigate(mut self) -> Result[Action, str]:
+        word = try self.ordinal()
+        if self.empty():
+            return Result.Err("usage")
+        mut actions: list[navigation.Movement] = []
+        while not self.empty():
+            text = try self.next()
+            action = try navigation.movement(text)
+            actions.append(action)
+        return Result.Ok(Action.Navigate(word, actions))
+
+    def find(mut self) -> Result[Action, str]:
+        if self.empty():
+            return Result.Err("usage")
+        mut terms: list[str] = []
+        while not self.empty():
+            term = try self.next()
+            terms.append(term)
+        return Result.Ok(Action.Find(terms))
+
+    def action(mut self, command: str) -> Result[Action, str]:
+        if command in ["inspect", "coverage", "caret", "hit", "svg"]:
+            return self.page(command)
+        if command == "select":
+            return self.selection()
+        if command == "navigate":
+            return self.navigate()
+        if command == "expand":
+            return self.expand()
+        if command == "find":
+            return self.find()
+        if command == "compare":
+            path = try self.next()
+            return Result.Ok(Action.Compare(path))
+        if command == "contents":
+            width = try self.number(8, 256)
+            return Result.Ok(Action.Contents(width))
+        if command == "impose":
+            size = try self.number(4, 64)
+            if size % 4 != 0:
+                return Result.Err("range")
+            return Result.Ok(Action.Impose(size))
+        format = try output_format(command)
+        return Result.Ok(Action.Export(format))
+
+
+def generated(text: str) -> Result[Command, str]:
+    match source.decimal(text, 1, 10000):
+        case Result.Ok(n):
+            return Result.Ok(Command.Generated(n))
+        case Result.Err(_):
+            return Result.Err("usage")
+
+
+public def parse(values: own list[str]) -> Result[Command, str]:
+    if values.len() == 1:
+        return generated(values[0])
+    mut args = Arguments(values=values, position=0)
+    command = try args.next()
+    file = try args.next()
+    action = try args.action(command)
+    try args.finish()
+    return Result.Ok(Command.File(file, action))

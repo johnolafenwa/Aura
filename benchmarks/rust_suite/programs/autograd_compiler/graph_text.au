@@ -1,0 +1,114 @@
+# Prints a graph, SPEC.md section 5.
+import figures
+import shapes
+from elements import binary_name
+from elements import unary_name
+from graph import Graph
+from graph import Node
+from graph import Op
+from graph import Operand
+from graph import Step
+
+
+public def text(graph: Graph) -> str:
+    """The whole graph, with a line for each node and each output."""
+    mut lines = [f"graph {graph.name} nodes={len(graph.nodes)}\n"]
+    for i in range(len(graph.nodes)):
+        lines.append(f"%{i} = {node_text(graph.nodes[i])}\n")
+    for output in graph.outputs:
+        lines.append(f"output {output.label} %{output.node}\n")
+    return "".join(lines)
+
+
+public def node_text(node: Node) -> str:
+    """A node without its number. Nodes that do the same have the same text."""
+    return text_of(node.op, node.inputs, node.shape)
+
+
+public def text_of(op: Op, inputs: list[int64], shape: list[int64]) -> str:
+    mut line = op_name(op)
+    match op:
+        case Op.Input(name):
+            line += " " + name
+        case Op.MatMul(left_flipped, right_flipped):
+            left = flip_mark(left_flipped)
+            right = flip_mark(right_flipped)
+            line += f" %{inputs[0]}{left} %{inputs[1]}{right}"
+        case _:
+            for input in inputs:
+                line += f" %{input}"
+    return f"{line}{attributes(op)} : {shapes.text(shape)}"
+
+
+def flip_mark(is_flipped: bool) -> str:
+    if is_flipped:
+        return "'"
+    return ""
+
+
+public def op_name(op: Op) -> str:
+    return match op:
+        case Op.Input(_): "input"
+        case Op.Const(_): "const"
+        case Op.Index: "index"
+        case Op.One(operation): unary_name(operation)
+        case Op.Two(operation): binary_name(operation)
+        case Op.Sum(_): "sum"
+        case Op.MaxOver(_): "max_over"
+        case Op.Permute(_): "permute"
+        case Op.Reshape: "reshape"
+        case Op.Broadcast(_): "broadcast"
+        case Op.Pick(_, _): "pick"
+        case Op.Place(_, _): "place"
+        case Op.MatMul(_, _): "matmul"
+        case Op.Gather: "gather"
+        case Op.Scatter: "scatter"
+        case Op.Softmax: "softmax"
+        case Op.LogSoftmax: "log_softmax"
+        case Op.Conv(_, _): "conv"
+        case Op.ConvImages(_, _): "conv_images"
+        case Op.ConvFilters(_, _): "conv_filters"
+        case Op.Fused(_): "fused"
+
+
+def attributes(op: Op) -> str:
+    match op:
+        case Op.Const(value):
+            return " " + figures.constant(value)
+        case Op.Sum(axes) | Op.MaxOver(axes):
+            return f" axes={shapes.text(axes)}"
+        case Op.Permute(order):
+            return f" order={shapes.text(order)}"
+        case Op.Broadcast(keep):
+            return f" keep={shapes.text(keep)}"
+        case Op.Pick(axis, at) | Op.Place(axis, at):
+            return f" axis={axis} at={at}"
+        case Op.Conv(stride, pad) | Op.ConvImages(stride, pad):
+            return f" stride={stride} pad={pad}"
+        case Op.ConvFilters(stride, pad):
+            return f" stride={stride} pad={pad}"
+        case Op.Fused(steps):
+            return " { " + steps_text(steps) + " }"
+        case _:
+            return ""
+
+
+def steps_text(steps: list[Step]) -> str:
+    mut parts: list[str] = []
+    for i in range(len(steps)):
+        match steps[i]:
+            case Step.One(operation, operand):
+                name = unary_name(operation)
+                parts.append(f"t{i} = {name} {operand_text(operand)}")
+            case Step.Two(operation, left, right):
+                name = binary_name(operation)
+                operands = f"{operand_text(left)} {operand_text(right)}"
+                parts.append(f"t{i} = {name} {operands}")
+    return "; ".join(parts)
+
+
+def operand_text(operand: Operand) -> str:
+    return match operand:
+        case Operand.Input(number): f"a{number}"
+        case Operand.Step(number): f"t{number}"
+        case Operand.Value(value): figures.constant(value)

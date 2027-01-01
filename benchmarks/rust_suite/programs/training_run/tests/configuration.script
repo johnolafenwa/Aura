@@ -1,0 +1,250 @@
+# The configuration format, its canonical text and its errors.
+corpus c.jsonl documents=30 seed=1
+prepare c.jsonl data shard_tokens=500 validation=5
+write a.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config a.toml
+parameters a.toml
+write b.toml "# A run\n  [model]   # the shape\nwidth=1_6\n\theads\t=\t4 # comment\nlayers = 2\ncontext = +8\nhidden = 0_0_20\nactivation = \"relu\"#x\ntied = false\ndropout = 2.5e-1\nscale = 1E-0_2\nseed = 0\n[ data ]\npath = \"da\\\"t\\\\a\\n\\t#\"\nbatch = 3\naccumulate = 2\r\n[optimizer]\nrate = 1\nbeta1 = 0\nbeta2 = 0.9_9\nepsilon = 1.0e-6\ndecay = 0\nclip = 0\nundecayed = [ \"bias\" , \"a, ]b\" , ]\n[schedule]\nshape = \"linear\"\nsteps = 5\nwarmup = 5\nfloor = 1\n[evaluation]\nevery = 1\npatience = 2\nmargin = +0.5\n\n[checkpoints]\n[log]\nevery = 1_000_000\n"
+config b.toml
+write b.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\nundecayed = []\n[schedule]\nsteps = 20\n"
+config b.toml
+parameters b.toml
+write b.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\ntied = false\nhidden = 3\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\nundecayed = [\"weight\"]\n[schedule]\nsteps = 20\n"
+parameters b.toml
+# Lines that are wrong.
+write x.toml "[model]\nheads = 1\nx\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth 8\n"
+config x.toml
+write x.toml "[model]\nheads = 1\n[model\n"
+config x.toml
+write x.toml "[model]\nheads = 1\n[]\n"
+config x.toml
+write x.toml "[model]\nheads = 1\n[Model]\n"
+config x.toml
+write x.toml "[model]\nheads = 1\n[model] x\n"
+config x.toml
+write x.toml "[model]\nheads = 1\n= 3\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = \n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = 8 9\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = 08x\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = 1__0\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = _1\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = 1_\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = 1.\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = .5\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = 1e\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = 1e400\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = -\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = + 1\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = 9223372036854775808\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = \"a\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = \"\\q\"\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = \"a\u0001\"\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = [\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = [\"a\" \"b\"]\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = [,]\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = [1]\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = [\"a\",,]\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = True\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = truee\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = 0x10\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = inf\n"
+config x.toml
+write x.toml "[model]\nheads = 1\na-b = 1\n"
+config x.toml
+write x.toml "[model]\nheads = 1\n[a.b]\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = 1._5\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = \"a\" \"b\"\n"
+config x.toml
+write x.toml "[model]\nheads = 1\nwidth = 'a'\n"
+config x.toml
+write x.toml "[model]\nheads = 1\né = 1\n"
+config x.toml
+write x.toml "\nwidth = 1\n"
+config x.toml
+write x.toml "[model]\nwidth = 1\nwidth = 2\n"
+config x.toml
+write x.toml "[model]\n[data]\n[model]\n"
+config x.toml
+write x.toml ""
+config x.toml
+write x.toml "[model]\nwidth = 9223372036854775807\n"
+config x.toml
+write x.toml "[model]\nwidth = 1\nwidth = \n"
+config x.toml
+write x.toml "aé"
+patch x.toml 1 ff
+config x.toml
+config none.toml
+config data
+# Unknown names, missing keys, types and ranges, in the order of the table.
+write x.toml "[modl]\nx = 1\n[data]\ny = 2\n"
+config x.toml
+write x.toml "[model]\nwidht = 1\n[modl]\n"
+config x.toml
+write x.toml "[data]\npath = \"x\"\nwidth = 1\n"
+config x.toml
+write x.toml "[model]\n"
+config x.toml
+write x.toml "[data]\n"
+config x.toml
+write x.toml "[]\n[x]\n"
+config x.toml
+write x.toml "[model]\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 0\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 4097\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8.0\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = \"8\"\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 65\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 3\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = -1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 0\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\nhidden = 16385\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\nhidden = true\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\nactivation = \"tanh\"\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\nactivation = 1\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\ntied = \"true\"\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\ndropout = 1\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\ndropout = -0.1\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\ndropout = 0.999999\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\nscale = 0\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\nscale = 1.01\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\nseed = 2147483647\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\nseed = -1\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = [\"a\"]\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4097\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\naccumulate = 0\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\nseed = 2147483646\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 1000.5\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = false\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\nbeta1 = 1\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\nbeta2 = 1.0\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\nepsilon = 0\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\ndecay = 1.5\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\nclip = -1\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\nclip = 1000001\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\nundecayed = \"bias\"\n[schedule]\nsteps = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\nshape = \"step\"\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 0\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\nwarmup = 21\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\nwarmup = 20\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\nfloor = 2\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n[evaluation]\nevery = -1\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n[evaluation]\nbatches = 1000001\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n[evaluation]\npatience = 1\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n[evaluation]\nmargin = 1001\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n[checkpoints]\nevery = 1.0\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n[checkpoints]\nkeep = 0\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n[log]\nevery = 0\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 3\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\nwarmup = 21\n[evaluation]\npatience = 1\n"
+config x.toml
+write x.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\nwarmup = 21\n[evaluation]\npatience = 1\n"
+config x.toml
+write x.toml "[model]\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+config x.toml
+# Rates.
+write r.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n"
+rates r.toml 1,2,3,4,5,6,10,15,19,20
+write r.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\nwarmup = 5\n"
+rates r.toml 1,2,3,4,5,6,10,15,19,20
+write r.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\nwarmup = 5\nshape = \"linear\"\nfloor = 0\n"
+rates r.toml 1,2,3,4,5,6,10,15,19,20
+write r.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\nshape = \"constant\"\nwarmup = 3\n"
+rates r.toml 1,2,3,4,5,6,10,15,19,20
+write r.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\nwarmup = 20\n"
+rates r.toml 1,2,3,4,5,6,10,15,19,20
+write r.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\nfloor = 1\n"
+rates r.toml 1,2,3,4,5,6,10,15,19,20
+rates r.toml 21
+rates r.toml 0
+rates r.toml 1,,2
+rates r.toml 20,1
+rates none.toml x
+rates none.toml 1
+rates x.toml 1

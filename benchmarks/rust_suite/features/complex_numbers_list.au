@@ -1,0 +1,27 @@
+# Transforms a signal with complex numbers kept in a list.
+import math
+import sys
+from numbers import Complex
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    size = 64
+    turns = [
+        Complex(
+            re=math.cos(-6.283185307179586 * k.to_float() / 64.0),
+            im=math.sin(-6.283185307179586 * k.to_float() / 64.0),
+        ) for k in range(size)
+    ]
+    mut power = 0.0
+    for round in range(n):
+        signal = [
+            Complex(re=((i * 7 + round) % 13).to_float(), im=0.0) for i in range(size)
+        ]
+        for k in range(0, size, 8):
+            mut total = Complex(re=0.0, im=0.0)
+            for i in range(size):
+                total = total + signal[i] * turns[i * k % size]
+            power += total.re * total.re + total.im * total.im
+    print(f"complex_numbers_list n={n} power={power:.3f}")

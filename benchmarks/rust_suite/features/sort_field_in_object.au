@@ -1,0 +1,38 @@
+# Sorts numbers in a field of an object and searches them.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Quantiles:
+    values: list[float64]
+    sorted_yet: bool
+
+    def add(mut self, value: float64):
+        self.values.append(value)
+        self.sorted_yet = false
+
+    def at(mut self, share: float64) -> float64:
+        if not self.sorted_yet:
+            self.values.sort()
+            self.sorted_yet = true
+        last = len(self.values) - 1
+        return self.values[(share * last.to_float()) as int64]
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 13
+    mut quantiles = Quantiles(values=[], sorted_yet=true)
+    for _ in range(n):
+        seed = step(seed)
+        quantiles.add((seed % 1000003).to_float() / 7.0)
+    low = quantiles.at(0.1)
+    middle = quantiles.at(0.5)
+    high = quantiles.at(0.99)
+    print(
+        f"sort_field_in_object n={n} low={low:.4f} middle={middle:.4f} high={high:.4f}"
+    )

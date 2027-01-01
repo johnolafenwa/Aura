@@ -1,0 +1,52 @@
+[
+  {
+    "half": "machine_learning",
+    "area": "agent_tools",
+    "program": "plan_graph_executor"
+  },
+  {
+    "half": "machine_learning",
+    "area": "vector_search",
+    "program": "filtered_cosine_top_k"
+  },
+  {
+    "half": "machine_learning",
+    "area": "cpu_tensor_maths",
+    "program": "masked_softmax_attention"
+  },
+  {
+    "half": "machine_learning",
+    "area": "training_loops",
+    "program": "gradient_boosted_stumps"
+  },
+  {
+    "half": "machine_learning",
+    "area": "weight_files",
+    "program": "shard_placement_planner"
+  },
+  {
+    "half": "general",
+    "area": "business",
+    "program": "payroll_run"
+  },
+  {
+    "half": "general",
+    "area": "text",
+    "program": "spelling_corrector"
+  },
+  {
+    "half": "general",
+    "area": "geometry_and_games",
+    "program": "quadtree_neighbours"
+  },
+  {
+    "half": "general",
+    "area": "language_tools",
+    "program": "pratt_parser_and_folding"
+  },
+  {
+    "half": "general",
+    "area": "networking",
+    "program": "http_request_head_parser"
+  }
+]

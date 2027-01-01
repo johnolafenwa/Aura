@@ -1,0 +1,14 @@
+# Adds pieces to texts that sit in a list.
+import sys
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut columns = ["" for _ in range(8)]
+    for i in range(n):
+        view mut column = columns[i % 8]
+        column += f"{i % 10}"
+        column += ";"
+    joined = "|".join(columns)
+    print(f"text_list_append n={n} bytes={joined.byte_len()} nines={joined.count("9")}")

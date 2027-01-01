@@ -1,0 +1,117 @@
+# Suggests words for what someone has typed so far, from a tree with one node for each
+# letter.
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Trie:
+    children: indirect dict[uint8, Trie]
+    # How many words end here, and how many pass through or end here.
+    ends: int64
+    words: int64
+
+
+def empty_trie() -> Trie:
+    return Trie(children={}, ends=0, words=0)
+
+
+def insert(node: mut Trie, word: list[uint8], at: int64):
+    node.words += 1
+    if at == word.len():
+        node.ends += 1
+        return
+    if word[at] not in node.children:
+        node.children[word[at]] = empty_trie()
+    insert(node.children[word[at]], word, at + 1)
+
+
+# Takes out one copy of a word that is in the tree, and the nodes only it used.
+def remove(node: mut Trie, word: list[uint8], at: int64):
+    node.words -= 1
+    if at == word.len():
+        node.ends -= 1
+        return
+    remove(node.children[word[at]], word, at + 1)
+    if node.children[word[at]].words == 0:
+        _ = node.children.remove(word[at])
+
+
+def count_prefix(node: Trie, prefix: list[uint8], at: int64) -> int64:
+    if at == prefix.len():
+        return node.words
+    match node.children.lookup(prefix[at]):
+        case Lookup.Found(child):
+            return count_prefix(child, prefix, at + 1)
+        case Lookup.Missing:
+            return 0
+
+
+# Follows the letter that most words take, down to the end of a word.
+def suggest(node: Trie, prefix: list[uint8], at: int64, found: mut list[uint8]):
+    if at < prefix.len():
+        if prefix[at] in node.children:
+            found.append(prefix[at])
+            suggest(node.children[prefix[at]], prefix, at + 1, found)
+        return
+    if node.ends > 0:
+        return
+    mut best: uint8 = 0
+    mut most = 0
+    for letter in node.children.keys():
+        words = node.children[letter].words
+        if words > most or (words == most and letter < best):
+            most = words
+            best = letter
+    if most > 0:
+        found.append(best)
+        suggest(node.children[best], prefix, at, found)
+
+
+def make_word(rng: mut Rng) -> list[uint8]:
+    mut word: list[uint8] = []
+    for _ in range(3 + rng.next() % 8):
+        word.append((97 + rng.next() % (1 + rng.next() % 26)) as uint8)
+    return word
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=229)
+    mut words: list[list[uint8]] = []
+    mut trie = empty_trie()
+    for _ in range(count):
+        word = make_word(rng)
+        insert(trie, word, 0)
+        words.append(word)
+    mut matches = 0
+    mut letters = 0
+    mut checksum = 0
+    for _ in range(count):
+        word = words[rng.next() % count][:3]
+        matches += count_prefix(trie, word, 0)
+        mut found: list[uint8] = []
+        suggest(trie, word, 0, found)
+        letters += found.len()
+        for letter in found:
+            checksum = (checksum * 31 + (letter as int64)) % 1000000007
+    for at in range(0, count, 2):
+        remove(trie, words[at], 0)
+    print(
+        f"word_trie count={count} matches={matches} letters={letters} checksum={checksum} left={trie.words}"
+    )

@@ -1,0 +1,291 @@
+error: line 10: path ../x
+error: line 10: path /x
+error: line 10: path a\b
+error: line 10: path 
+error: line 10: not_a_file docs
+error: line 10: not_a_file docs/a.md/x
+error: line 10: not_a_file .
+file a/c.txt bytes=3 crc=da160e7d
+  ok
+error: line 11: not_found a/b
+error: line 11: not_found docs
+file docs/b.md bytes=24 crc=615d421a
+  Alpha two
+  beta
+  
+  TWO two
+error: line 11: not_found nothing
+error: line 11: not_found a
+error: line 11: not_found a/c.txt
+a1 done time=2 steps=1 tokens=0 records=4 state=07e801e59afa6e0d
+  result {"lines":3,"path":"docs/a.md","text":"one\ntwo Two\nthree","total":3}
+a2 done time=2 steps=1 tokens=0 records=4 state=4877ddd4c28a1c0d
+  result {"lines":1,"path":"docs/a.md","text":"two Two\n","total":3}
+a3 done time=2 steps=1 tokens=0 records=4 state=3ca08a9bca3f3a5f
+  result {"lines":1,"path":"docs/a.md","text":"three","total":3}
+a4 done time=2 steps=1 tokens=0 records=4 state=97c5671e6e0d9d1c
+  result {"lines":0,"path":"docs/a.md","text":"","total":3}
+a5 done time=2 steps=1 tokens=0 records=4 state=bf1bf048e9c8c446
+  result {"detail":"docs/none","kind":"not_found"}
+a6 done time=2 steps=1 tokens=0 records=4 state=6f1101f5620b844c
+  result {"detail":"docs/sub","kind":"not_found"}
+a7 done time=0 steps=0 tokens=0 records=4 state=928b00942755c38d
+  result {"detail":"read docs/hidden.md","kind":"denied"}
+a8 done time=0 steps=0 tokens=0 records=4 state=4179e662be126ad2
+  result {"detail":"read secret/key.txt","kind":"denied"}
+a9 done time=0 steps=0 tokens=0 records=4 state=e60e33bcbdde24c6
+  result {"detail":"docs/../../x","kind":"path"}
+a10 done time=2 steps=1 tokens=0 records=4 state=f46a30383e9f8037
+  result {"lines":0,"path":"docs/empty.md","text":"","total":0}
+a11 done time=0 steps=0 tokens=0 records=4 state=672e67a673ce03cc
+  result {"detail":"$.path: missing","kind":"arguments"}
+a12 done time=0 steps=0 tokens=0 records=4 state=a1bde44255e1e506
+  result {"detail":"$.start: less than 1","kind":"arguments"}
+a13 done time=0 steps=0 tokens=0 records=4 state=bbf379b102c3fe9c
+  result {"detail":"$.lines: more than 2000","kind":"arguments"}
+a14 done time=0 steps=0 tokens=0 records=4 state=17bdf304230d35cc
+  result {"detail":"$.end: unknown","kind":"arguments"}
+a15 done time=0 steps=0 tokens=0 records=4 state=94db808e624af6c3
+  result {"detail":"/docs/a.md","kind":"path"}
+w1 done time=3 steps=1 tokens=0 records=4 state=c4a160258e459db6
+  result {"bytes":4,"path":"out/w.txt"}
+w2 done time=3 steps=1 tokens=0 records=4 state=9c47c9c8d37b3fe0
+  result {"bytes":2,"path":"out/w.txt"}
+w3 done time=3 steps=1 tokens=0 records=4 state=e0cd2166f4a12d4c
+  result {"detail":"out/w.txt","kind":"exists"}
+w4 done time=3 steps=1 tokens=0 records=4 state=04d116ddc0b6aa7d
+  result {"detail":"out/w.txt/x","kind":"not_a_file"}
+w5 done time=0 steps=0 tokens=0 records=4 state=12b9f299ca12e196
+  result {"detail":"write out","kind":"denied"}
+w6 done time=3 steps=1 tokens=0 records=4 state=3bbf5a3fc37e878c
+  result {"bytes":0,"path":"out/d/e/f"}
+w7 done time=3 steps=1 tokens=0 records=4 state=ed53c205c922a54d
+  result {"detail":"out/d/e","kind":"not_a_file"}
+w8 done time=3 steps=1 tokens=0 records=4 state=04e952688688ddb1
+  result {"detail":"out/d/e","kind":"exists"}
+w9 done time=3 steps=1 tokens=0 records=4 state=d11422b900b543a0
+  result {"bytes":1,"path":"out/n"}
+w10 done time=0 steps=0 tokens=0 records=4 state=7560cb2569a1f71c
+  result {"detail":"$.mode: not a choice","kind":"arguments"}
+file out/w.txt bytes=6 crc=132c9723
+  é1
+  2
+file out/d/e/f bytes=0 crc=00000000
+l1 done time=2 steps=1 tokens=0 records=4 state=b780c48b20add420
+  result {"count":6,"files":["docs/a.md","docs/b.md","docs/empty.md","docs/sub/c.txt","out/n","out/w.txt"]}
+l2 done time=2 steps=1 tokens=0 records=4 state=36a6e8afaedf21aa
+  result {"count":3,"files":["docs/a.md","docs/b.md","docs/empty.md"]}
+l3 done time=2 steps=1 tokens=0 records=4 state=36a6e8afaedf21aa
+  result {"count":3,"files":["docs/a.md","docs/b.md","docs/empty.md"]}
+l4 done time=2 steps=1 tokens=0 records=4 state=dc83198a9740b539
+  result {"count":1,"files":["docs/a.md"]}
+l5 done time=2 steps=1 tokens=0 records=4 state=8a3c781e746bb068
+  result {"count":0,"files":[]}
+l6 done time=2 steps=1 tokens=0 records=4 state=4a50d4aa73518039
+  result {"detail":"no","kind":"not_found"}
+l7 done time=2 steps=1 tokens=0 records=4 state=85228693b2f5a0b7
+  result {"detail":"..","kind":"path"}
+l8 done time=2 steps=1 tokens=0 records=4 state=c3ebad59eb6f55e1
+  result {"count":2,"files":["docs/a.md","docs/b.md"]}
+l9 done time=2 steps=1 tokens=0 records=4 state=316c1ce69b3c050b
+  result {"count":1,"files":["docs/sub/c.txt"]}
+l10 done time=2 steps=1 tokens=0 records=4 state=8a3c781e746bb068
+  result {"count":0,"files":[]}
+l11 done time=2 steps=1 tokens=0 records=4 state=dc83198a9740b539
+  result {"count":1,"files":["docs/a.md"]}
+f1 done time=5 steps=1 tokens=0 records=4 state=726f4d3baa231cc1
+  result {"count":4,"files":["docs/a.md","docs/b.md","docs/sub/c.txt"],"hits":[{"line":2,"path":"docs/a.md","text":"two Two"},{"line":1,"path":"docs/b.md","text":"Alpha two"},{"line":4,"path":"docs/b.md","text":"TWO two"},{"line":1,"path":"docs/sub/c.txt","text":"two"}]}
+f2 done time=5 steps=1 tokens=0 records=4 state=6e76c62680d6053f
+  result {"count":4,"files":["docs/a.md","docs/b.md","docs/sub/c.txt"],"hits":[{"line":2,"path":"docs/a.md","text":"two Two"},{"line":1,"path":"docs/b.md","text":"Alpha two"}]}
+f3 done time=5 steps=1 tokens=0 records=4 state=2161b251c63cfe23
+  result {"count":1,"files":["docs/b.md"],"hits":[{"line":4,"path":"docs/b.md","text":"TWO two"}]}
+f4 done time=0 steps=0 tokens=0 records=4 state=fb08755c190ced9f
+  result {"detail":"$.pattern: shorter than 1","kind":"arguments"}
+f5 done time=5 steps=1 tokens=0 records=4 state=203a8c952325bebe
+  result {"count":0,"files":[],"hits":[]}
+f6 done time=5 steps=1 tokens=0 records=4 state=7fd26d553983dd1a
+  result {"detail":"none","kind":"not_found"}
+f7 done time=5 steps=1 tokens=0 records=4 state=1bf1bfb03eec1ce2
+  result {"count":1,"files":["docs/long.md"],"hits":[{"line":1,"path":"docs/long.md","text":"x{{1}}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...[+29 bytes]"}]}
+c1 done time=1 steps=1 tokens=0 records=4 state=76898b08ba3092dc
+  result {"value":6.5}
+c2 done time=1 steps=1 tokens=0 records=4 state=cc101f18eda84595
+  result {"value":512.0}
+c3 done time=1 steps=1 tokens=0 records=4 state=59e02d083eee7208
+  result {"value":-4.0}
+c4 done time=1 steps=1 tokens=0 records=4 state=538017abfd85a3b8
+  result {"value":0.25}
+c5 done time=1 steps=1 tokens=0 records=4 state=32962f6e8a5231fe
+  result "exponent"
+c6 done time=1 steps=1 tokens=0 records=4 state=32962f6e8a5231fe
+  result "exponent"
+c7 done time=1 steps=1 tokens=0 records=4 state=6dc649d743794040
+  result "number"
+c8 done time=1 steps=1 tokens=0 records=4 state=6dc649d743794040
+  result "number"
+c9 done time=1 steps=1 tokens=0 records=4 state=64c34ff53aac0f20
+  result {"value":2.5}
+c10 done time=1 steps=1 tokens=0 records=4 state=5be4c10218c7c2a2
+  result {"value":1.0}
+c11 done time=1 steps=1 tokens=0 records=4 state=9e6d21850af77df3
+  result "syntax at 4"
+c12 done time=1 steps=1 tokens=0 records=4 state=742b20de34f1eb26
+  result "arguments of sqrt"
+c13 done time=1 steps=1 tokens=0 records=4 state=6dc649d743794040
+  result "number"
+c14 done time=1 steps=1 tokens=0 records=4 state=1f19e3d1a52c72cd
+  result {"value":8.0}
+c15 done time=1 steps=1 tokens=0 records=4 state=31ead5b1e12b36cf
+  result "unknown log"
+c16 done time=1 steps=1 tokens=0 records=4 state=7544de0226faed45
+  result {"value":1.5}
+c17 done time=1 steps=1 tokens=0 records=4 state=0dd17dad53222c15
+  result "unknown x"
+c18 done time=1 steps=1 tokens=0 records=4 state=fb976bad488dd10f
+  result "unknown z"
+c19 done time=1 steps=1 tokens=0 records=4 state=c9bc8c85237f7e16
+  result "syntax at 3"
+c20 done time=1 steps=1 tokens=0 records=4 state=c1130d851e97789f
+  result "syntax at 0"
+c21 done time=1 steps=1 tokens=0 records=4 state=d34d1f85292bd3a5
+  result "syntax at 2"
+c22 done time=1 steps=1 tokens=0 records=4 state=d34d1f85292bd3a5
+  result "syntax at 2"
+c23 done time=1 steps=1 tokens=0 records=4 state=d34d1f85292bd3a5
+  result "syntax at 2"
+c24 done time=1 steps=1 tokens=0 records=4 state=c9bc8c85237f7e16
+  result "syntax at 3"
+c25 done time=1 steps=1 tokens=0 records=4 state=7544de0226faed45
+  result {"value":1.5}
+c26 done time=1 steps=1 tokens=0 records=4 state=3b791c87b350d64a
+  result {"value":12.0}
+c27 done time=1 steps=1 tokens=0 records=4 state=c1130d851e97789f
+  result "syntax at 0"
+c28 done time=1 steps=1 tokens=0 records=4 state=5be4c10218c7c2a2
+  result {"value":1.0}
+c29 done time=1 steps=1 tokens=0 records=4 state=955bdd9cd2d046d2
+  result "depth"
+c30 done time=1 steps=1 tokens=0 records=4 state=f8677c0fbbf21265
+  result {"value":0.0}
+c31 done time=1 steps=1 tokens=0 records=4 state=b950ba851a73ec08
+  result "syntax at 1"
+c32 done time=1 steps=1 tokens=0 records=4 state=732b5284f27b1140
+  result "syntax at 9"
+c33 done time=1 steps=1 tokens=0 records=4 state=f8677c0fbbf21265
+  result {"value":0.0}
+c34 done time=1 steps=1 tokens=0 records=4 state=6dc649d743794040
+  result "number"
+c35 done time=1 steps=1 tokens=0 records=4 state=32962f6e8a5231fe
+  result "exponent"
+t1 done time=11 steps=14 tokens=0 records=32 state=32aa0646d542ba2f
+  result [{"old":null},{"old":{"x":[1,2.5]}},{"found":true,"value":"é"},{"found":false,"value":null},{"value":1},{"value":-4},{"detail":"k1","kind":"type"},{"old":null},{"detail":"k3","kind":"overflow"},{"detail":"table x1","kind":"denied"},{"count":3,"entries":[["k1","é"],["k2",-4]]},{"count":1,"entries":[["k3",9223372036854775807]]},{"found":true},{"found":false},{"count":0,"entries":[]}]
+k1 "é"
+k3 9223372036854775807
+{"detail":"table x1","e":"refuse","error":"denied","n":18,"r":"0","step":"j","t":6,"tool":"table_set"}
+p1 done time=0 steps=0 tokens=0 records=4 state=ec0f065646d6c26f
+  result "patch line 1"
+p2 done time=0 steps=0 tokens=0 records=4 state=ec0f065646d6c26f
+  result "patch line 1"
+p3 done time=0 steps=0 tokens=0 records=4 state=f3df05564b05fda6
+  result "patch line 2"
+p4 done time=0 steps=0 tokens=0 records=4 state=f3df05564b05fda6
+  result "patch line 2"
+p5 done time=0 steps=0 tokens=0 records=4 state=fc9618564ff988f5
+  result "patch line 3"
+p6 done time=0 steps=0 tokens=0 records=4 state=d139295637661e2a
+  result "patch line 6"
+p7 done time=0 steps=0 tokens=0 records=4 state=d139295637661e2a
+  result "patch line 6"
+p8 done time=0 steps=0 tokens=0 records=4 state=fc9618564ff988f5
+  result "patch line 3"
+p9 done time=8 steps=1 tokens=0 records=4 state=b32482c779a8d581
+  result {"files":[{"added":3,"path":"docs/p.md","removed":2}],"moved":0}
+file docs/p.md bytes=28 crc=8b06a318
+  1
+  2
+  three
+  III
+  4
+  5
+  6
+  7
+  8
+  nine
+p10 done time=6 steps=1 tokens=0 records=4 state=695158efb92aff9c
+  result {"files":[{"added":1,"path":"docs/q.md","removed":1}],"moved":1}
+file docs/q.md bytes=12 crc=e3b35979
+  a
+  b
+  a
+  B
+  a
+  b
+p11 done time=8 steps=1 tokens=0 records=4 state=68fc4c5d85bbb60f
+  result {"files":[{"added":2,"path":"docs/q.md","removed":2}],"moved":4}
+p12 done time=4 steps=1 tokens=0 records=4 state=4b014a2ba8297b4a
+  result "conflict docs/q.md hunk 1"
+file docs/q.md bytes=12 crc=442df371
+  a
+  b
+  a
+  b
+  A
+  b
+p13 done time=8 steps=1 tokens=0 records=4 state=769358112d378b1d
+  result {"files":[{"added":2,"path":"docs/new/n.md","removed":0},{"added":0,"path":"docs/sub/c.txt","removed":1}],"moved":0}
+file docs/new/n.md bytes=4 crc=9c70f918
+  x
+  y
+error: line 62: not_found docs/sub/c.txt
+p14 done time=4 steps=1 tokens=0 records=4 state=e456e20f29e0602d
+  result "exists docs/new/n.md"
+p15 done time=4 steps=1 tokens=0 records=4 state=767ff4a3e8c6c5af
+  result "conflict docs/q.md"
+p16 done time=0 steps=0 tokens=0 records=4 state=f3df05564b05fda6
+  result "patch line 2"
+p17 done time=0 steps=0 tokens=0 records=4 state=d9f02c563c598e49
+  result "patch line 7"
+p18 done time=0 steps=0 tokens=0 records=4 state=987329b213eb6208
+  result "path ../q.md"
+p19 done time=0 steps=0 tokens=0 records=4 state=870179b0e6fe3126
+  result "denied write secret/key.txt"
+p20 done time=0 steps=0 tokens=0 records=4 state=23354754eb1ae193
+  result "denied write docs/zz.md"
+p21 done time=0 steps=0 tokens=0 records=4 state=79369aebbc55857a
+  result "denied write docs/sub"
+p22 done time=4 steps=1 tokens=0 records=4 state=5f19e96ad07f5636
+  result "not_a_file docs/new/n.md/x"
+p23 done time=8 steps=1 tokens=0 records=4 state=851e627c24de212c
+  result {"files":[{"added":3,"path":"docs/q.md","removed":0}],"moved":8}
+p24 done time=6 steps=1 tokens=0 records=4 state=22acfb3c8338ff37
+  result {"files":[{"added":2,"path":"docs/q.md","removed":0}],"moved":0}
+file docs/q.md bytes=24 crc=539a85bd
+  a
+  b
+  a
+  b
+  A
+  b
+  end
+  
+  end
+  
+  z
+p25 done time=0 steps=0 tokens=0 records=4 state=fc9618564ff988f5
+  result "patch line 3"
+p26 done time=0 steps=0 tokens=0 records=4 state=dc78ca4cf6c6a0ec
+  result "denied write docs/empty.md"
+p27 done time=0 steps=0 tokens=0 records=4 state=c0cd37562e5a55bc
+  result "patch line 4"
+p28 done time=6 steps=1 tokens=0 records=4 state=6e9f209b2d898da4
+  result {"files":[{"added":0,"path":"docs/a.md","removed":3}],"moved":0}
+file docs/a.md bytes=0 crc=00000000
+{"agent":"all","answers":[],"args":{"p":"--- docs/q.md\n+++ docs/q.md\n@@ -6,0 +7,2 @@\n+end\n+\n"},"e":"start","n":0,"plan":"patch","r":"0","seed":1,"t":0}
+{"args":{"patch":"--- docs/q.md\n+++ docs/q.md\n@@ -6,0 +7,2 @@\n+end\n+\n"},"attempt":1,"cost":6,"e":"tool","n":1,"ok":true,"out":{"files":[{"added":2,"path":"docs/q.md","removed":0}],"moved":0},"r":"0","step":"s","t":0,"tool":"apply_patch"}
+{"crc":"3c8a351a","e":"step","n":2,"r":"0","status":"done","step":"s","t":6}
+{"e":"end","n":3,"r":"0","result":{"files":[{"added":2,"path":"docs/q.md","removed":0}],"moved":0},"status":"done","t":6}
+{"agent":"all","answers":[],"args":{"p":"--- docs/q.md\n+++ docs/q.md\n@@ -6,0 +7,2 @\n+end\n+\n"},"e":"start","n":0,"plan":"patch","r":"0","seed":1,"t":0}
+{"detail":"line 3","e":"refuse","error":"patch","n":1,"r":"0","step":"s","t":0,"tool":"apply_patch"}
+{"crc":"ce059293","e":"step","n":2,"r":"0","status":"recovered","step":"s","t":0}
+{"e":"end","n":3,"r":"0","result":"patch line 3","status":"done","t":0}
+runs=107 records=456 tools=92 models=0 chunks=0 tokens=0

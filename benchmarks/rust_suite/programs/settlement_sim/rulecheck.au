@@ -1,0 +1,236 @@
+# Validate scenario data before accepting commands. Constructors refer
+# to other rules by index. A missing or duplicate entry can make a legal
+# script spend the wrong good or enter a cycle in a research plan.
+import land
+import network
+import structures
+from charter import Charter
+from goods import Parcel
+from town import Town
+
+
+def supplies(entries: list[Parcel], count: int64) -> Result[None, str]:
+    mut present = [false for _ in range(count)]
+    for entry in entries:
+        if entry.item < 0 or entry.item >= count:
+            return Result.Err("unknown recipe item")
+        if present[entry.item]:
+            return Result.Err("duplicate item in recipe")
+        if entry.units < 1:
+            return Result.Err("invalid recipe quantity")
+        present[entry.item] = true
+    return Result.Ok(None)
+
+
+def commodities(rules: Charter) -> Result[None, str]:
+    for i in range(len(rules.items)):
+        view product = rules.items[i]
+        if product.name == "" or rules.item_index(product.name) != i:
+            return Result.Err("ambiguous commodity")
+        if product.initial < 0:
+            return Result.Err("negative initial stock")
+        if product.base_price < 1:
+            return Result.Err("invalid market price")
+        if product.storage < 0 or product.reserve < 1:
+            return Result.Err("invalid warehouse capacity")
+        if product.spoilage < 0 or product.spoilage > 100:
+            return Result.Err("invalid spoilage rate")
+    return Result.Ok(None)
+
+
+def blueprint(rules: Charter, plan: structures.Blueprint) -> Result[None, str]:
+    if plan.cost.timber < 0 or plan.cost.stone < 0 or plan.cost.coins < 0:
+        return Result.Err("negative site cost")
+    if plan.jobs < 0 or plan.upkeep < 0 or plan.power < 0:
+        return Result.Err("negative operating cost")
+    if plan.unlock < -1 or plan.unlock >= len(rules.topics):
+        return Result.Err("unknown construction prerequisite")
+    if len(plan.symbol) != 1:
+        return Result.Err("invalid map symbol")
+    mut allowed = false
+    for terrain in range(land.BASALT + 1):
+        if land.suitable(plan.terrain, terrain):
+            allowed = true
+    if not allowed:
+        return Result.Err("unusable site restrictions")
+    try supplies(plan.inputs, len(rules.items))
+    try supplies(plan.outputs, len(rules.items))
+    return Result.Ok(None)
+
+
+def sites(rules: Charter) -> Result[None, str]:
+    for i in range(len(rules.sites)):
+        view plan = rules.sites[i]
+        if plan.name == "" or rules.building_index(plan.name) != i:
+            return Result.Err("ambiguous building")
+        try blueprint(rules, plan)
+        for j in range(i):
+            if plan.symbol == rules.sites[j].symbol:
+                return Result.Err("duplicate map symbol")
+        # A passive building never gets a shift to pay its workers.
+        if structures.passive(i):
+            if plan.jobs != 0 or plan.power != 0:
+                return Result.Err("passive structure requires a shift")
+            if len(plan.inputs) != 0 or len(plan.outputs) != 0:
+                return Result.Err("passive structure has production")
+    return Result.Ok(None)
+
+
+def prerequisites(rules: Charter, topic: int64) -> Result[None, str]:
+    mut current = topic
+    mut visited = [false for _ in range(len(rules.topics))]
+    while current != -1:
+        if current < 0 or current >= len(visited):
+            return Result.Err("unknown research prerequisite")
+        if visited[current]:
+            return Result.Err("cyclic research plan")
+        visited[current] = true
+        current = rules.topics[current].prerequisite
+    return Result.Ok(None)
+
+
+def discoveries(rules: Charter) -> Result[None, str]:
+    for i in range(len(rules.topics)):
+        view research = rules.topics[i]
+        if research.name == "" or rules.topic_index(research.name) != i:
+            return Result.Err("ambiguous research topic")
+        if research.science < 1 or research.coins < 0:
+            return Result.Err("invalid research cost")
+        if research.prestige < 0:
+            return Result.Err("negative research reward")
+        try supplies([research.supplies], len(rules.items))
+        try prerequisites(rules, i)
+    return Result.Ok(None)
+
+
+def policies(rules: Charter) -> Result[None, str]:
+    for i in range(len(rules.policies)):
+        view policy = rules.policies[i]
+        if policy.name == "" or rules.policy_index(policy.name) != i:
+            return Result.Err("ambiguous policy")
+        if policy.tax < 0 or policy.tax > 10:
+            return Result.Err("invalid tax rate")
+        if policy.defense < 0:
+            return Result.Err("negative defense bonus")
+        if policy.education < 0 or policy.migration < 0:
+            return Result.Err("invalid growth incentive")
+    return Result.Ok(None)
+
+
+def troops(rules: Charter) -> Result[None, str]:
+    # Each faction drafts from a pool of six kinds.
+    if len(rules.troops) != 12:
+        return Result.Err("incomplete roster")
+    for i in range(len(rules.troops)):
+        view profile = rules.troops[i]
+        if profile.health <= 0 or profile.armor < 0:
+            return Result.Err("invalid initial health or armor")
+        if profile.attack <= 0 or profile.reach < 1:
+            return Result.Err("invalid weapon")
+        if profile.moves < 1 or profile.speed < 1:
+            return Result.Err("invalid movement")
+        for j in range(i):
+            if profile.name == rules.troops[j].name:
+                return Result.Err("ambiguous military profile")
+    return Result.Ok(None)
+
+
+def starter(rules: Charter, cell: int64, tile: land.Tile) -> Result[None, str]:
+    if tile.terrain < land.PLAIN or tile.terrain > land.BASALT:
+        return Result.Err("unknown starting terrain")
+    if tile.kind < 0 or tile.kind >= len(rules.sites):
+        return Result.Err("unknown starting structure")
+    if tile.soil < 0 or tile.soil > 100:
+        return Result.Err("invalid starting fertility")
+    if tile.wet < 0 or tile.wet > 100:
+        return Result.Err("invalid starting moisture")
+    if tile.dirt != 0 or tile.fire != 0:
+        return Result.Err("damaged starting site")
+    if (tile.kind == structures.HALL) != (cell == land.CENTER):
+        return Result.Err("misplaced hall")
+    if tile.kind == structures.EMPTY:
+        if tile.level != 0 or tile.condition != 0:
+            return Result.Err("occupied vacant site")
+        return Result.Ok(None)
+
+    view plan = rules.sites[tile.kind]
+    if not land.suitable(plan.terrain, tile.terrain):
+        return Result.Err("unsuitable starting terrain")
+    if tile.level != 1 or tile.condition != 100 or not tile.enabled:
+        return Result.Err("invalid starting building")
+    if plan.unlock != -1:
+        return Result.Err("locked starting building")
+    return Result.Ok(None)
+
+
+def inventory(world: Town, rules: Charter) -> Result[None, str]:
+    count = len(rules.items)
+    if len(world.stock) != count or len(world.demand) != count:
+        return Result.Err("incomplete inventory")
+    if len(world.price) != count:
+        return Result.Err("incomplete price list")
+    for item in range(count):
+        if world.stock[item] != rules.items[item].initial:
+            return Result.Err("incorrect opening stock")
+        if world.price[item] != rules.items[item].base_price:
+            return Result.Err("incorrect opening price")
+        if world.demand[item] != 0:
+            return Result.Err("unexpected outstanding demand")
+    return Result.Ok(None)
+
+
+def district(world: Town) -> Result[None, str]:
+    """Count reachable food, water and housing in the starter district."""
+    routes = network.connect(world.tiles)
+    mut beds = 8
+    mut food = false
+    mut water = false
+    for cell in range(len(world.tiles)):
+        tile = world.tiles[cell]
+        if tile.kind == structures.EMPTY:
+            continue
+        if not routes.reaches(cell):
+            continue
+        if tile.kind == structures.HOUSE:
+            beds += 10 * tile.level
+        if tile.kind == structures.WELL:
+            water = true
+        if tile.kind == structures.PIER or tile.kind == structures.OVEN:
+            food = true
+    if beds < world.people:
+        return Result.Err("insufficient starting housing")
+    if not food or not water:
+        return Result.Err("incomplete food supply")
+    return Result.Ok(None)
+
+
+def government(world: Town, rules: Charter) -> Result[None, str]:
+    if world.policy < 0 or world.policy >= len(rules.policies):
+        return Result.Err("unknown opening policy")
+    if len(world.known) != len(rules.topics):
+        return Result.Err("incomplete research registry")
+    for topic in range(len(world.known)):
+        if world.known[topic]:
+            need = rules.topics[topic].prerequisite
+            if not world.unlocked(need):
+                return Result.Err("missing starting prerequisite")
+    if world.order.pending():
+        return Result.Err("inherited delivery order")
+    if world.money < 0:
+        return Result.Err("negative opening balance")
+    return Result.Ok(None)
+
+
+public def validate(world: Town, rules: Charter) -> Result[None, str]:
+    try commodities(rules)
+    try discoveries(rules)
+    try sites(rules)
+    try policies(rules)
+    try troops(rules)
+    try inventory(world, rules)
+    try government(world, rules)
+    if len(world.tiles) != land.SIZE:
+        return Result.Err("incomplete world")
+    for cell in range(len(world.tiles)):
+        try starter(rules, cell, world.tiles[cell])
+    return district(world)

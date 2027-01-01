@@ -1,0 +1,98 @@
+# Runs from start to end, and the ways in which they can stop.
+corpus c.jsonl documents=60 seed=5
+prepare c.jsonl data shard_tokens=900 validation=10
+steps 1
+run
+save
+state
+evaluate
+close
+sample tokens=1 temperature=0 top_k=0 top_p=1 seed=0 "a"
+write a.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\naccumulate = 2\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\nwarmup = 3\n[evaluation]\nevery = 5\nbatches = 2\n[checkpoints]\nevery = 5\n[log]\nevery = 4\n"
+open a.toml a
+state
+evaluate
+list a
+list a/checkpoints
+checkpoints a
+steps 7
+state
+steps 7
+evaluate
+run
+state
+run
+steps 1
+evaluate
+save
+close
+state
+list a/checkpoints
+checkpoints a
+show a/log.jsonl
+summary a
+open a.toml a
+state
+run
+close
+# Best checkpoints are kept, and the run stops early.
+write b.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.15\nclip = 0\n[schedule]\nsteps = 40\nshape = \"constant\"\n[evaluation]\nevery = 1\npatience = 6\n[checkpoints]\nevery = 1\nkeep = 2\n[log]\nevery = 100\n"
+open b.toml b
+run
+state
+close
+checkpoints b
+open b.toml b
+steps 1
+summary b
+write b.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 6\n[evaluation]\nevery = 4\nmargin = 1000\npatience = 1\n[log]\nevery = 1\n"
+open b.toml b2
+run
+state
+write b.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 2\n[evaluation]\nevery = 1\nmargin = 1000\npatience = 1\n[log]\nevery = 1\n"
+open b.toml b3
+run
+state
+write b.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\ndropout = 0.3\n[data]\npath = \"data\"\nbatch = 7\naccumulate = 3\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 5\n[evaluation]\nevery = 2\n[log]\nevery = 5\n"
+open b.toml b4
+run
+state
+evaluate
+show b4/config.toml
+summary b4
+write b.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 3\n[log]\nevery = 1\n"
+open b.toml b5
+evaluate
+run
+state
+list b5/checkpoints
+summary b5
+# Numbers that grow too large.
+write d.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data\"\nbatch = 4\n[optimizer]\nrate = 130\ndecay = 1\nundecayed = []\n[schedule]\nsteps = 60\nshape = \"constant\"\n[log]\nevery = 100\n[checkpoints]\nevery = 4\n"
+open d.toml d
+run
+state
+show d/log.jsonl
+open d.toml d
+state
+summary d
+checkpoints d
+# No validation documents.
+prepare c.jsonl data2 shard_tokens=900 validation=0
+write n.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data2\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 2\n"
+open n.toml n
+evaluate
+run
+write n.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"data2\"\nbatch = 4\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 20\n[evaluation]\nevery = 1\n"
+open n.toml n2
+state
+list n2
+# Many epochs.
+corpus s.jsonl documents=3 seed=5
+prepare s.jsonl small shard_tokens=100 validation=3
+write e.toml "[model]\nwidth = 8\nheads = 2\nlayers = 1\ncontext = 8\n[data]\npath = \"small\"\nbatch = 13\n[optimizer]\nrate = 0.01\n[schedule]\nsteps = 12\n[log]\nevery = 2\n[evaluation]\nevery = 6\n"
+open e.toml e
+batches e.toml count=4 epoch=0 position=0
+run
+state
+close

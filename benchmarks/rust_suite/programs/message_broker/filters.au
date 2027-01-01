@@ -1,0 +1,186 @@
+# Compile boolean expressions into a small postfix program. The evaluator
+# keeps just a stack of truth values. It does not retain the routed event.
+import faults
+import predicates
+import syntax
+from events import Event
+from faults import Fault
+from predicates import Predicate
+
+
+enum Operation:
+    Check(predicate: Predicate)
+    Negate
+    Both
+    Either
+
+
+class Program:
+    code: list[Operation]
+    depth: int64
+
+    def accepts(self, event: Event, priority: int64, now: int64) -> bool:
+        mut stack: list[bool] = []
+        for operation in self.code:
+            match operation:
+                case Operation.Check(predicate):
+                    stack.append(predicates.evaluate(predicate, event, priority, now))
+                case Operation.Negate:
+                    top = stack.pop()
+                    stack.append(not top)
+                case Operation.Both:
+                    right = stack.pop()
+                    left = stack.pop()
+                    stack.append(left and right)
+                case Operation.Either:
+                    right = stack.pop()
+                    left = stack.pop()
+                    stack.append(left or right)
+        return stack.pop()
+
+    def valid(self) -> bool:
+        """Check the stack discipline independently from compilation."""
+        mut height = 0
+        mut peak = 0
+        for instruction in self.code:
+            match instruction:
+                case Operation.Check(_):
+                    height += 1
+                    peak = max(peak, height)
+                case Operation.Negate:
+                    if height < 1:
+                        return false
+                case _:
+                    if height < 2:
+                        return false
+                    height -= 1
+        return height == 1 and peak == self.depth
+
+
+class Compiler:
+    tokens: list[str]
+    cursor: int64
+    stack: int64
+    peak: int64
+    output: list[Operation]
+
+    def consume(mut self, token: str) -> bool:
+        if self.cursor < self.tokens.len() and self.tokens[self.cursor] == token:
+            self.cursor += 1
+            return true
+        return false
+
+    def predicate(mut self) -> Result[None, Fault]:
+        if self.tokens.len() - self.cursor < 3:
+            return Result.Err(Fault.Filter)
+        test = try predicates.compile_test(
+            self.tokens[self.cursor],
+            self.tokens[self.cursor + 1],
+            self.tokens[self.cursor + 2],
+        )
+        self.cursor += 3
+        self.output.append(Operation.Check(test))
+        self.stack += 1
+        self.peak = max(self.peak, self.stack)
+        return Result.Ok(None)
+
+    def atom(mut self, depth: int64) -> Result[None, Fault]:
+        if self.consume("("):
+            if depth >= 32:
+                return Result.Err(Fault.Filter)
+            try self.disjunction(depth + 1)
+            if not self.consume(")"):
+                return Result.Err(Fault.Filter)
+            return Result.Ok(None)
+        return self.predicate()
+
+    def unary(mut self, depth: int64) -> Result[None, Fault]:
+        mut count = 0
+        while self.consume("NOT"):
+            count += 1
+            if count > 32:
+                return Result.Err(Fault.Filter)
+        try self.atom(depth)
+        if count % 2 == 1:
+            self.output.append(Operation.Negate)
+        return Result.Ok(None)
+
+    def conjunction(mut self, depth: int64) -> Result[None, Fault]:
+        try self.unary(depth)
+        while self.consume("AND"):
+            try self.unary(depth)
+            self.output.append(Operation.Both)
+            self.stack -= 1
+        return Result.Ok(None)
+
+    def disjunction(mut self, depth: int64) -> Result[None, Fault]:
+        try self.conjunction(depth)
+        while self.consume("OR"):
+            try self.conjunction(depth)
+            self.output.append(Operation.Either)
+            self.stack -= 1
+        return Result.Ok(None)
+
+
+def compile_filter(tokens: own list[str]) -> Result[Program, Fault]:
+    mut parser = Compiler(
+        tokens=tokens,
+        cursor=0,
+        stack=0,
+        peak=0,
+        output=[],
+    )
+    try parser.disjunction(0)
+    if parser.cursor != parser.tokens.len() or parser.stack != 1:
+        return Result.Err(Fault.Filter)
+    depth = parser.peak
+    return Result.Ok(Program(code=parser.output, depth=depth))
+
+
+public class Filters:
+    """The ALL selector is implicit. User filters are immutable until removed."""
+    programs: dict[str, Program]
+
+    public def has(self, name: str) -> bool:
+        return name == "ALL" or name in self.programs
+
+    public def accepts(self, name: str, event: Event, priority: int64, now: int64) -> bool:
+        if name == "ALL":
+            return true
+        return self.programs[name].accepts(event, priority, now)
+
+    public def create(mut self, name: str, tokens: own list[str]) -> Result[str, Fault]:
+        if self.has(name):
+            return Result.Err(Fault.Exists)
+        code = try compile_filter(tokens)
+        self.programs[name.clone()] = code
+        return faults.ok()
+
+    public def remove(mut self, name: str) -> Result[str, Fault]:
+        if name == "ALL":
+            return Result.Err(Fault.Busy)
+        if not self.has(name):
+            return Result.Err(Fault.Missing)
+        _ = self.programs.remove(name)
+        return faults.ok()
+
+    public def names(self) -> str:
+        return "FILTERS " + faults.listed(sorted(self.programs.keys()))
+
+    public def test(self, name: str, event: Event, now: int64) -> Result[str, Fault]:
+        if not self.has(name):
+            return Result.Err(Fault.Missing)
+        hit = self.accepts(name, event, event.attributes.priority, now)
+        return Result.Ok(faults.flag(hit))
+
+    public def valid(self) -> bool:
+        for name in self.programs.keys():
+            if name == "ALL" or not syntax.name(name):
+                return false
+            if not self.programs[name].valid():
+                return false
+        return true
+
+
+public def empty() -> Filters:
+    return Filters(programs={})

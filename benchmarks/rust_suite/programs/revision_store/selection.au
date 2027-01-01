@@ -1,0 +1,159 @@
+# A row tracks which prefixes of the candidate match the pattern so
+# far. For a star, a prefix can match by consuming no input or one more
+# unit after an already matching prefix. The unit is a byte for a single
+# star and a whole path segment for a double star.
+import glob
+import names
+import objects
+from glob import Atom
+from glob import Rule
+from glob import Rules
+from glob import Segment
+from objects import Tree
+from repository import Store
+
+
+def accepts(atom: Atom, byte: uint8) -> bool:
+    match atom:
+        case Atom.Literal(value):
+            return byte == value
+        case Atom.Any:
+            return true
+        case Atom.Star:
+            return true
+        case Atom.Class(item):
+            return item.matches(byte)
+
+
+class Row:
+    possible: list[bool]
+
+    def complete(self) -> bool:
+        if self.possible.is_empty():
+            return false
+        last = self.possible.len() - 1
+        return self.possible[last]
+
+    def star(mut self):
+        # Forward order propagates a match to every longer prefix.
+        for index in range(1, self.possible.len()):
+            previous = self.possible[index - 1]
+            if previous:
+                self.possible[index] = true
+
+    def consume_byte(mut self, atom: Atom, data: list[uint8]):
+        # Backward order keeps the shorter prefixes from the previous row.
+        mut position = data.len()
+        while position > 0:
+            invariant 0 <= position and position <= len(data)
+            decreases position
+            eligible = self.possible[position - 1]
+            matches = eligible and accepts(atom, data[position - 1])
+            self.possible[position] = matches
+            position -= 1
+        self.possible[0] = false
+
+    def step(mut self, atom: Atom, data: list[uint8]):
+        match atom:
+            case Atom.Star:
+                self.star()
+            case _:
+                self.consume_byte(atom, data)
+
+    def consume_segment(mut self, segment: Segment, path: list[str]):
+        mut position = path.len()
+        while position > 0:
+            invariant 0 <= position and position <= len(path)
+            decreases position
+            eligible = self.possible[position - 1]
+            mut matches = false
+            if eligible:
+                matches = match_segment(segment, path[position - 1])
+            self.possible[position] = matches
+            position -= 1
+        self.possible[0] = false
+
+    def path_step(mut self, segment: Segment, path: list[str]):
+        if segment.recursive:
+            self.star()
+        else:
+            self.consume_segment(segment, path)
+
+
+def start(length: int64) -> Row:
+    mut possible = [true]
+    for _ in range(length):
+        possible.append(false)
+    return Row(possible=possible)
+
+
+def match_segment(segment: Segment, name: str) -> bool:
+    data = name.to_bytes()
+    mut row = start(data.len())
+    for atom in segment.atoms:
+        row.step(atom, data)
+    return row.complete()
+
+
+def match_rule(rule: Rule, path: list[str]) -> bool:
+    mut row = start(path.len())
+    for segment in rule.segments:
+        row.path_step(segment, path)
+    return row.complete()
+
+
+def selected(rules: Rules, path: str) -> bool:
+    segments = path.split("/")
+    mut include = false
+    for rule in rules.patterns:
+        if match_rule(rule, segments):
+            include = rule.include
+    return include
+
+
+public def find(tree: Tree, text: str) -> Result[str, str]:
+    rules = try glob.compile(text)
+    mut matching: list[str] = []
+    for path in tree.paths():
+        if selected(rules, path):
+            matching.append(path.clone())
+    return Result.Ok(names.joined(matching))
+
+
+class Update:
+    path: str
+    blob: int64
+    changed: bool
+
+
+class Staging:
+    edits: list[Update]
+    changed: int64
+
+    def plan(mut self, store: Store, rules: Rules):
+        for path in objects.union(store.index, store.work):
+            if selected(rules, path):
+                old = store.index.find(path)
+                blob = store.work.find(path)
+                self.edits.append(
+                    Update(
+                        path=path.clone(),
+                        blob=blob,
+                        changed=old != blob,
+                    )
+                )
+
+    def apply(mut self, store: mut Store):
+        for edit in self.edits:
+            if edit.changed:
+                store.index.put(edit.path, edit.blob)
+                self.changed += 1
+            store.merge.clear(edit.path)
+
+
+public def track(store: mut Store, text: str) -> Result[str, str]:
+    rules = try glob.compile(text)
+    mut staging = Staging(edits=[], changed=0)
+    staging.plan(store, rules)
+    staging.apply(store)
+    return Result.Ok(f"tracked {staging.changed}")

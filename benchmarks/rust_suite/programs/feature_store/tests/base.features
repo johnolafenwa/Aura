@@ -1,0 +1,64 @@
+# What the tests share.
+entity user: int;
+entity item: str;
+
+source orders {
+    entity user = user_id;
+    entity item = item;
+    time at;
+    key id: int;
+    late 1h;
+    field amount: dec required;
+    field quantity: int;
+    field channel: str;
+    field gift: bool;
+}
+
+source clicks { entity user = who; time at; field page: str; field ms: int; }
+
+view spend version 1 {
+    from orders;
+    by user;
+    every 6h;
+    ttl 2d;
+    delay 1h;
+    partition 1d;
+    where channel != "test";
+    feature total = sum(amount) over 1d default 0;
+    feature n = count() over 12h;
+    feature average = mean(amount) over 1d;
+    feature low = min(amount) over 12h;
+    feature high = max(amount) over 12h;
+    feature median = percentile(quantity, 50) over 1d;
+    feature kinds = distinct(item) over 1d;
+    feature channel = last(channel) over 1d default "none";
+    feature gift = last(gift) over 1d;
+    derive share = total / (average * n) default -1;
+    derive big = high > 10 and low is not null;
+}
+
+view pages version 1 {
+    from clicks;
+    by user;
+    every 1h;
+    ttl 6h;
+    feature seen = count(page) over 3h;
+    feature different = distinct(page) over 3h;
+    feature ms = sum(ms) over 3h;
+}
+
+view popular version 1 {
+    from orders;
+    by item;
+    every 12h;
+    ttl 3d;
+    feature sold = sum(quantity) over 1d;
+    derive level = bucket(sold, 1, 3, 10);
+}
+
+service shop {
+    use spend (total, big, channel);
+    use pages;
+    use popular (level);
+    derive score = coalesce(spend.total, 0.0) + pages.seen / 2;
+}

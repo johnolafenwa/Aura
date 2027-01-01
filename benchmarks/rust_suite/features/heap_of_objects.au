@@ -1,0 +1,50 @@
+# Runs events in time order from a heap inside an object.
+import sys
+from collections import Heap
+
+
+class Event:
+    time: int64
+    kind: str
+
+
+impl Ord[Event] for Event:
+    def lt(self, other: Event) -> bool:
+        return self.time < other.time
+
+    def le(self, other: Event) -> bool:
+        return self.time <= other.time
+
+    def gt(self, other: Event) -> bool:
+        return self.time > other.time
+
+    def ge(self, other: Event) -> bool:
+        return self.time >= other.time
+
+
+class Simulation:
+    events: Heap[Event]
+    clock: int64
+    served: int64
+
+    def run(mut self, limit: int64):
+        while self.events.len() > 0 and self.served < limit:
+            event = self.events.pop()
+            self.clock = event.time
+            self.served += 1
+            self.events.push(
+                Event(
+                    time=event.time + event.time * 48271 % 997 + 1,
+                    kind=event.kind.clone(),
+                )
+            )
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut simulation = Simulation(events=Heap[Event](), clock=0, served=0)
+    for i in range(200):
+        simulation.events.push(Event(time=i * 37 % 1000 * 1000 + i, kind=f"k{i % 5}"))
+    simulation.run(n)
+    print(f"heap_of_objects n={n} clock={simulation.clock} served={simulation.served}")

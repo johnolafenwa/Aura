@@ -1,0 +1,17 @@
+# Adds, scales and compares whole Arrays.
+import sys
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    size = 4096
+    left = Array[float64].from_list([(i % 17).to_float() for i in range(size)], [size])
+    right = Array[float64].from_list([(i % 13).to_float() for i in range(size)], [size])
+    mut total = 0.0
+    mut above = 0
+    for i in range(n):
+        mixed = left * 0.5 + right * (i % 4).to_float()
+        total += mixed.sum()
+        above += mixed.greater(20.0).count()
+    print(f"array_whole_arithmetic n={n} total={total:.1f} above={above}")

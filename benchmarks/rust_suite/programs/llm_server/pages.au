@@ -1,0 +1,183 @@
+# The memory for keys and values, in pages of 16 tokens. Requests with the same
+# start share pages, and pages that nobody uses are kept for later until
+# their room is needed, SPEC.md section 9.
+from config import Config
+
+public PAGE_TOKENS: int64 = 16
+
+# The hash before the first page.
+public FIRST_HASH: uint64 = 14695981039346656037
+HASH_STEP: uint64 = 1099511628211
+
+
+public class Page:
+    # One Array for each layer, with a row for each token.
+    public keys: list[Array[float32]]
+    public values: list[Array[float32]]
+    # How many running requests hold the page.
+    holders: int64
+    # What the page holds, if it can be found: its tokens, and the hash of all
+    # tokens from the start of the request to its end.
+    is_entered: bool
+    tokens: list[int64]
+    hash: uint64
+    # Its neighbours in the line of cached pages, or -1.
+    before: int64
+    after: int64
+
+
+public class Pool:
+    public pages: list[Page]
+    free: list[int64]
+    # The pages that can be found, by hash.
+    entered: dict[uint64, int64]
+    # The line of pages that nobody holds but that can be found. The first has
+    # waited longest.
+    first: int64
+    last: int64
+    cached: int64
+
+    public spec def available(self) -> int64:
+        """How many pages can be taken."""
+        return len(self.free) + self.cached
+
+    public def cached_count(self) -> int64:
+        ensures result == self.cached
+        return self.cached
+
+    public def free_count(self) -> int64:
+        ensures result == len(self.free)
+        return len(self.free)
+
+    public def used_count(self) -> int64:
+        return len(self.pages) - len(self.free) - self.cached
+
+    public def is_held(self, id: int64) -> bool:
+        return self.pages[id].holders > 0
+
+    public def take(mut self) -> int64 | None:
+        """Takes a page for one request. A free one comes first, then the
+        cached one that has waited longest."""
+        mut id = self.first
+        if len(self.free) > 0:
+            id = self.free.pop()
+        elif self.cached > 0:
+            self.leave_line(id)
+            self.forget(id)
+        else:
+            return None
+        self.pages[id].holders = 1
+        return id
+
+    public def find(self, hash: uint64, tokens: list[int64]) -> int64:
+        """The page with these tokens at the end of this start, or -1. The hash
+        covers all tokens before the page, and the page's own are compared."""
+        match self.entered.lookup(hash):
+            case Lookup.Found(id):
+                if self.pages[id].tokens == tokens:
+                    return id
+                return -1
+            case Lookup.Missing:
+                return -1
+
+    public def hold(mut self, id: int64):
+        """Adds a holder to a page that was found."""
+        if self.pages[id].holders == 0 and self.cached > 0:
+            self.leave_line(id)
+        self.pages[id].holders += 1
+
+    public def let_go(mut self, id: int64):
+        """Removes a holder. A page without one is cached or free."""
+        self.pages[id].holders -= 1
+        if self.pages[id].holders > 0:
+            return
+        if self.pages[id].is_entered:
+            self.join_line(id)
+        else:
+            self.free.append(id)
+
+    public def enter(mut self, id: int64, hash: uint64, tokens: own list[int64]):
+        """Lets others find a full page, unless the same one can be found."""
+        if hash in self.entered:
+            return
+        self.pages[id].is_entered = true
+        self.pages[id].hash = hash
+        self.pages[id].tokens = tokens
+        self.entered[hash] = id
+
+    def forget(mut self, id: int64):
+        ensures self.cached == old(self.cached)
+        ensures len(self.free) == len(old(self.free))
+        _ = self.entered.remove(self.pages[id].hash)
+        self.pages[id].is_entered = false
+        self.pages[id].tokens = []
+
+    def join_line(mut self, id: int64):
+        ensures self.last == id
+        last = self.last
+        self.pages[id].before = last
+        self.pages[id].after = -1
+        if last >= 0:
+            self.pages[last].after = id
+        else:
+            self.first = id
+        self.last = id
+        self.cached += 1
+
+    def leave_line(mut self, id: int64):
+        requires self.cached > 0
+        ensures self.cached == old(self.cached) - 1
+        ensures len(self.free) == len(old(self.free))
+        before = self.pages[id].before
+        after = self.pages[id].after
+        if before >= 0:
+            self.pages[before].after = after
+        else:
+            self.first = after
+        if after >= 0:
+            self.pages[after].before = before
+        else:
+            self.last = before
+        self.cached -= 1
+
+
+public def new_pool(config: Config, count: int64) -> Pool:
+    """A pool with empty pages."""
+    requires count >= 1
+    mut pages = list[Page].with_capacity(count)
+    mut free = list[int64].with_capacity(count)
+    for id in range(count):
+        pages.append(
+            Page(
+                keys=empty_blocks(config),
+                values=empty_blocks(config),
+                holders=0,
+                is_entered=false,
+                tokens=[],
+                hash=0,
+                before=-1,
+                after=-1,
+            )
+        )
+        free.append(id)
+    return Pool(pages=pages, free=free, entered={}, first=-1, last=-1, cached=0)
+
+
+def empty_blocks(config: Config) -> list[Array[float32]]:
+    shape = [PAGE_TOKENS, config.kv_size()]
+    return [Array[float32].zeros(shape) for _ in range(config.layers)]
+
+
+public def pages_for(tokens: int64) -> int64:
+    """How many pages this many tokens need."""
+    requires tokens >= 0
+    ensures 0 <= result and result <= tokens
+    return (tokens - 1) // 16 + 1
+
+
+public def next_hash(before: uint64, tokens: list[int64]) -> uint64:
+    """The hash of a page, from the hash of the page before it."""
+    mut hash = before
+    for token in tokens:
+        hash = (hash ^ (token as uint64)).wrapping_mul(HASH_STEP)
+    return hash

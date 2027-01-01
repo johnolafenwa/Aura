@@ -1,0 +1,16 @@
+# Formats numbers with widths, signs and decimals.
+import sys
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut total = 0
+    mut stars = 0
+    for i in range(n):
+        value = (i * 37 % 10000).to_float() / 8.0
+        line = f"{i:>8}|{value:.2f}|{value:>12.3f}|{i:06}|{i:x}|{i:,d}"
+        total += line.byte_len()
+        if line.ends_with("5"):
+            stars += 1
+    print(f"text_format_numbers n={n} total={total} stars={stars}")

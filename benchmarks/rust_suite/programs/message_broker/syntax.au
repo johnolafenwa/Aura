@@ -1,0 +1,159 @@
+# The protocol has no escape syntax. Validate a whole token before it can
+# become a name, appear in a reply, or enter the command journal.
+from faults import Fault
+
+
+public def name_byte(byte: uint8) -> bool:
+    if 97 <= byte <= 122:
+        return true
+    if 65 <= byte <= 90:
+        return true
+    if 48 <= byte <= 57:
+        return true
+    return byte == 45 or byte == 95
+
+
+public def name(word: str) -> bool:
+    if word.byte_len() == 0 or word.byte_len() > 64:
+        return false
+    for byte in word.to_bytes():
+        if not name_byte(byte):
+            return false
+    return true
+
+
+public def literal(word: str, glob: bool) -> bool:
+    if word.byte_len() == 0 or word.byte_len() > 256:
+        return false
+    for byte in word.to_bytes():
+        if name_byte(byte) or byte == 46:
+            continue
+        if glob and (byte == 42 or byte == 63):
+            continue
+        return false
+    return true
+
+
+public def path(word: str, wildcard: bool) -> bool:
+    """A topic or a binding pattern, in dot-separated components."""
+    terms = word.split(".")
+    if terms.is_empty() or terms.len() > 16:
+        return false
+    for term in terms:
+        if wildcard and (term == "#" or term == "*"):
+            continue
+        if not name(term):
+            return false
+    return true
+
+
+public def number(text: str) -> Result[int64, Fault]:
+    """Decimal without spaces, signs, exponents or separators."""
+    if text == "":
+        return Result.Err(Fault.Syntax)
+    mut value = 0
+    for byte in text.to_bytes():
+        if byte < 48 or byte > 57:
+            return Result.Err(Fault.Syntax)
+        value = value * 10 + (byte as int64) - 48
+        if value > 1000000000:
+            return Result.Err(Fault.Syntax)
+    return Result.Ok(value)
+
+
+public def integer(text: str) -> int64:
+    """For numeric fields in replies. A negative result marks malformed data."""
+    ensures -1 <= result <= 1000000000
+    match number(text):
+        case Result.Ok(value):
+            if value >= 0 and value <= 1000000000:
+                return value
+            return -1
+        case Result.Err(_):
+            return -1
+
+
+public class Reader:
+    """A cursor over one complete command. No operation reads the next line."""
+    public words: list[str]
+    public at: int64
+
+    public def empty(self) -> bool:
+        return self.at == self.words.len()
+
+    public def finish(self) -> Result[None, Fault]:
+        if self.empty():
+            return Result.Ok(None)
+        return Result.Err(Fault.Syntax)
+
+    public def word(mut self) -> Result[str, Fault]:
+        if self.at >= self.words.len():
+            return Result.Err(Fault.Syntax)
+        item = self.words[self.at].clone()
+        self.at += 1
+        return Result.Ok(item)
+
+    public def identifier(mut self) -> Result[str, Fault]:
+        text = try self.word()
+        if not name(text):
+            return Result.Err(Fault.Syntax)
+        return Result.Ok(text)
+
+    public def topic(mut self) -> Result[str, Fault]:
+        text = try self.word()
+        if not path(text, false):
+            return Result.Err(Fault.Syntax)
+        return Result.Ok(text)
+
+    public def pattern(mut self) -> Result[str, Fault]:
+        text = try self.word()
+        if not path(text, true):
+            return Result.Err(Fault.Syntax)
+        return Result.Ok(text)
+
+    public def amount(mut self) -> Result[int64, Fault]:
+        return number(try self.word())
+
+    public def positive(mut self) -> Result[int64, Fault]:
+        value = try self.amount()
+        if value == 0:
+            return Result.Err(Fault.Syntax)
+        return Result.Ok(value)
+
+    public def bounded(mut self, low: int64, high: int64) -> Result[int64, Fault]:
+        value = try self.amount()
+        if value < low or value > high:
+            return Result.Err(Fault.Syntax)
+        return Result.Ok(value)
+
+    public def priority(mut self) -> Result[int64, Fault]:
+        return self.bounded(0, 9)
+
+    public def bit(mut self) -> Result[bool, Fault]:
+        value = try self.bounded(0, 1)
+        return Result.Ok(value == 1)
+
+    public def direction(mut self) -> Result[bool, Fault]:
+        verb = try self.word()
+        if verb == "ALLOW":
+            return Result.Ok(true)
+        if verb == "DENY":
+            return Result.Ok(false)
+        return Result.Err(Fault.Syntax)
+
+    public def tail(mut self) -> list[str]:
+        """The selector grammar takes over for the rest of a FILTER."""
+        mut rest: list[str] = []
+        while self.at < self.words.len():
+            rest.append(self.words[self.at].clone())
+            self.at += 1
+        return rest
+
+
+public def read(line: str) -> Reader:
+    return Reader(words=line.split_whitespace(), at=0)
+
+
+public def ignored(line: str) -> bool:
+    trimmed = line.trim()
+    return trimmed == "" or trimmed.starts_with(";")

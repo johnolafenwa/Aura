@@ -1,0 +1,189 @@
+# Trains a small neural network with an engine that follows single numbers: every sum,
+# product and tanh becomes a node, and slopes flow back through the nodes.
+import math
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A number from 0 to 1.
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+# How a node was made. Nodes are used many times, so they name each other by their place
+# in the graph's list.
+enum Origin:
+    Given
+    Sum(int64, int64)
+    Product(int64, int64)
+    Tanh(int64)
+
+
+class Node:
+    value: float64
+    slope: float64
+    origin: Origin
+
+
+class Graph:
+    nodes: list[Node]
+
+    def push(mut self, value: float64, origin: own Origin) -> int64:
+        self.nodes.append(Node(value=value, slope=0.0, origin=origin))
+        return self.nodes.len() - 1
+
+    def value(mut self, value: float64) -> int64:
+        return self.push(value, Origin.Given)
+
+    def sum(mut self, left: int64, right: int64) -> int64:
+        total = self.nodes[left].value + self.nodes[right].value
+        return self.push(total, Origin.Sum(left, right))
+
+    def product(mut self, left: int64, right: int64) -> int64:
+        result = self.nodes[left].value * self.nodes[right].value
+        return self.push(result, Origin.Product(left, right))
+
+    def tanh(mut self, input: int64) -> int64:
+        result = math.tanh(self.nodes[input].value)
+        return self.push(result, Origin.Tanh(input))
+
+    # Finds the slope of the last node with respect to every node before it.
+    def backward(mut self):
+        self.nodes[-1].slope = 1.0
+        for place in reversed(range(self.nodes.len())):
+            slope = self.nodes[place].slope
+            value = self.nodes[place].value
+            # A copy, because the arms cannot change other nodes while they borrow this one.
+            origin = self.nodes[place].origin
+            match origin:
+                case Origin.Given:
+                    pass
+                case Origin.Sum(left, right):
+                    self.nodes[left].slope += slope
+                    self.nodes[right].slope += slope
+                case Origin.Product(left, right):
+                    by_left = slope * self.nodes[right].value
+                    by_right = slope * self.nodes[left].value
+                    self.nodes[left].slope += by_left
+                    self.nodes[right].slope += by_right
+                case Origin.Tanh(input):
+                    self.nodes[input].slope += slope * (1.0 - value * value)
+
+
+class Neuron:
+    weights: list[int64]
+    bias: int64
+
+    def forward(self, graph: mut Graph, inputs: list[int64]) -> int64:
+        mut total = self.bias
+        for i in range(inputs.len()):
+            part = graph.product(self.weights[i], inputs[i])
+            total = graph.sum(total, part)
+        return graph.tanh(total)
+
+
+# Layers of neurons whose weights are the first nodes of the graph.
+class Network:
+    layers: list[list[Neuron]]
+
+    def forward(self, graph: mut Graph, inputs: list[int64]) -> int64:
+        mut values = inputs.copy()
+        for layer in self.layers:
+            # By number, because the compiler never ends with `for neuron in layer` here.
+            values = [layer[i].forward(graph, values) for i in range(layer.len())]
+        return values[0]
+
+
+def make_network(graph: mut Graph, sizes: list[int64], rng: mut Rng) -> Network:
+    mut layers: list[list[Neuron]] = []
+    for i in range(1, sizes.len()):
+        mut layer: list[Neuron] = []
+        for _ in range(sizes[i]):
+            weights = [
+                graph.value(rng.unit() * 2.0 - 1.0) for _input in range(sizes[i - 1])
+            ]
+            layer.append(Neuron(weights=weights, bias=graph.value(0.0)))
+        layers.append(layer)
+    return Network(layers=layers)
+
+
+class Point:
+    x: float64
+    y: float64
+    label: float64
+
+
+# Two half circles that reach into each other.
+def make_moons(count: int64, rng: mut Rng) -> list[Point]:
+    mut points: list[Point] = []
+    for i in range(count):
+        angle = rng.unit() * math.pi
+        x = math.cos(angle) + (rng.unit() - 0.5) * 0.3
+        y = math.sin(angle) + (rng.unit() - 0.5) * 0.3
+        if i % 2 == 0:
+            points.append(Point(x=x, y=y, label=0.9))
+        else:
+            points.append(Point(x=1.0 - x, y=0.5 - y, label=-0.9))
+    return points
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    hidden = to_int(sys.args()[1])
+    rounds = to_int(sys.args()[2])
+    mut rng = Rng(state=17011)
+    points = make_moons(count, rng)
+    mut graph = Graph(nodes=[])
+    network = make_network(graph, [2, hidden, hidden, 1], rng)
+    weights = graph.nodes.len()
+    mut first = 0.0
+    mut last = 0.0
+    mut right = 0
+    mut nodes = 0
+    for round in range(rounds):
+        # The mean of the squared errors.
+        mut loss = graph.value(0.0)
+        right = 0
+        for point in points:
+            inputs = [graph.value(point.x), graph.value(point.y)]
+            output = network.forward(graph, inputs)
+            label = graph.value(-point.label)
+            error = graph.sum(output, label)
+            square = graph.product(error, error)
+            loss = graph.sum(loss, square)
+            if graph.nodes[output].value * point.label > 0.0:
+                right += 1
+        share = graph.value(1.0 / count.to_float())
+        loss = graph.product(loss, share)
+        last = graph.nodes[loss].value
+        if round == 0:
+            first = last
+        graph.backward()
+        nodes += graph.nodes.len()
+        # Only the weights stay for the next round.
+        while graph.nodes.len() > weights:
+            graph.nodes.pop()
+        for i in range(weights):
+            graph.nodes[i].value -= 0.2 * graph.nodes[i].slope
+            graph.nodes[i].slope = 0.0
+    mut size = 0.0
+    for node in graph.nodes:
+        size += node.value * node.value
+    print(
+        f"scalar_autograd points={count} hidden={hidden} rounds={rounds} nodes={nodes} first={first:.6f} last={last:.6f} right={right} size={size:.5f}"
+    )

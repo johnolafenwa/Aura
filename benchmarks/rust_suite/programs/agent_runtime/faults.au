@@ -1,0 +1,59 @@
+# What can go wrong: a problem that a plan can handle, and the reasons for
+# which a run ends early.
+import io
+
+
+public class Problem:
+    """An error of an expression, a tool or a model."""
+    public kind: str
+    public detail: str
+
+    public def copied(self) -> Problem:
+        return Problem(kind=self.kind.clone(), detail=self.detail.clone())
+
+    public def text(self) -> str:
+        return f"{self.kind} {self.detail}"
+
+    public def is_io(self) -> bool:
+        """Whether the machine failed. The detail tells it from an error that a
+        scripted tool gives under the same name."""
+        return self.kind == "io" and self.detail == ""
+
+
+public enum Halt:
+    """Why a run goes no further."""
+    # It has as many records as it may have.
+    Stopped
+    # Only approvals by a person are left.
+    Waiting
+    # The log says something else than the run did.
+    Diverged(record: int64)
+    # A file could not be read or written.
+    Io
+
+
+impl From[io.Error] for Problem:
+    def from(value: own io.Error) -> Problem:
+        return io_problem()
+
+
+public def problem(kind: str, detail: str) -> Problem:
+    return Problem(kind=kind.clone(), detail=detail.clone())
+
+
+impl From[io.Error] for Halt:
+    def from(value: own io.Error) -> Halt:
+        return Halt.Io
+
+
+public def expression_problem(detail: str) -> Problem:
+    return Problem(kind="expression", detail=detail.clone())
+
+
+public def type_problem() -> Problem:
+    return expression_problem("type")
+
+
+public def io_problem() -> Problem:
+    """A failure of the machine and not of a plan. The program ends with it."""
+    return Problem(kind="io", detail="")

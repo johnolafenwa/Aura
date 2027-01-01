@@ -1,0 +1,159 @@
+# One ledger for every type of payment. The transaction checks precede
+# both postings, so rejecting a transfer cannot leave an unmatched debit.
+import faults
+import input
+from desk import Desk
+from faults import Fault
+from input import Form
+
+
+def active_owner(store: Desk, form: Form) -> Result[int64, Fault]:
+    user = try form.owner(store.users.len())
+    if not store.users[user - 1].enabled:
+        return Result.Err(faults.forbidden("disabled"))
+    return Result.Ok(user)
+
+
+def credit(store: mut Desk, form: Form) -> Result[str, Fault]:
+    user = try form.row("user", store.users.len())
+    amount = try form.bounded("amount", 1, 1000000)
+    store.post(user, "credit", amount)
+    return Result.Ok(store.balance_line(user))
+
+
+def withdraw(store: mut Desk, form: Form) -> Result[str, Fault]:
+    user = try active_owner(store, form)
+    amount = try form.bounded("amount", 1, 1000000)
+    try store.debit(user, "withdraw", amount)
+    return Result.Ok(store.balance_line(user))
+
+
+def payment(store: mut Desk, form: Form) -> Result[str, Fault]:
+    sender = try active_owner(store, form)
+    recipient = try form.row("to", store.users.len())
+    if sender == recipient:
+        return Result.Err(faults.conflict("self"))
+    if not store.users[recipient - 1].enabled:
+        return Result.Err(faults.forbidden("disabled"))
+    amount = try form.bounded("amount", 1, 1000000)
+    try store.debit(sender, "send", amount)
+    store.post(recipient, "receive", amount)
+    return Result.Ok(store.balance_line(sender))
+
+
+def redeem(store: mut Desk, form: Form) -> Result[str, Fault]:
+    user = try active_owner(store, form)
+    points = form.number("points")
+    if points == 0 or points % 10 != 0:
+        return Result.Err(faults.outside())
+    if points > store.users[user - 1].points:
+        return Result.Err(faults.conflict("points"))
+    store.users[user - 1].points -= points
+    store.post(user, "redeem", points // 10)
+    return Result.Ok(store.balance_line(user))
+
+
+def transactions(store: Desk, form: Form) -> Result[str, Fault]:
+    user = try form.owner(store.users.len())
+    mut rows: list[str] = []
+    for i, entry in enumerate(store.ledger):
+        if entry.user == user:
+            rows.append(entry.describe(i + 1))
+    return Result.Ok(input.rows(rows))
+
+
+class Totals:
+    credits: int64
+    debits: int64
+    count: int64
+
+    def include(mut self, amount: int64):
+        if amount < 0:
+            self.debits -= amount
+        else:
+            self.credits += amount
+        self.count += 1
+
+    def summary(self) -> str:
+        net = self.credits - self.debits
+        return f"in={self.credits} out={self.debits} net={net} entries={self.count}"
+
+    def row(self, day: int64) -> str:
+        return f"{day}:{self.credits}:{self.debits}:{self.count}"
+
+
+def empty_totals() -> Totals:
+    return Totals(credits=0, debits=0, count=0)
+
+
+def statement(store: Desk, form: Form) -> Result[str, Fault]:
+    user = try form.owner(store.users.len())
+    span = try input.interval(form)
+    mut totals = empty_totals()
+    for entry in store.ledger:
+        if entry.day >= span.until:
+            break
+        if entry.user == user and entry.day >= span.first:
+            totals.include(entry.amount)
+    return Result.Ok(totals.summary())
+
+
+def sales(store: Desk, form: Form) -> Result[str, Fault]:
+    span = try input.interval(form)
+    mut booked = 0
+    mut returned = 0
+    for entry in store.ledger:
+        if entry.day >= span.until:
+            break
+        if entry.day < span.first:
+            continue
+        if entry.kind == "book" or entry.kind == "extend":
+            booked -= entry.amount
+        elif entry.kind == "cancel" or entry.kind == "return":
+            returned += entry.amount
+    return Result.Ok(f"booked={booked} returned={returned} net={booked - returned}")
+
+
+def daily(store: Desk, form: Form) -> Result[str, Fault]:
+    # The day can only advance. Consecutive entries for one day form
+    # one run and a gap of idle days needs no space.
+    span = try input.interval(form)
+    mut day = -1
+    mut totals = empty_totals()
+    mut rows: list[str] = []
+    for entry in store.ledger:
+        if entry.day < span.first:
+            continue
+        if entry.day >= span.until:
+            break
+        if day != entry.day:
+            if totals.count > 0:
+                rows.append(totals.row(day))
+                totals = empty_totals()
+            day = entry.day
+        totals.include(entry.amount)
+    if totals.count > 0:
+        rows.append(totals.row(day))
+    return Result.Ok(input.rows(rows))
+
+
+public def handle(store: mut Desk, path: str, form: Form) -> Result[str, Fault]:
+    match path:
+        case "/credit":
+            return credit(store, form)
+        case "/withdraw":
+            return withdraw(store, form)
+        case "/pay":
+            return payment(store, form)
+        case "/redeem":
+            return redeem(store, form)
+        case "/ledger":
+            return transactions(store, form)
+        case "/statement":
+            return statement(store, form)
+        case "/sales":
+            return sales(store, form)
+        case "/daily":
+            return daily(store, form)
+        case _:
+            return Result.Err(faults.missing("route"))

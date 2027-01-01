@@ -1,0 +1,225 @@
+# The commands of a script that talk to a service, SPEC.md section 13.
+from arguments import Head
+from arguments import LARGEST_COUNT
+from arguments import any_number
+from arguments import check_count
+from arguments import number_word
+from arguments import split_rest
+from arguments import unescape
+from arguments import usage
+from client import answer_text
+from client import ask_next
+from client import connect
+from client import read_answer
+from client import say_hello
+from faults import Fault
+from faults import new_fault
+from files import read_file
+from files import write_file
+from frames import BATCH
+from frames import BYE
+from frames import BYE_ANSWER
+from frames import Frame
+from frames import POSITION
+from frames import POSITION_ANSWER
+from frames import ROUTE
+from frames import STATS
+from link import Link
+from requests import number_payload
+from service import Service
+
+
+class Client:
+    name: str
+    link: Link
+
+
+public class Clients:
+    """The clients that a script has connected."""
+    folder: str
+    clients: list[Client]
+
+    public def close(mut self):
+        """Closes all connections."""
+        for i in range(len(self.clients)):
+            self.clients[i].link.close()
+        self.clients = []
+
+    public def command(
+        mut self,
+        service: Service,
+        name: str,
+        words: list[str],
+        rest: str,
+    ) -> Result[list[str], Fault]:
+        """Runs a command and gives the lines to print."""
+        return match name:
+            case "route": route(service, words)
+            case "join": self.join(service, words)
+            case "open": self.open(service, words)
+            case "next": self.next(words)
+            case "position": self.position(words)
+            case "stats": self.stats(words)
+            case "bye": self.bye(words)
+            case "leave": self.leave(words)
+            case "raw": self.raw(rest)
+            case "frame": self.frame(rest)
+            case _: self.read(words)
+
+    def find(self, name: str) -> Result[int64, Fault]:
+        """The place of a client in the list."""
+        for i, client in enumerate(self.clients):
+            if client.name == name:
+                return Result.Ok(i)
+        return Result.Err(usage())
+
+    def add(mut self, service: Service, name: str, rank: int64) -> Result[int64, Fault]:
+        """Connects a new client to a rank."""
+        if rank >= len(service.ranks) or name.byte_len() == 0:
+            return Result.Err(usage())
+        if self.find(name).is_ok():
+            return Result.Err(usage())
+        link: Link = try connect(service.ranks[rank])
+        self.clients.append(Client(name=name.clone(), link=link))
+        return Result.Ok(len(self.clients) - 1)
+
+    def remove(mut self, place: int64):
+        mut client = self.clients.pop(place)
+        client.link.close()
+
+    def ask(
+        mut self,
+        place: int64,
+        kind: int64,
+        payload: list[uint8],
+    ) -> Result[Frame, Fault]:
+        """Sends a request and waits for one answer."""
+        _ = self.clients[place].link.send(kind, payload)
+        return read_answer(self.clients[place].link)
+
+    def open(mut self, service: Service, words: list[str]) -> Result[list[str], Fault]:
+        try check_count(words, 2, 2)
+        _ = try self.add(service, words[0], try any_number(words[1]))
+        return Result.Ok([])
+
+    def join(mut self, service: Service, words: list[str]) -> Result[list[str], Fault]:
+        try check_count(words, 3, 3)
+        rank = try any_number(words[1])
+        if rank >= len(service.ranks) or self.find(words[0]).is_ok():
+            return Result.Err(usage())
+        if words[0].byte_len() == 0:
+            return Result.Err(usage())
+        start = try self.start_text(words[2])
+        place = try self.add(service, words[0], rank)
+        _ = say_hello(self.clients[place].link, words[0], rank, start)
+        return self.one_answer(place)
+
+    def start_text(self, word: str) -> Result[str, Fault]:
+        """The start of a `hello` as JSON."""
+        if word == "begin" or word == "committed":
+            return Result.Ok(f"\"{word}\"")
+        data = try read_file(self.folder, word)
+        match own str.from_bytes(data):
+            case Result.Ok(text):
+                return Result.Ok(text)
+            case Result.Err(_):
+                return Result.Err(new_fault("io", word))
+
+    def one_answer(mut self, place: int64) -> Result[list[str], Fault]:
+        """The next answer as text, or `closed`."""
+        match own read_answer(self.clients[place].link):
+            case Result.Ok(frame):
+                return Result.Ok([answer_text(frame)])
+            case Result.Err(_):
+                return Result.Ok(["closed"])
+
+    def next(mut self, words: list[str]) -> Result[list[str], Fault]:
+        try check_count(words, 3, 3)
+        place = try self.find(words[0])
+        count = try number_word(words[1], 0, LARGEST_COUNT)
+        received = try any_number(words[2])
+        _ = ask_next(self.clients[place].link, count, received)
+        mut lines: list[str] = []
+        for _ in range(max(count, 1)):
+            match own read_answer(self.clients[place].link):
+                case Result.Ok(frame):
+                    lines.append(answer_text(frame))
+                    if frame.kind != BATCH:
+                        break
+                case Result.Err(_):
+                    lines.append("closed")
+                    break
+        return Result.Ok(lines)
+
+    def position(mut self, words: list[str]) -> Result[list[str], Fault]:
+        try check_count(words, 3, 3)
+        place = try self.find(words[0])
+        batch = try any_number(words[1])
+        match own self.ask(place, POSITION, number_payload(batch, 8)):
+            case Result.Ok(frame):
+                if frame.kind == POSITION_ANSWER:
+                    try write_file(self.folder, words[2], frame.payload)
+                return Result.Ok([answer_text(frame)])
+            case Result.Err(_):
+                return Result.Ok(["closed"])
+
+    def stats(mut self, words: list[str]) -> Result[list[str], Fault]:
+        try check_count(words, 1, 1)
+        place = try self.find(words[0])
+        _ = self.clients[place].link.send(STATS, [])
+        return self.one_answer(place)
+
+    def bye(mut self, words: list[str]) -> Result[list[str], Fault]:
+        try check_count(words, 2, 2)
+        place = try self.find(words[0])
+        received = try any_number(words[1])
+        match own self.ask(place, BYE, number_payload(received, 8)):
+            case Result.Ok(frame):
+                if frame.kind == BYE_ANSWER:
+                    self.remove(place)
+                return Result.Ok([answer_text(frame)])
+            case Result.Err(_):
+                return Result.Ok(["closed"])
+
+    def leave(mut self, words: list[str]) -> Result[list[str], Fault]:
+        try check_count(words, 1, 1)
+        place = try self.find(words[0])
+        self.remove(place)
+        return Result.Ok([])
+
+    def raw(mut self, rest: str) -> Result[list[str], Fault]:
+        head: Head = try split_rest(rest, 1)
+        place = try self.find(head.words[0])
+        _ = self.clients[place].link.send_bytes(try unescape(head.rest))
+        return Result.Ok([])
+
+    def frame(mut self, rest: str) -> Result[list[str], Fault]:
+        head: Head = try split_rest(rest, 2)
+        place = try self.find(head.words[0])
+        kind = try number_word(head.words[1], 0, 255)
+        _ = self.clients[place].link.send(kind, try unescape(head.rest))
+        return Result.Ok([])
+
+    def read(mut self, words: list[str]) -> Result[list[str], Fault]:
+        try check_count(words, 1, 1)
+        place = try self.find(words[0])
+        return self.one_answer(place)
+
+
+def route(service: Service, words: list[str]) -> Result[list[str], Fault]:
+    """Asks the front where a rank is."""
+    try check_count(words, 1, 1)
+    rank = try number_word(words[0], 0, LARGEST_COUNT)
+    mut link: Link = try connect(service.address)
+    _ = link.send(ROUTE, number_payload(rank, 4))
+    _ = link.send(BYE, number_payload(0, 8))
+    mut lines: list[str] = []
+    for _ in range(2):
+        frame: Frame = try read_answer(link)
+        lines.append(answer_text(frame))
+    link.close()
+    return Result.Ok(lines)
+
+
+public def new_clients(folder: str) -> Clients:
+    return Clients(folder=folder.clone(), clients=[])

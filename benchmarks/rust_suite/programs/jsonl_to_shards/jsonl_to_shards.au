@@ -1,0 +1,232 @@
+# Turns a file of JSON lines into packed token shards for training a language model.
+#
+# Each line holds one document. Low scores are dropped, the text becomes 16-bit token
+# ids, and the shards have the header that llm.c reads: 256 int32 numbers.
+import fs
+import io
+import json
+import sys
+
+SHARD_TOKENS = 200000
+HEADER_NUMBERS = 256
+MAGIC = 20240520
+END_OF_TEXT = 0
+FIRST_BYTE = 1
+FIRST_WORD = 257
+SYLLABLES = [
+    "ba",
+    "chi",
+    "do",
+    "fen",
+    "gra",
+    "hu",
+    "ist",
+    "jo",
+    "ka",
+    "lem",
+    "mo",
+    "né",
+    "or",
+    "pi",
+    "qua",
+    "ru",
+]
+SOURCES = ["web", "books", "code", "forum"]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Document:
+    id: int64
+    score: float64
+    source: str
+    text: str
+
+
+impl json.Codec for Document
+
+
+def make_word(rng: mut Rng) -> str:
+    mut word = ""
+    for _ in range(1 + rng.next() % 4):
+        word += SYLLABLES[rng.next() % 16]
+    return word
+
+
+def make_text(words: list[str], rng: mut Rng) -> str:
+    mut parts: list[str] = []
+    for i in range(20 + rng.next() % 200):
+        if i > 0:
+            parts.append("\n" if rng.next() % 25 == 0 else " ")
+        style = rng.next() % 30
+        if style == 0:
+            parts.append(make_word(rng))
+        elif style == 1:
+            parts.append(f"\"{rng.next() % 10000}\"")
+        else:
+            # Common words have low numbers.
+            parts.append(words[rng.next() % (1 + rng.next() % words.len())].clone())
+    return "".join(parts)
+
+
+def write_documents(
+    path: str,
+    count: int64,
+    words: list[str],
+    rng: mut Rng,
+) -> Result[None, io.Error]:
+    with file = try fs.create(path):
+        for id in range(count):
+            document = Document(
+                id=id,
+                score=(rng.next() % 1000).to_float() / 1000.0,
+                source=SOURCES[rng.next() % 4].clone(),
+                text=make_text(words, rng),
+            )
+            try file.write_all(json.dumps(json.encode(document)) + "\n")
+    return Result.Ok(None)
+
+
+class Tokenizer:
+    ids: dict[str, int64]
+
+    # A known word with the space before it is one token. Other text becomes bytes.
+    def encode(self, text: str, out: mut list[int64]):
+        lines = text.split("\n")
+        for number, line in enumerate(lines):
+            if number > 0:
+                out.append(FIRST_BYTE + 10)
+            for place, word in enumerate(line.split(" ")):
+                match self.ids.lookup(word):
+                    case Lookup.Found(id):
+                        out.append(id)
+                    case Lookup.Missing:
+                        if place > 0:
+                            out.append(FIRST_BYTE + 32)
+                        for byte in word.to_bytes():
+                            out.append(FIRST_BYTE + (byte as int64))
+
+
+class ShardWriter:
+    directory: str
+    tokens: list[int64]
+    shards: int64
+
+    def add(mut self, ids: list[int64]) -> Result[None, io.Error]:
+        for id in ids:
+            self.tokens.append(id)
+            if self.tokens.len() == SHARD_TOKENS:
+                try self.flush()
+        return Result.Ok(None)
+
+    def flush(mut self) -> Result[None, io.Error]:
+        if self.tokens.is_empty():
+            return Result.Ok(None)
+        mut data = list[uint8].with_capacity(HEADER_NUMBERS * 4 + self.tokens.len() * 2)
+        for number in [MAGIC, 1, self.tokens.len()]:
+            for shift in [0, 8, 16, 24]:
+                data.append((number >> shift & 255) as uint8)
+        while data.len() < HEADER_NUMBERS * 4:
+            data.append(0)
+        for token in self.tokens:
+            data.append((token & 255) as uint8)
+            data.append((token >> 8) as uint8)
+        try fs.write_bytes(shard_path(self.directory, self.shards), data)
+        self.shards += 1
+        self.tokens.clear()
+        return Result.Ok(None)
+
+
+def shard_path(directory: str, number: int64) -> str:
+    return f"{directory}/train_{number:06d}.bin"
+
+
+class Totals:
+    documents: int64
+    kept: int64
+    tokens: int64
+
+
+def convert(
+    path: str,
+    tokenizer: Tokenizer,
+    writer: mut ShardWriter,
+) -> Result[Totals, io.Error]:
+    mut totals = Totals(documents=0, kept=0, tokens=0)
+    with file = try fs.open(path):
+        while true:
+            lines = try file.read_lines(1024)
+            if lines.is_empty():
+                break
+            for line in lines:
+                totals.documents += 1
+                match json.decode_text[Document](line):
+                    case Result.Ok(document):
+                        if document.score < 0.2 or document.source == "forum" and document.score < 0.5:
+                            continue
+                        mut ids = [END_OF_TEXT]
+                        tokenizer.encode(document.text, ids)
+                        totals.kept += 1
+                        totals.tokens += ids.len()
+                        try writer.add(ids)
+                    case Result.Err(error):
+                        print(error)
+    try writer.flush()
+    return Result.Ok(totals)
+
+
+# Reads the shards back and checks each header.
+def checksum(directory: str, shards: int64) -> Result[int64, io.Error]:
+    mut sum = 0
+    for number in range(shards):
+        data = try fs.read_bytes(shard_path(directory, number))
+        count = (data[8] as int64) | (data[9] as int64) << 8 | (data[10] as int64) << 16
+        if data.len() != HEADER_NUMBERS * 4 + count * 2:
+            return Result.Err(io.Error.InvalidData)
+        for i in range(count):
+            at = HEADER_NUMBERS * 4 + i * 2
+            token = (data[at] as int64) | (data[at + 1] as int64) << 8
+            sum = (sum * 31 + token) % 1000000007
+    return Result.Ok(sum)
+
+
+def run(directory: str, count: int64) -> Result[None, io.Error]:
+    mut rng = Rng(state=301)
+    words = [make_word(rng) for _ in range(5000)]
+    mut tokenizer = Tokenizer(ids={})
+    for word in words:
+        if word not in tokenizer.ids:
+            id = FIRST_WORD + tokenizer.ids.len()
+            tokenizer.ids[word.clone()] = id
+    path = f"{directory}/documents.jsonl"
+    try write_documents(path, count, words, rng)
+    mut writer = ShardWriter(directory=directory.clone(), tokens=[], shards=0)
+    totals = try convert(path, tokenizer, writer)
+    sum = try checksum(directory, writer.shards)
+    print(
+        f"jsonl_to_shards documents={totals.documents} kept={totals.kept} tokens={totals.tokens} shards={writer.shards} checksum={sum}"
+    )
+    return Result.Ok(None)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    match run(sys.args()[0].clone(), to_int(sys.args()[1])):
+        case Result.Ok(_):
+            pass
+        case Result.Err(error):
+            print(error)

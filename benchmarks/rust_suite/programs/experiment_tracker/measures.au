@@ -1,0 +1,205 @@
+# The statistics of a metric that expressions can ask for, SPEC.md section 6.
+from binary import Cursor
+from binary import append_string
+from faults import Fault
+from units import UNIT
+
+
+public enum Statistic:
+    Count
+    Nans
+    First
+    Last
+    Low
+    High
+    Total
+    Mean
+    FirstStep
+    LastStep
+    LowStep
+    HighStep
+    Deviation
+    Median
+    Percentile
+    At
+    Tail
+    Area
+    Slope
+
+
+public class Measure:
+    """`metric.<metric>.<statistic>`. `argument` is the N of `pN`, `at(N)` and
+    `tail(N)`. `written` is the statistic as text, empty when it is left
+    out."""
+    public metric: str
+    public statistic: Statistic
+    public argument: int64
+    public written: str
+
+    public def text(self) -> str:
+        """The measure as a script writes it."""
+        if self.written == "":
+            return f"metric.{self.metric}"
+        return f"metric.{self.metric}.{self.written}"
+
+    public def copied(self) -> Measure:
+        return Measure(
+            metric=self.metric.clone(),
+            statistic=self.statistic,
+            argument=self.argument,
+            written=self.written.clone(),
+        )
+
+    public def is_summary(self) -> bool:
+        """Whether it is known without reading the points."""
+        return match self.statistic:
+            case Statistic.Count: true
+            case Statistic.Nans: true
+            case Statistic.First: true
+            case Statistic.Last: true
+            case Statistic.Low: true
+            case Statistic.High: true
+            case Statistic.Total: true
+            case Statistic.Mean: true
+            case Statistic.FirstStep: true
+            case Statistic.LastStep: true
+            case _: false
+
+
+public def takes_argument(word: str) -> bool:
+    """Whether a statistic is written with a number in parentheses."""
+    return word == "at" or word == "tail"
+
+
+def statistic_named(word: str) -> Result[Statistic, Fault]:
+    """A statistic without an argument."""
+    match word:
+        case "count":
+            return Result.Ok(Statistic.Count)
+        case "nans":
+            return Result.Ok(Statistic.Nans)
+        case "first":
+            return Result.Ok(Statistic.First)
+        case "last":
+            return Result.Ok(Statistic.Last)
+        case "min":
+            return Result.Ok(Statistic.Low)
+        case "max":
+            return Result.Ok(Statistic.High)
+        case "sum":
+            return Result.Ok(Statistic.Total)
+        case "mean":
+            return Result.Ok(Statistic.Mean)
+        case "first_step":
+            return Result.Ok(Statistic.FirstStep)
+        case "last_step":
+            return Result.Ok(Statistic.LastStep)
+        case "min_step":
+            return Result.Ok(Statistic.LowStep)
+        case "max_step":
+            return Result.Ok(Statistic.HighStep)
+        case "std":
+            return Result.Ok(Statistic.Deviation)
+        case "median":
+            return Result.Ok(Statistic.Median)
+        case "area":
+            return Result.Ok(Statistic.Area)
+        case "slope":
+            return Result.Ok(Statistic.Slope)
+        case _:
+            return Result.Err(Fault.NoField)
+
+
+def percentile_in(word: str) -> int64 | None:
+    """The N of `pN` with one to three digits, or None for any other word."""
+    digits = word.strip_prefix("p")
+    if digits is None or digits.len() < 1 or digits.len() > 3:
+        return None
+    match parse_int64(digits):
+        case Result.Ok(number):
+            if number < 0 or digits.contains("+") or digits.contains("-"):
+                return None
+            return number
+        case Result.Err(_):
+            return None
+
+
+public def last_of(metric: str) -> Measure:
+    """The measure of a metric without a statistic."""
+    return Measure(
+        metric=metric.clone(),
+        statistic=Statistic.Last,
+        argument=0,
+        written="",
+    )
+
+
+public def measure_of(metric: str, word: str) -> Result[Measure, Fault]:
+    """The measure with a statistic that has no argument in parentheses."""
+    percentile = percentile_in(word)
+    if percentile is not None:
+        if percentile > 100:
+            return Result.Err(Fault.Range)
+        return Result.Ok(
+            Measure(
+                metric=metric.clone(),
+                statistic=Statistic.Percentile,
+                argument=percentile,
+                written=word.clone(),
+            )
+        )
+    return Result.Ok(
+        Measure(
+            metric=metric.clone(),
+            statistic=try statistic_named(word),
+            argument=0,
+            written=word.clone(),
+        )
+    )
+
+
+public def measure_with(
+    metric: str,
+    word: str,
+    argument: int64,
+) -> Result[Measure, Fault]:
+    """The measure for `at(N)` or `tail(N)`."""
+    if word == "tail" and (argument < 1 or argument > UNIT):
+        return Result.Err(Fault.Range)
+    return Result.Ok(
+        Measure(
+            metric=metric.clone(),
+            statistic=Statistic.At if word == "at" else Statistic.Tail,
+            argument=argument,
+            written=f"{word}({argument})",
+        )
+    )
+
+
+# In files the statistic is a string as it is written, or `last`.
+
+
+public def append_measure(data: mut list[uint8], measure: Measure | None):
+    if measure is None:
+        append_string(data, "")
+        append_string(data, "")
+        return
+    append_string(data, measure.metric)
+    append_string(data, "last" if measure.written == "" else measure.written)
+
+
+public def read_measure(cursor: mut Cursor) -> Result[Measure | None, Fault]:
+    metric = try cursor.string()
+    written = try cursor.string()
+    if metric == "" and written == "":
+        return Result.Ok(None)
+    if not written.ends_with(")"):
+        return Result.Ok(try measure_of(metric, written))
+    parts = written.split("(")
+    if len(parts) != 2 or not takes_argument(parts[0]):
+        return Result.Err(Fault.Corrupt)
+    match parse_int64(parts[1].replace(")", "")):
+        case Result.Ok(argument):
+            return Result.Ok(try measure_with(metric, parts[0], argument))
+        case Result.Err(_):
+            return Result.Err(Fault.Corrupt)

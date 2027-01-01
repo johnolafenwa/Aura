@@ -1,0 +1,151 @@
+# A client that takes batches like a training job does: it stops in the middle,
+# goes on, and goes back to a position that it kept, SPEC.md section 14.
+import time
+from client import ask_next
+from client import connect
+from client import expect
+from client import say_hello
+from faults import Fault
+from faults import new_fault
+from frames import ADDRESS
+from frames import BATCH
+from frames import BYE
+from frames import BYE_ANSWER
+from frames import POSITION
+from frames import POSITION_ANSWER
+from frames import ROUTE
+from frames import STATS
+from frames import STATS_ANSWER
+from frames import WELCOME
+from json_input import Fields
+from json_input import parse_object
+from link import Link
+from payloads import batch_number
+from requests import number_payload
+
+# How many batches are on their way at once.
+AHEAD = 4
+
+
+public class Taken:
+    """What a client got from its rank."""
+    # The payloads of all batches, each once.
+    public batches: list[list[uint8]]
+    public position: list[uint8]
+    public stats: list[uint8]
+    # The wait for each batch in microseconds.
+    public waits: list[int64]
+
+
+class Trainer:
+    address: str
+    rank: int64
+    taken: Taken
+
+    def join(self, start: str) -> Result[Link, Fault]:
+        """Connects to the rank with a start that is JSON."""
+        mut link: Link = try connect(self.address)
+        _ = say_hello(link, f"trainer-{self.rank}", self.rank, start)
+        _ = try expect(link, WELCOME)
+        return Result.Ok(link)
+
+    def take(
+        mut self,
+        link: mut Link,
+        first: int64,
+        end: int64,
+        is_timed: bool,
+    ) -> Result[None, Fault]:
+        """Takes the batches from `first` up to `end`. The last request says
+        that the client is done with all but the last few."""
+        mut asked = min(first + AHEAD, end)
+        if asked > first:
+            _ = ask_next(link, asked - first, first)
+        for number in range(first, end):
+            started = time.monotonic()
+            payload = try expect(link, BATCH)
+            if is_timed:
+                self.taken.waits.append(microseconds(time.monotonic() - started))
+            try self.keep(number, payload)
+            if asked < end:
+                asked += 1
+                _ = ask_next(link, 1, number + 1)
+        return Result.Ok(None)
+
+    def keep(mut self, number: int64, payload: own list[uint8]) -> Result[None, Fault]:
+        """Keeps a new batch. One that came before must be equal."""
+        if batch_number(payload) != number or number > len(self.taken.batches):
+            return Result.Err(new_fault("answer", f"batch {number} has another number"))
+        if number == len(self.taken.batches):
+            self.taken.batches.append(payload)
+        elif self.taken.batches[number] != payload:
+            return Result.Err(new_fault("answer", f"batch {number} has changed"))
+        return Result.Ok(None)
+
+    def first_half(mut self, half: int64) -> Result[None, Fault]:
+        """Takes the first batches and leaves without a word."""
+        mut link = try self.join("\"begin\"")
+        try self.take(link, 0, half + 1, true)
+        _ = link.send(POSITION, number_payload(half, 8))
+        self.taken.position = try expect(link, POSITION_ANSWER)
+        link.close()
+        return Result.Ok(None)
+
+    def second_half(mut self, count: int64) -> Result[None, Fault]:
+        """Goes on from what the server knows to be done."""
+        mut link: Link = try connect(self.address)
+        _ = say_hello(link, f"trainer-{self.rank}", self.rank, "\"committed\"")
+        first = try welcome_batch(try expect(link, WELCOME))
+        try self.take(link, first, count, true)
+        _ = link.send(STATS, [])
+        self.taken.stats = try expect(link, STATS_ANSWER)
+        return leave(link, count)
+
+    def again(mut self, first: int64, end: int64) -> Result[None, Fault]:
+        """Goes back to the position that was kept."""
+        text = str.from_bytes(self.taken.position).unwrap_or("")
+        mut link = try self.join(text)
+        try self.take(link, first, end, false)
+        return leave(link, end)
+
+
+def microseconds(wait: Duration) -> int64:
+    return (wait.to_ms() * 1000.0) as int64
+
+
+def welcome_batch(payload: list[uint8]) -> Result[int64, Fault]:
+    """The first batch that a `welcome` promises."""
+    match own parse_object(payload):
+        case Result.Ok(found):
+            mut fields: Fields = found
+            return Result.Ok(fields.whole("batch").unwrap_or(-1))
+        case Result.Err(_):
+            return Result.Err(new_fault("answer", "welcome"))
+
+
+def leave(link: mut Link, received: int64) -> Result[None, Fault]:
+    """Says `bye` and closes the connection."""
+    _ = link.send(BYE, number_payload(received, 8))
+    _ = try expect(link, BYE_ANSWER)
+    link.close()
+    return Result.Ok(None)
+
+
+def find_rank(front: str, rank: int64) -> Result[str, Fault]:
+    """Asks the front where a rank is."""
+    mut link: Link = try connect(front)
+    _ = link.send(ROUTE, number_payload(rank, 4))
+    address = try expect(link, ADDRESS)
+    try leave(link, 0)
+    return Result.Ok(str.from_bytes(address).unwrap_or(""))
+
+
+public def train(front: own str, rank: int64, count: int64) -> Result[Taken, Fault]:
+    """Takes `count` batches of a rank."""
+    taken = Taken(batches=[], position=[], stats=[], waits=[])
+    mut trainer = Trainer(address=try find_rank(front, rank), rank=rank, taken=taken)
+    half = count // 2
+    try trainer.first_half(half)
+    try trainer.second_half(count)
+    try trainer.again(half, min(half + count // 8 + 1, count))
+    return Result.Ok(trainer.taken)

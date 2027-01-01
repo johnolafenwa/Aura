@@ -1,0 +1,262 @@
+# Reads JSON strictly and tells where a text stops being valid, SPEC.md
+# section 2. The builtin parser counts places in characters and keeps the
+# second of two equal keys, so the application has its own.
+import math
+from letters import digits_end
+from letters import is_digit
+from letters import is_space
+from letters import text_of
+from values import Entry
+from values import Value
+from values import object
+from values import rounded
+
+MOST_DEPTH = 32
+
+
+class Reader:
+    """A position in the bytes of a text. A failure is a byte offset."""
+    data: list[uint8]
+    at: int64
+    invariant 0 <= self.at and self.at <= len(self.data)
+
+    public def fail[T](self) -> Result[T, int64]:
+        """The text ends too early, or its next byte does not fit."""
+        return Result.Err(self.at)
+
+    public def is_next(self, byte: uint8) -> bool:
+        ensures not result or self.at < len(self.data)
+        return self.at < len(self.data) and self.data[self.at] == byte
+
+    public def skip_space(mut self):
+        while self.at < len(self.data) and is_space(self.data[self.at]):
+            invariant 0 <= self.at and self.at <= len(self.data)
+            decreases len(self.data) - self.at
+            self.at += 1
+
+    public def accept(mut self, byte: uint8) -> bool:
+        """Moves past a byte if it is next."""
+        if not self.is_next(byte):
+            return false
+        self.at += 1
+        return true
+
+    public def expect(mut self, byte: uint8) -> Result[None, int64]:
+        if self.accept(byte):
+            return Result.Ok(None)
+        return self.fail()
+
+    public def read_value(mut self, depth: int64) -> Result[Value, int64]:
+        self.skip_space()
+        if self.at >= len(self.data):
+            return self.fail()
+        byte = self.data[self.at]
+        match byte:
+            case 123:
+                return self.read_object(depth)
+            case 91:
+                return self.read_list(depth)
+            case 34:
+                return Result.Ok(Value.Text(try self.read_text()))
+            case 116:
+                return self.read_word(b"true", Value.Bool(true))
+            case 102:
+                return self.read_word(b"false", Value.Bool(false))
+            case 110:
+                return self.read_word(b"null", Value.Null)
+            case _:
+                if byte == 45 or is_digit(byte):
+                    return self.read_number()
+                return self.fail()
+
+    public def read_word(
+        mut self,
+        word: list[uint8],
+        value: own Value,
+    ) -> Result[Value, int64]:
+        for i in range(len(word)):
+            if self.at + i >= len(self.data) or self.data[self.at + i] != word[i]:
+                return self.fail()
+        self.at = min(self.at + len(word), len(self.data))
+        return Result.Ok(value)
+
+    public def read_digits(mut self) -> Result[None, int64]:
+        """One or more digits."""
+        end = digits_end(self.data, self.at)
+        if end == self.at:
+            return self.fail()
+        self.at = end
+        return Result.Ok(None)
+
+    public def read_number(mut self) -> Result[Value, int64]:
+        start = self.at
+        mut is_float = false
+        _ = self.accept(45)
+        if not self.accept(48):
+            try self.read_digits()
+        if self.accept(46):
+            is_float = true
+            try self.read_digits()
+        if self.accept(101) or self.accept(69):
+            is_float = true
+            if not self.accept(43):
+                _ = self.accept(45)
+            try self.read_digits()
+        if start > self.at:
+            return self.fail()
+        text = text_of(self.data[start:self.at])
+        if is_float:
+            number = rounded(parse_float64(text).unwrap_or(math.inf))
+            if number is None:
+                return Result.Err(start)
+            return Result.Ok(Value.Float(number))
+        match parse_int64(text):
+            case Result.Ok(whole):
+                return Result.Ok(Value.Int(whole))
+            case Result.Err(_):
+                return Result.Err(start)
+
+    public def read_text(mut self) -> Result[str, int64]:
+        """The text that starts at a quote."""
+        try self.expect(34)
+        mut bytes: list[uint8] = []
+        while self.at < len(self.data):
+            invariant 0 <= self.at and self.at <= len(self.data)
+            byte = self.data[self.at]
+            if byte == 34:
+                self.at += 1
+                return Result.Ok(text_of(bytes))
+            if byte < 32:
+                return self.fail()
+            if byte == 92:
+                try self.read_escape(bytes)
+            else:
+                bytes.append(byte)
+                self.at += 1
+        return self.fail()
+
+    public def read_escape(mut self, bytes: mut list[uint8]) -> Result[None, int64]:
+        """What a backslash and the bytes after it stand for."""
+        start = self.at
+        if start + 1 >= len(self.data):
+            return Result.Err(len(self.data))
+        byte = self.data[start + 1]
+        match own byte:
+            case 34 | 47 | 92:
+                bytes.append(byte)
+            case 98:
+                bytes.append(8)
+            case 102:
+                bytes.append(12)
+            case 110:
+                bytes.append(10)
+            case 114:
+                bytes.append(13)
+            case 116:
+                bytes.append(9)
+            case 117:
+                return self.read_unicode(bytes, start)
+            case _:
+                return Result.Err(start)
+        self.at = start + 2
+        return Result.Ok(None)
+
+    public def read_unicode(
+        mut self,
+        bytes: mut list[uint8],
+        start: int64,
+    ) -> Result[None, int64]:
+        """`\\uXXXX`, or two of them that make one character."""
+        mut code = try self.read_unit(start)
+        if code >= 0xDC00 and code < 0xE000:
+            return Result.Err(start)
+        if code >= 0xD800 and code < 0xDC00:
+            size = len(self.data)
+            if self.at >= size:
+                return self.fail()
+            if self.data[self.at] != 92:
+                return Result.Err(start)
+            if self.at + 1 >= size:
+                return Result.Err(size)
+            if self.data[self.at + 1] != 117:
+                return Result.Err(start)
+            low = try self.read_unit(start)
+            if low < 0xDC00 or low >= 0xE000:
+                return Result.Err(start)
+            code = 0x10000 + (code - 0xD800) * 1024 + (low - 0xDC00)
+        bytes.extend(chr(code).to_bytes())
+        return Result.Ok(None)
+
+    public def read_unit(mut self, start: int64) -> Result[int64, int64]:
+        """The number in `\\uXXXX`. `start` is where the character starts."""
+        mut code = 0
+        for i in range(self.at + 2, self.at + 6):
+            if i >= len(self.data):
+                return Result.Err(len(self.data))
+            digit = hex_digit(self.data[i])
+            if digit is None:
+                return Result.Err(start)
+            code = code * 16 + digit
+        self.at = min(self.at + 6, len(self.data))
+        return Result.Ok(code)
+
+    public def read_list(mut self, depth: int64) -> Result[Value, int64]:
+        if depth >= MOST_DEPTH:
+            return self.fail()
+        try self.expect(91)
+        mut items: list[Value] = []
+        self.skip_space()
+        if self.accept(93):
+            return Result.Ok(Value.List(items))
+        while true:
+            invariant 0 <= self.at and self.at <= len(self.data)
+            items.append(try self.read_value(depth + 1))
+            self.skip_space()
+            if self.accept(93):
+                return Result.Ok(Value.List(items))
+            try self.expect(44)
+
+    public def read_object(mut self, depth: int64) -> Result[Value, int64]:
+        if depth >= MOST_DEPTH:
+            return self.fail()
+        try self.expect(123)
+        mut entries: list[Entry] = []
+        mut names: set[str] = {}
+        self.skip_space()
+        if self.accept(125):
+            return Result.Ok(Value.Object(entries))
+        while true:
+            invariant 0 <= self.at and self.at <= len(self.data)
+            self.skip_space()
+            start = self.at
+            name = try self.read_text()
+            if name in names:
+                return Result.Err(start)
+            names.add(name.clone())
+            self.skip_space()
+            try self.expect(58)
+            entries.append(Entry(name=name, value=try self.read_value(depth + 1)))
+            self.skip_space()
+            if self.accept(125):
+                return Result.Ok(object(entries))
+            try self.expect(44)
+
+
+def hex_digit(byte: uint8) -> int64 | None:
+    if is_digit(byte):
+        return (byte as int64) - 48
+    if byte >= 97 and byte <= 102:
+        return (byte as int64) - 87
+    if byte >= 65 and byte <= 70:
+        return (byte as int64) - 55
+    return None
+
+
+public def read_json(text: str) -> Result[Value, int64]:
+    """The value of a whole text, or the offset of the byte that is wrong."""
+    mut reader = Reader(data=text.to_bytes(), at=0)
+    value = try reader.read_value(0)
+    reader.skip_space()
+    if reader.at < len(reader.data):
+        return reader.fail()
+    return Result.Ok(value)

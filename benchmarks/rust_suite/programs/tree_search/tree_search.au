@@ -1,0 +1,221 @@
+# Plays Connect Four with Monte Carlo tree search and finds how much a longer search helps.
+#
+# Each move grows a tree from the board. A round walks down the tree to the most
+# promising move, adds one new board, plays from there at random to the end and
+# counts the result on the way back up. One player gets four times the rounds of the other.
+import math
+import sys
+
+COLUMNS = 7
+ROWS = 6
+EXPLORE = 1.4
+DIRECTIONS = [(0, 1), (1, 0), (1, 1), (1, -1)]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Board:
+    # 0 for empty, or the player, row by row from the bottom.
+    cells: list[int64]
+    heights: list[int64]
+    # Who moves next, 1 or 2.
+    player: int64
+    # 0 while there is none.
+    winner: int64
+
+    def copy(self) -> Board:
+        return Board(
+            cells=self.cells.copy(),
+            heights=self.heights.copy(),
+            player=self.player,
+            winner=self.winner,
+        )
+
+    # The columns with room, or none once the game is won.
+    def moves(self) -> list[int64]:
+        if self.winner != 0:
+            return []
+        return [column for column in range(COLUMNS) if self.heights[column] < ROWS]
+
+    # How many of the player's pieces are in line from a cell, without that cell.
+    def run(self, row: int64, column: int64, up: int64, right: int64) -> int64:
+        mut count = 0
+        mut r = row + up
+        mut c = column + right
+        while r >= 0 and r < ROWS and c >= 0 and c < COLUMNS:
+            if self.cells[r * COLUMNS + c] != self.player:
+                break
+            count += 1
+            r += up
+            c += right
+        return count
+
+    def drop(mut self, column: int64):
+        row = self.heights[column]
+        self.cells[row * COLUMNS + column] = self.player
+        self.heights[column] += 1
+        for up, right in DIRECTIONS:
+            if self.run(row, column, up, right) + self.run(
+                row,
+                column,
+                -up,
+                -right,
+            ) >= 3:
+                self.winner = self.player
+        self.player = 3 - self.player
+
+
+def new_board() -> Board:
+    return Board(
+        cells=[0] * (ROWS * COLUMNS),
+        heights=[0] * COLUMNS,
+        player=1,
+        winner=0,
+    )
+
+
+class Node:
+    # The column that led here and the player who chose it.
+    column: int64
+    player: int64
+    parent: int64
+    children: list[int64]
+    untried: list[int64]
+    visits: int64
+    # 2 for each win of that player and 1 for each draw.
+    points: int64
+
+
+def new_node(board: Board, column: int64, parent: int64) -> Node:
+    return Node(
+        column=column,
+        player=3 - board.player,
+        parent=parent,
+        children=[],
+        untried=board.moves(),
+        visits=0,
+        points=0,
+    )
+
+
+# The child with the best mix of a high score and few visits.
+def best_child(nodes: list[Node], at: int64) -> int64:
+    spread = math.log(nodes[at].visits.to_float())
+    mut best = -1
+    mut best_value = -1.0
+    for child in nodes[at].children:
+        visits = nodes[child].visits.to_float()
+        score = nodes[child].points.to_float() / (2.0 * visits)
+        value = score + EXPLORE * math.sqrt(spread / visits)
+        if value > best_value:
+            best = child
+            best_value = value
+    return best
+
+
+# Plays to the end at random.
+def play_out(board: mut Board, rng: mut Rng):
+    mut moves = board.moves()
+    while moves.len() > 0:
+        board.drop(moves[rng.next() % moves.len()])
+        moves = board.moves()
+
+
+class Choice:
+    column: int64
+    visits: int64
+    points: int64
+    nodes: int64
+    depth: int64
+
+
+def search(start: Board, rounds: int64, rng: mut Rng) -> Choice:
+    mut nodes = [new_node(start, -1, -1)]
+    mut deepest = 0
+    for _ in range(rounds):
+        mut board = start.copy()
+        mut at = 0
+        mut depth = 0
+        while nodes[at].untried.is_empty() and nodes[at].children.len() > 0:
+            at = best_child(nodes, at)
+            board.drop(nodes[at].column)
+            depth += 1
+        if nodes[at].untried.len() > 0:
+            pick = rng.next() % nodes[at].untried.len()
+            column = nodes[at].untried.pop(pick)
+            board.drop(column)
+            child = nodes.len()
+            nodes.append(new_node(board, column, at))
+            nodes[at].children.append(child)
+            at = child
+            depth += 1
+        deepest = max(deepest, depth)
+        play_out(board, rng)
+        while at >= 0:
+            nodes[at].visits += 1
+            if board.winner == nodes[at].player:
+                nodes[at].points += 2
+            elif board.winner == 0:
+                nodes[at].points += 1
+            at = nodes[at].parent
+    mut best = nodes[0].children[0]
+    for child in nodes[0].children:
+        if nodes[child].visits > nodes[best].visits:
+            best = child
+    return Choice(
+        column=nodes[best].column,
+        visits=nodes[best].visits,
+        points=nodes[best].points,
+        nodes=nodes.len(),
+        depth=deepest,
+    )
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    games = to_int(sys.args()[0])
+    rounds = to_int(sys.args()[1])
+    mut rng = Rng(state=409)
+    mut results = [0, 0, 0]
+    mut moves = 0
+    mut nodes = 0
+    mut deepest = 0
+    mut checksum = 0
+    for game in range(games):
+        mut board = new_board()
+        # Four random moves make the games differ. They can't end a game.
+        for _ in range(4):
+            board.drop(rng.next() % COLUMNS)
+        strong = 1 + game % 2
+        while board.moves().len() > 0:
+            budget = rounds if board.player == strong else rounds // 4
+            choice = search(board, budget, rng)
+            board.drop(choice.column)
+            moves += 1
+            nodes += choice.nodes
+            deepest = max(deepest, choice.depth)
+            for value in [choice.column, choice.visits, choice.points]:
+                checksum = (checksum * 31 + value) % 1000000007
+        if board.winner == strong:
+            results[0] += 1
+        elif board.winner == 0:
+            results[1] += 1
+        else:
+            results[2] += 1
+    print(
+        f"tree_search games={games} rounds={rounds} long_wins={results[0]} draws={results[1]} short_wins={results[2]} moves={moves} nodes={nodes} deepest={deepest} checksum={checksum}"
+    )

@@ -1,0 +1,55 @@
+# The factory compiles a pattern once. Each search uses a new match
+# table, with no observable last-match state on the receiver.
+import matching
+import pattern
+import values
+from heap import Heap
+from values import Exit, Value
+
+
+public def construct(storage: mut Heap, args: list[Value]) -> Result[Value, Exit]:
+    try values.arity(args, 1, 2)
+    source = storage.text(args[0])
+    flags = storage.text_arg(args, 1, "")
+    match own pattern.compile(source, flags):
+        case Result.Ok(compiled):
+            return Result.Ok(storage.register(compiled))
+        case Result.Err(code):
+            return Result.Err(Exit.Fault(code))
+
+
+def capture(storage: mut Heap, text: str, hit: matching.Hit) -> Value:
+    if not hit.found():
+        return Value.Null
+    id = storage.object()
+    matched = hit.text(text)
+    storage.objects[id].put("match", Value.Text(matched))
+    storage.objects[id].put("index", Value.Number(hit.start))
+    storage.objects[id].put("end", Value.Number(hit.end))
+    return Value.Object(id)
+
+
+def collect(storage: mut Heap, text: str, matches: matching.Matches) -> Value:
+    mut entries: list[Value] = []
+    for part in matches.all(text):
+        entries.append(Value.Text(part.clone()))
+    return storage.array(entries)
+
+
+public def method(
+    storage: mut Heap,
+    index: int64,
+    name: str,
+    args: list[Value],
+) -> Result[Value, Exit]:
+    if name != "test" and name != "exec" and name != "findAll":
+        return Result.Err(Exit.Fault("type"))
+    try values.arity(args, 1, 1)
+    text = storage.text(args[0])
+    matches = matching.search(storage.patterns[index], text)
+    if name == "test":
+        return Result.Ok(Value.Flag(matches.test()))
+    if name == "exec":
+        hit = matches.first(0)
+        return Result.Ok(capture(storage, text, hit))
+    return Result.Ok(collect(storage, text, matches))

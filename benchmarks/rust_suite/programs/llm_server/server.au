@@ -1,0 +1,199 @@
+# The HTTP server. One loop does everything: it takes new connections, reads
+# requests, runs a step of the engine and writes what the step gave.
+#
+# An Aura stream stays with the task that opened it, so the loop reads from all
+# connections by turns and never waits long for one.
+import io
+import net
+import sync
+import time
+import wire
+from app import App
+from app import Delivery
+from app import Output
+from app import Reply
+from wire import HttpRequest
+from wire import Parsed
+
+READ_SIZE: int32 = 65536
+IDLE_WAIT = 20ms
+READ_WAIT = 1ms // 10
+WRITE_LIMIT = 10s
+SILENCE_LIMIT = 10s
+
+
+class Connection:
+    stream: net.TcpStream
+    # What the client sent so far, until its request is complete.
+    data: list[uint8]
+    # The number of the request, or 0 before it is complete.
+    number: int64
+    # When the client sent something last.
+    heard: Duration
+    is_closed: bool
+
+    def write(mut self, text: str):
+        """Sends text. A client that is gone or does not read is dropped."""
+        if self.stream.write_all(text, timeout=WRITE_LIMIT).is_err():
+            self.close()
+
+    def finish(mut self, text: str):
+        """Sends the last text and closes the connection."""
+        self.write(text)
+        self.close()
+
+    def close(mut self):
+        if not self.is_closed:
+            self.stream.close()
+            self.is_closed = true
+
+    def receive(mut self):
+        """Reads what has arrived."""
+        match own self.stream.read_bytes(READ_SIZE, timeout=READ_WAIT):
+            case Result.Ok(found):
+                match own found:
+                    case list[uint8] as data:
+                        self.data.extend(data)
+                        self.heard = time.monotonic()
+                    case None:
+                        self.close()
+            case Result.Err(error):
+                self.check_silence(error)
+
+    def check_silence(mut self, error: io.Error):
+        match error:
+            case io.Error.TimedOut:
+                if time.monotonic() - self.heard > SILENCE_LIMIT:
+                    self.close()
+            case _:
+                self.close()
+
+
+class Server:
+    app: App
+    connections: list[Connection]
+    started: Duration
+
+    def now(self) -> int64:
+        """Milliseconds since the start."""
+        return (time.monotonic() - self.started).to_ms() as int64
+
+    def is_idle(self) -> bool:
+        return self.connections.is_empty() and not self.app.engine.has_work()
+
+    def accept(mut self, listener: net.TcpListener):
+        """Takes the connections that wait. An idle server waits for one."""
+        mut wait = IDLE_WAIT if self.is_idle() else 0ms
+        while true:
+            match own listener.accept(timeout=wait):
+                case Result.Ok(stream):
+                    self.connections.append(
+                        Connection(
+                            stream=stream,
+                            data=[],
+                            number=0,
+                            heard=time.monotonic(),
+                            is_closed=false,
+                        )
+                    )
+                    wait = 0ms
+                case Result.Err(_):
+                    return
+
+    def read_requests(mut self):
+        now = self.now()
+        for connection in mut self.connections:
+            if connection.number == 0:
+                connection.receive()
+                take_request(connection, self.app, now)
+
+    def deliver(mut self, deliveries: list[Delivery]):
+        """Writes what a step gave, each to its connection."""
+        for delivery in deliveries:
+            for connection in mut self.connections:
+                if connection.number == delivery.number:
+                    send(connection, delivery.output)
+                    if connection.is_closed and not is_last(delivery.output):
+                        _ = self.app.cancel(delivery.number)
+                    break
+
+    def drop_closed(mut self):
+        mut i = 0
+        while i < len(self.connections):
+            invariant i >= 0
+            if self.connections[i].is_closed:
+                _ = self.connections.pop(i)
+            else:
+                i += 1
+
+
+def take_request(connection: mut Connection, app: mut App, now: int64):
+    """Handles the request of a connection, if it is complete."""
+    if connection.is_closed:
+        return
+    match own wire.parse_request(connection.data):
+        case Parsed.Incomplete:
+            pass
+        case Parsed.Refused(problem):
+            _ = app.next_number()
+            connection.finish(wire.answer_text(app.refuse(problem)))
+        case Parsed.Complete(request):
+            answer_request(connection, app, request, now)
+
+
+def answer_request(
+    connection: mut Connection,
+    app: mut App,
+    request: HttpRequest,
+    now: int64,
+):
+    connection.data = []
+    number = app.next_number()
+    connection.number = number
+    match app.handle(number, request.method, request.target, request.body, now):
+        case Reply.Now(answer):
+            connection.finish(wire.answer_text(answer))
+        case Reply.Later(is_streamed):
+            if is_streamed:
+                connection.write(wire.STREAM_HEAD)
+                if connection.is_closed:
+                    _ = app.cancel(number)
+
+
+def send(connection: mut Connection, output: Output):
+    match output:
+        case Output.Whole(answer):
+            connection.finish(wire.answer_text(answer))
+        case Output.Events(texts, is_last):
+            piece = wire.chunk("".join(texts))
+            if is_last:
+                connection.finish(piece + wire.LAST_CHUNK)
+            else:
+                connection.write(piece)
+
+
+def is_last(output: Output) -> bool:
+    return match output:
+        case Output.Whole(_): true
+        case Output.Events(_, is_end): is_end
+
+
+public def serve(
+    app: own App,
+    address: str,
+    addresses: Queue[str],
+    stop: sync.AtomicBool,
+) -> Result[None, io.Error]:
+    """Serves until `stop` is set. The real address goes to `addresses`."""
+    with listener = try net.listen(address):
+        _ = addresses.put(try listener.local_addr())
+        mut server = Server(app=app, connections=[], started=time.monotonic())
+        while not stop.load():
+            server.accept(listener)
+            server.read_requests()
+            if server.app.engine.has_work():
+                now = server.now()
+                deliveries = server.app.step(now)
+                server.deliver(deliveries)
+            server.drop_closed()
+    return Result.Ok(None)

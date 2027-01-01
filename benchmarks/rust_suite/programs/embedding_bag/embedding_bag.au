@@ -1,0 +1,126 @@
+# Turns what each person watched, searched and bought into one vector, as recommenders
+# do: it gathers a row for every id and takes a weighted sum, a mean or a maximum.
+import math
+import sys
+import time
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A number from 0 to 1.
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+# Numbers between -scale / 2 and scale / 2.
+def random_array(shape: list[int64], scale: float64, rng: mut Rng) -> Array[float32]:
+    mut count = 1
+    for size in shape:
+        count *= size
+    mut values = list[float32].with_capacity(count)
+    for _ in range(count):
+        values.append(((rng.unit() - 0.5) * scale) as float32)
+    return Array[float32].from_list(values, shape)
+
+
+enum Mode:
+    WeightedSum
+    Mean
+    Largest
+
+
+# One list of ids for each person, all in one row. Person i has the ids from
+# starts[i] to starts[i + 1]. Some people have none.
+class Bags:
+    ids: list[int64]
+    weights: list[float32]
+    starts: list[int64]
+
+
+# Low ids are popular.
+def make_bags(count: int64, rows: int64, longest: int64, rng: mut Rng) -> Bags:
+    mut bags = Bags(ids=[], weights=[], starts=[0])
+    for _ in range(count):
+        for _place in range(rng.next() % (longest + 1)):
+            limit = 1 + rng.next() % rows
+            bags.ids.append(rng.next() % limit)
+            bags.weights.append((0.25 + rng.unit()) as float32)
+        bags.starts.append(bags.ids.len())
+    return bags
+
+
+# One row for each bag.
+def embed(table: Array[float32], bags: Bags, mode: Mode) -> Array[float32]:
+    size = table.shape()[1]
+    count = bags.starts.len() - 1
+    mut result = Array[float32].zeros([count, size])
+    for bag in range(count):
+        first = bags.starts[bag]
+        last = bags.starts[bag + 1]
+        if first == last:
+            continue
+        match mode:
+            case Mode.WeightedSum:
+                for place in range(first, last):
+                    id = bags.ids[place]
+                    weight = bags.weights[place]
+                    for column in range(size):
+                        result[bag, column] += weight * table[id, column]
+            case Mode.Mean:
+                for place in range(first, last):
+                    id = bags.ids[place]
+                    for column in range(size):
+                        result[bag, column] += table[id, column]
+                share = (1.0 / (last - first).to_float()) as float32
+                for column in range(size):
+                    result[bag, column] *= share
+            case Mode.Largest:
+                for column in range(size):
+                    result[bag, column] = table[bags.ids[first], column]
+                for place in range(first + 1, last):
+                    id = bags.ids[place]
+                    for column in range(size):
+                        value = table[id, column]
+                        if value > result[bag, column]:
+                            result[bag, column] = value
+    return result
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    rows = to_int(sys.args()[0])
+    size = to_int(sys.args()[1])
+    people = to_int(sys.args()[2])
+    mut rng = Rng(state=9241)
+    watched = random_array([rows, size], 1.0, rng)
+    searched = random_array([rows, size], 2.0, rng)
+    bought = random_array([rows, size], 1.0, rng)
+    watched_bags = make_bags(people, rows, 60, rng)
+    searched_bags = make_bags(people, rows, 25, rng)
+    bought_bags = make_bags(people, rows, 8, rng)
+    offers = random_array([people, size], 2.0, rng)
+    started = time.monotonic()
+    by_watched = embed(watched, watched_bags, Mode.WeightedSum)
+    by_searched = embed(searched, searched_bags, Mode.Mean)
+    by_bought = embed(bought, bought_bags, Mode.Largest)
+    taste = by_watched + by_searched + by_bought
+    # How well each person's offer fits.
+    scores = (taste * offers).fast_sum(1)
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    ids = watched_bags.ids.len() + searched_bags.ids.len() + bought_bags.ids.len()
+    print(
+        f"embedding_bag rows={rows} size={size} ids={ids} length={math.sqrt((taste * taste).mean()):.5f} score={scores.mean():.4f} best={scores.max() as float64:.3f}"
+    )

@@ -1,0 +1,104 @@
+# Watches requests in a sliding window of time: the slowest one, the one in the middle,
+# and who sends too many.
+import sys
+from collections import Deque
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+copy class Request:
+    time: int64
+    user: int64
+    took: int64
+
+
+class Window:
+    span: int64
+    requests: Deque[Request]
+    # Requests that are slower than every later one.
+    slowest: Deque[Request]
+    total: int64
+
+    def add(mut self, request: Request):
+        while true:
+            match self.slowest.back():
+                case Lookup.Found(last) if last.took <= request.took:
+                    pass
+                case _:
+                    break
+            _ = self.slowest.pop_back()
+        self.slowest.push_back(request)
+        self.requests.push_back(request)
+        self.total += request.took
+        start = request.time - self.span
+        self.drop_before(start)
+
+    def drop_before(mut self, time: int64):
+        while self.requests.len() > 0 and self.requests.at(0).time < time:
+            old = self.requests.pop_front()
+            self.total -= old.took
+        while self.slowest.len() > 0 and self.slowest.at(0).time < time:
+            _ = self.slowest.pop_front()
+
+    def middle(self) -> int64:
+        return self.requests.at(self.requests.len() // 2).took
+
+
+def allowed(recent: mut Deque[int64], time: int64) -> bool:
+    while recent.len() > 0 and recent.at(0) < time - 1000:
+        _ = recent.pop_front()
+    if recent.len() >= 5:
+        return false
+    recent.push_back(time)
+    return true
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=179)
+    mut window = Window(
+        span=2000,
+        requests=Deque[Request](),
+        slowest=Deque[Request](),
+        total=0,
+    )
+    mut users: list[Deque[int64]] = []
+    for _ in range(100):
+        users.append(Deque[int64]())
+    mut time = 0
+    mut refused = 0
+    mut slowest = 0
+    mut averages = 0
+    mut middles = 0
+    for _ in range(count):
+        time += rng.next() % 5
+        request = Request(
+            time=time,
+            user=rng.next() % 100 * (rng.next() % 100) // 100,
+            took=rng.next() % 900,
+        )
+        if not allowed(users[request.user], time):
+            refused += 1
+            continue
+        window.add(request)
+        slowest += window.slowest.at(0).took
+        averages += window.total // window.requests.len()
+        middles += window.middle()
+    print(
+        f"request_window count={count} refused={refused} slowest={slowest} averages={averages} middles={middles}"
+    )

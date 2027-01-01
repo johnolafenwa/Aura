@@ -1,0 +1,126 @@
+# The source call graph includes calls the optimizer can remove.
+from symbols import Directory
+from syntax import Block
+from syntax import Expression
+from syntax import Function
+from syntax import Statement
+
+
+class Collector:
+    targets: set[int64]
+
+    def expression(mut self, expr: Expression, directory: Directory):
+        match expr:
+            case Expression.Number(_):
+                pass
+            case Expression.Flag(_):
+                pass
+            case Expression.Reference(_):
+                pass
+            case Expression.Prefix(_, value):
+                self.expression(value, directory)
+            case Expression.Infix(_, pair):
+                self.expression(pair.left, directory)
+                self.expression(pair.right, directory)
+            case Expression.Conditional(choice):
+                self.expression(choice.condition, directory)
+                self.expression(choice.yes, directory)
+                self.expression(choice.no, directory)
+            case Expression.Invoke(site):
+                # Checking already rejected undefined functions. A name
+                # outside the user directory therefore names a built-in.
+                match directory.names.get(site.name):
+                    case Lookup.Found(index):
+                        self.targets.add(index)
+                    case Lookup.Missing:
+                        pass
+                for arg in site.args:
+                    self.expression(arg, directory)
+
+    def statement(mut self, item: Statement, directory: Directory):
+        match item:
+            case Statement.Declare(binding):
+                self.expression(binding.initial, directory)
+            case Statement.Assign(assignment):
+                self.expression(assignment.operand, directory)
+            case Statement.Print(value):
+                self.expression(value, directory)
+            case Statement.Assert(value):
+                self.expression(value, directory)
+            case Statement.Return(value):
+                self.expression(value, directory)
+            case Statement.Group(block):
+                self.block(block, directory)
+            case Statement.When(branch):
+                self.expression(branch.condition, directory)
+                self.block(branch.yes, directory)
+                self.block(branch.no, directory)
+            case Statement.While(loop_body):
+                self.expression(loop_body.condition, directory)
+                self.block(loop_body.body, directory)
+            case Statement.Break:
+                pass
+            case Statement.Continue:
+                pass
+
+    def block(mut self, body: Block, directory: Directory):
+        for statement in body.statements:
+            self.statement(statement, directory)
+
+
+public def adjacency(
+    functions: list[Function],
+    directory: Directory,
+) -> list[list[int64]]:
+    mut edges: list[list[int64]] = []
+    for function in functions:
+        mut collector = Collector(targets=set[int64]())
+        collector.block(function.body, directory)
+        neighbors = [i for i in collector.targets]
+        edges.append(neighbors)
+    return edges
+
+
+class Search:
+    # Reuse the same visitation table for every root. A vertex belongs
+    # to the current search precisely when its stamp equals the root.
+    stamp: list[int64]
+    pending: list[int64]
+    reached: int64
+
+    def discover(mut self, root: int64, target: int64):
+        if self.stamp[target] != root:
+            self.stamp[target] = root
+            self.pending.append(target)
+            self.reached += 1
+
+    def follow(mut self, root: int64, edges: list[list[int64]]):
+        self.reached = 0
+        for callee in edges[root]:
+            self.discover(root, callee)
+        while not self.pending.is_empty():
+            current = self.pending.pop()
+            for callee in edges[current]:
+                self.discover(root, callee)
+
+    def recursive(self, root: int64) -> bool:
+        return self.stamp[root] == root
+
+
+public def report(functions: list[Function], directory: Directory) -> str:
+    edges = adjacency(functions, directory)
+    mut search = Search(
+        stamp=[-1 for _ in range(len(functions))],
+        pending=[],
+        reached=0,
+    )
+    mut lines: list[str] = []
+    for i in range(len(functions)):
+        search.follow(i, edges)
+        direct = len(edges[i])
+        name = functions[i].name.clone()
+        recursive = search.recursive(i)
+        lines.append(
+            f"{name} direct={direct} reachable={search.reached} recursive={recursive}"
+        )
+    return "\n".join(lines)

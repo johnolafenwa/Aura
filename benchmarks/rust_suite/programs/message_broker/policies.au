@@ -1,0 +1,185 @@
+# The high-water mark, access rules and token bucket have independent
+# lifetimes. Clearing one never silently grants another permission.
+import faults
+import patterns
+import syntax
+from events import Event
+from faults import Fault
+from patterns import Pattern
+
+
+copy class Watermark:
+    sequence: int64
+    id: int64
+
+
+copy class Bucket:
+    capacity: int64
+    refill: int64
+    tokens: int64
+    recorded: int64
+
+    def balance(self, now: int64) -> int64:
+        """Check saturation before multiplying. The clock can outgrow any
+        single command argument when the operator makes many large jumps."""
+        if self.refill == 0 or self.tokens == self.capacity:
+            return self.tokens
+        elapsed = now - self.recorded
+        room = self.capacity - self.tokens
+        if elapsed > room // self.refill:
+            return self.capacity
+        return self.tokens + elapsed * self.refill
+
+    def valid(self, now: int64) -> bool:
+        if self.recorded < 0 or self.recorded > now:
+            return false
+        if self.capacity <= 0 or self.refill < 0:
+            return false
+        if self.tokens < 0 or self.tokens > self.capacity:
+            return false
+        available = self.balance(now)
+        return self.tokens <= available <= self.capacity
+
+
+class Rule:
+    allow: bool
+    pattern: Pattern
+
+    def description(self) -> str:
+        if self.allow:
+            return "ALLOW:" + self.pattern.text
+        return "DENY:" + self.pattern.text
+
+
+public class Producers:
+    high: dict[str, Watermark]
+    limits: dict[str, Bucket]
+    rules: dict[str, list[Rule]]
+
+    public def set_limit(
+        mut self,
+        name: str,
+        capacity: int64,
+        refill: int64,
+        now: int64,
+    ) -> Result[str, Fault]:
+        self.limits[name.clone()] = Bucket(
+            capacity=capacity,
+            refill=refill,
+            tokens=capacity,
+            recorded=now,
+        )
+        return faults.ok()
+
+    public def remove_limit(mut self, name: str) -> Result[str, Fault]:
+        if not (name in self.limits):
+            return Result.Err(Fault.Missing)
+        _ = self.limits.remove(name)
+        return faults.ok()
+
+    public def show_balance(self, name: str, now: int64) -> str:
+        match self.limits.get(name):
+            case Lookup.Found(bucket):
+                return f"BALANCE {bucket.balance(now)}"
+            case Lookup.Missing:
+                return "BALANCE -"
+
+    public def add_rule(mut self, name: str, allow: bool, text: str) -> Result[str, Fault]:
+        pattern = try patterns.compile_pattern(text)
+        if not (name in self.rules):
+            self.rules[name.clone()] = []
+        self.rules[name].append(Rule(allow=allow, pattern=pattern))
+        return faults.ok()
+
+    public def clear_rules(mut self, name: str) -> Result[str, Fault]:
+        _ = self.rules.remove(name)
+        return faults.ok()
+
+    public def show_rules(self, name: str) -> str:
+        mut rules: list[str] = []
+        if name in self.rules:
+            for rule in self.rules[name]:
+                rules.append(rule.description())
+        return "RULES " + faults.listed(rules)
+
+    def allowed(self, name: str, parts: list[str]) -> bool:
+        mut permit = true
+        if name in self.rules:
+            for rule in self.rules[name]:
+                if rule.pattern.accepts(parts):
+                    permit = rule.allow
+        return permit
+
+    public def watermark(self, name: str) -> str:
+        match self.high.get(name):
+            case Lookup.Found(mark):
+                return f"PRODUCER {mark.sequence} {mark.id}"
+            case Lookup.Missing:
+                return "PRODUCER 0 0"
+
+    public def duplicate(self, name: str, sequence: int64) -> str:
+        """An empty string means that the event may proceed to authorization."""
+        match self.high.get(name):
+            case Lookup.Found(mark):
+                if sequence <= mark.sequence:
+                    return f"DUP {mark.sequence} {mark.id}"
+                return ""
+            case Lookup.Missing:
+                return ""
+
+    public def authorize(mut self, name: str, parts: list[str], now: int64) -> Result[None, Fault]:
+        if not self.allowed(name, parts):
+            return Result.Err(Fault.Denied)
+        if name in self.limits:
+            account = self.limits[name]
+            value = account.balance(now)
+            if value == 0:
+                return Result.Err(Fault.Limited)
+            self.limits[name.clone()] = Bucket(
+                capacity=account.capacity,
+                refill=account.refill,
+                tokens=value - 1,
+                recorded=now,
+            )
+        return Result.Ok(None)
+
+    public def record(mut self, name: str, sequence: int64, id: int64):
+        self.high[name.clone()] = Watermark(sequence=sequence, id=id)
+
+    public def covers(self, event: Event) -> bool:
+        """An event with the current sequence must also have the current ID."""
+        match self.high.get(event.attributes.producer):
+            case Lookup.Missing:
+                return false
+            case Lookup.Found(mark):
+                if mark.sequence == event.sequence:
+                    return mark.id == event.id
+                return mark.sequence > event.sequence and mark.id > event.id
+
+    public def valid(self, now: int64, accepted: int64) -> bool:
+        mut newest = 0
+        mut ids: set[int64] = set[int64]()
+        for name in self.high.keys():
+            if not syntax.name(name):
+                return false
+            mark = self.high[name]
+            if mark.sequence < 1 or mark.id < 1 or mark.id in ids:
+                return false
+            ids.add(mark.id)
+            newest = max(newest, mark.id)
+        if newest != accepted:
+            return false
+        for name in self.limits.keys():
+            if not syntax.name(name) or not self.limits[name].valid(now):
+                return false
+        for name in self.rules.keys():
+            if not syntax.name(name) or self.rules[name].is_empty():
+                return false
+            for rule in self.rules[name]:
+                if not rule.pattern.valid():
+                    return false
+        return true
+
+
+public def empty() -> Producers:
+    return Producers(high={}, limits={}, rules={})

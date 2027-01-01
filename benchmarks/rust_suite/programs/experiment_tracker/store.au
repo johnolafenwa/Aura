@@ -1,0 +1,352 @@
+# A store on disk: its tracker in memory, the log, the segments and the
+# contents of artefacts. SPEC.md section 12.
+import catalog
+import crypto
+import fs
+import journal
+from binary import Cursor
+from bytes import hex_encode
+from changes import Change
+from changes import append_change
+from changes import read_change
+from faults import Fault
+from faults import stored
+from journal import Log
+from journal import Recovered
+from points import Points
+from points import no_points
+from runs import Run
+from segments import Entry
+from segments import Segment
+from segments import SegmentWriter
+from segments import new_segment
+from segments import open_segment
+from segments import segment_name
+from tracker import Tracker
+from tracker import new_tracker
+
+
+public class Opened:
+    """What the opening of a store found in the log."""
+    public records: int64
+    public dropped: int64
+
+
+public class Written:
+    """The new segment of a checkpoint."""
+    epoch: int64
+    points: int64
+    size: int64
+
+    public def text(self) -> str:
+        return f"epoch={self.epoch} points={self.points} bytes={self.size}\n"
+
+
+public class Removed:
+    """What `gc` removed."""
+    public objects: int64
+    public segments: int64
+    public size: int64
+
+
+public class Store:
+    directory: str
+    epoch: int64
+    next_segment: int64
+    public segments: list[Segment]
+    public tracker: Tracker
+    log: Log
+
+    # Changes.
+
+    public def commit(mut self, changes: own list[Change]) -> Result[None, Fault]:
+        """Logs changes as one record and makes them."""
+        if changes.is_empty():
+            return Result.Ok(None)
+        mut body: list[uint8] = []
+        for change in changes:
+            append_change(body, change)
+        try self.log.append(body)
+        for change in own changes:
+            try self.tracker.apply(change)
+        return Result.Ok(None)
+
+    # Points.
+
+    public def points(self, run: Run, metric: str) -> Result[Points, Fault]:
+        """All points of a metric that the run has."""
+        view series = run.series[metric]
+        mut found = no_points()
+        for part in series.parts:
+            for segment in self.segments:
+                if segment.number == part.segment:
+                    found.join(try segment.chunk(part))
+        found.join(series.fresh.part(0, series.fresh.len()))
+        return Result.Ok(found)
+
+    public def points_count(self) -> int64:
+        mut count = 0
+        for number in self.tracker.runs.keys():
+            view run = self.tracker.runs[number]
+            for metric in run.series.keys():
+                count += run.series[metric].summary.count
+        return count
+
+    public def stored_size(self) -> int64:
+        """The size of the segments in use."""
+        mut size = 0
+        for segment in self.segments:
+            size += segment.size()
+        return size
+
+    public def logged_size(self) -> int64:
+        return self.log.size
+
+    # Checkpoints.
+
+    public def checkpoint(mut self) -> Result[Written, Fault]:
+        """Writes the points that are only in the log to a new segment, then a
+        catalog, and starts an empty log."""
+        mut writer = new_segment(self.next_segment)
+        for number in self.tracker.runs.keys():
+            view run = self.tracker.runs[number]
+            for metric in sorted(run.series.keys()):
+                writer.add(number, metric, run.series[metric].fresh)
+        return self.write(writer, false)
+
+    public def compact(mut self) -> Result[Written, Fault]:
+        """Writes all points to a new segment that takes the place of the
+        others."""
+        mut writer = new_segment(self.next_segment)
+        for number in self.tracker.runs.keys():
+            view run = self.tracker.runs[number]
+            for metric in sorted(run.series.keys()):
+                writer.add(number, metric, try self.points(run, metric))
+        return self.write(writer, true)
+
+    def write(
+        mut self,
+        writer: SegmentWriter,
+        replaces: bool,
+    ) -> Result[Written, Fault]:
+        """Puts a segment and a catalog on disk."""
+        mut old: list[Segment] = []
+        if replaces:
+            while not self.segments.is_empty():
+                old.append(self.segments.pop())
+        mut size = 0
+        if writer.points > 0:
+            bytes = writer.bytes()
+            size = len(bytes)
+            path = f"{self.directory}/{segment_name(writer.number)}"
+            try stored(fs.write_bytes(path, bytes))
+            self.segments.append(try open_segment(self.directory, writer.number))
+            self.next_segment += 1
+        self.settle(writer.entries, replaces)
+        self.epoch += 1
+        try self.write_catalog()
+        self.log.close()
+        self.log = try journal.new_log(log_path(self.directory), self.epoch)
+        while not old.is_empty():
+            mut segment = old.pop()
+            segment.close()
+            path = f"{self.directory}/{segment_name(segment.number)}"
+            try stored(fs.remove_file(path))
+        return Result.Ok(Written(epoch=self.epoch, points=writer.points, size=size))
+
+    def settle(mut self, entries: list[Entry], replaces: bool):
+        """Notes in every series where its points are now."""
+        for number in self.tracker.runs.keys():
+            view mut run = self.tracker.runs[number]
+            for metric in run.series.keys():
+                view mut series = run.series[metric]
+                series.fresh = no_points()
+                if replaces:
+                    series.parts = []
+        for entry in entries:
+            view mut series = self.tracker.runs[entry.run].series[entry.metric]
+            series.parts.append(entry.part)
+
+    def write_catalog(self) -> Result[None, Fault]:
+        numbers = [segment.number for segment in self.segments]
+        data = catalog.encode(self.epoch, self.next_segment, numbers, self.tracker)
+        temporary = f"{self.directory}/catalog.tmp"
+        with file = try stored(fs.create(temporary)):
+            try stored(file.write_bytes(data))
+            try stored(file.sync())
+        return stored(fs.rename(temporary, catalog_path(self.directory)))
+
+    # Artefacts.
+
+    def object_path(self, hash: str) -> str:
+        return f"{self.directory}/objects/{hash[:2]}/{hash[2:]}"
+
+    public def keep(self, contents: list[uint8], hash: str) -> Result[None, Fault]:
+        """Stores the contents of an artefact, unless they are there."""
+        path = self.object_path(hash)
+        if fs.exists(path):
+            return Result.Ok(None)
+        try stored(fs.create_dir_all(f"{self.directory}/objects/{hash[:2]}"))
+        return stored(fs.write_bytes(path, contents))
+
+    public def contents(self, hash: str) -> Result[list[uint8], Fault]:
+        """The contents with a hash, once they are checked."""
+        found = try stored(fs.read_bytes(self.object_path(hash)))
+        if hash_of(found) != hash:
+            return Result.Err(Fault.Corrupt)
+        return Result.Ok(found)
+
+    # Garbage.
+
+    public def collect(self) -> Result[Removed, Fault]:
+        """Removes the files that nothing needs."""
+        mut removed = Removed(objects=0, segments=0, size=0)
+        try self.collect_objects(removed)
+        for name in try stored(fs.read_dir(self.directory)):
+            if not is_segment(name) or self.uses(name):
+                continue
+            path = f"{self.directory}/{name}"
+            removed.size += (try stored(fs.metadata(path))).size
+            removed.segments += 1
+            try stored(fs.remove_file(path))
+        return Result.Ok(removed)
+
+    def collect_objects(self, removed: mut Removed) -> Result[None, Fault]:
+        top = f"{self.directory}/objects"
+        if not fs.exists(top):
+            return Result.Ok(None)
+        used = self.hashes()
+        for folder in try stored(fs.read_dir(top)):
+            for name in try stored(fs.read_dir(f"{top}/{folder}")):
+                if f"{folder}{name}" in used:
+                    continue
+                path = f"{top}/{folder}/{name}"
+                removed.size += (try stored(fs.metadata(path))).size
+                removed.objects += 1
+                try stored(fs.remove_file(path))
+        return Result.Ok(None)
+
+    def hashes(self) -> set[str]:
+        """The hashes of all artefacts."""
+        mut found = set[str]()
+        for number in self.tracker.runs.keys():
+            view run = self.tracker.runs[number]
+            for name in run.artefacts.keys():
+                for version in run.artefacts[name]:
+                    found.add(version.hash.clone())
+        return found
+
+    def uses(self, name: str) -> bool:
+        """Whether a segment file is in use."""
+        for segment in self.segments:
+            if segment_name(segment.number) == name:
+                return true
+        return false
+
+    public def close(mut self):
+        self.log.close()
+        for segment in mut self.segments:
+            segment.close()
+
+
+def is_segment(name: str) -> bool:
+    """Whether a file has the name of a segment."""
+    number = name.strip_prefix("segment-")
+    if number is None or not number.ends_with(".col"):
+        return false
+    digits = number[:number.len() - 4]
+    if digits.len() < 6:
+        return false
+    for byte in digits.to_bytes():
+        if byte < 48 or byte > 57:
+            return false
+    return true
+
+
+public def hash_of(contents: list[uint8]) -> str:
+    """The SHA-256 of bytes in lowercase hex."""
+    return hex_encode(crypto.sha256(contents))
+
+
+# Files.
+
+
+def catalog_path(directory: str) -> str:
+    return f"{directory}/catalog.bin"
+
+
+public def log_path(directory: str) -> str:
+    return f"{directory}/log.bin"
+
+
+# Opening.
+
+
+public class Reopened:
+    public store: Store
+    public opened: Opened
+
+
+public def open_store(directory: str) -> Result[Reopened, Fault]:
+    """Reads the catalog, the footers of the segments and then the log."""
+    try stored(fs.create_dir_all(directory))
+    mut epoch = 0
+    mut next_segment = 1
+    mut tracker = new_tracker()
+    mut segments: list[Segment] = []
+    path = catalog_path(directory)
+    if fs.exists(path):
+        found = try catalog.decode(try stored(fs.read_bytes(path)))
+        epoch = found.epoch
+        next_segment = found.next_segment
+        tracker = found.tracker
+        for number in found.segments:
+            segment = try open_segment(directory, number)
+            try attach(tracker, segment)
+            segments.append(segment)
+    recovered = try journal.read_log(log_path(directory), epoch)
+    log = try log_after(directory, epoch, recovered)
+    mut store = Store(
+        directory=directory.clone(),
+        epoch=epoch,
+        next_segment=next_segment,
+        segments=segments,
+        tracker=tracker,
+        log=log,
+    )
+    for body in recovered.bodies:
+        try replay(store.tracker, body)
+    opened = Opened(records=len(recovered.bodies), dropped=recovered.dropped)
+    return Result.Ok(Reopened(store=store, opened=opened))
+
+
+def log_after(
+    directory: str,
+    epoch: int64,
+    recovered: Recovered,
+) -> Result[Log, Fault]:
+    """The log to go on with: the one that was read, or an empty one."""
+    if recovered.is_old:
+        return journal.new_log(log_path(directory), epoch)
+    return journal.reopened_log(log_path(directory), recovered)
+
+
+def attach(tracker: mut Tracker, segment: Segment) -> Result[None, Fault]:
+    """Gives the chunks of a segment to their series. Those of deleted runs
+    are left out."""
+    for entry in try segment.read_entries():
+        match mut tracker.runs.lookup(entry.run):
+            case Lookup.Found(run):
+                run.attach(entry.metric, entry.part, entry.facts)
+            case Lookup.Missing:
+                pass
+    return Result.Ok(None)
+
+
+def replay(tracker: mut Tracker, body: list[uint8]) -> Result[None, Fault]:
+    """Does what a record says. One that cannot be done is `Corrupt`."""
+    mut cursor = Cursor(data=body.copy(), at=0)
+    while cursor.left() > 0:
+        change = try read_change(cursor)
+        try tracker.apply(change)
+    return Result.Ok(None)

@@ -1,0 +1,40 @@
+# The pass `fold`: works out what depends on constants only, SPEC.md section 8.
+import shapes
+from elements import apply_binary
+from elements import apply_unary
+from graph import Graph
+from graph import Node
+from graph import Op
+from rewrite import Rewritten
+from rewrite import rebuilt
+
+
+def folded(graph: mut Graph, node: Node) -> int64 | None:
+    if node.inputs.is_empty():
+        return None
+    first = graph.value_of(node.inputs[0])
+    if first is None:
+        return None
+    mut value = first
+    match node.op:
+        case Op.One(operation):
+            value = apply_unary(operation, first)
+        case Op.Two(operation):
+            second = graph.value_of(node.inputs[1])
+            if second is None:
+                return None
+            value = apply_binary(operation, first, second)
+        case Op.Sum(axes):
+            sizes = shapes.picked(graph.nodes[node.inputs[0]].shape, axes)
+            value = first * (shapes.count_of(sizes).to_float() as float32)
+        case Op.Permute(_) | Op.Broadcast(_) | Op.MaxOver(_):
+            pass
+        case Op.Reshape | Op.Pick(_, _):
+            pass
+        case _:
+            return None
+    return graph.constant(value, node.shape.copy())
+
+
+public def fold(graph: own Graph) -> Rewritten:
+    return rebuilt(graph, folded)

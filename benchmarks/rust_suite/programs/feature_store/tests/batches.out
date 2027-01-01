@@ -1,0 +1,89 @@
+> apply "base.features"
+entity user new
+entity item new
+source orders new
+source clicks new
+view spend@1 new
+view pages@1 new
+view popular@1 new
+service shop new
+> ingest orders "rejected.csv"
+rows=27 stored=6 rejected=20 duplicate=1 late=0 watermark=2024-01-04T00:00:00
+> ingest clicks "empty.csv"
+rows=0 stored=0 rejected=0 duplicate=0 late=0 watermark=-
+> ingest clicks "empty.csv"
+error: duplicate
+> ingest clicks "no_header.csv"
+error: header
+> ingest clicks "twice.csv"
+error: header
+> ingest clicks "bad_header.csv"
+error: header
+> ingest clicks "lacks.csv"
+error: header
+> ingest clicks "not_text.csv"
+error: io
+> ingest clicks "absent.csv"
+error: io
+> ingest nothing "absent.csv"
+error: unknown
+> compute pages to closed
+error: open
+> ingest clicks "clicks-2.csv"
+rows=3 stored=3 rejected=0 duplicate=0 late=0 watermark=2024-01-02T23:00:00
+> ingest clicks "clicks-1.csv"
+rows=6 stored=6 rejected=0 duplicate=0 late=6 watermark=2024-01-02T23:00:00
+> compute pages to closed
+rows=4 entities=1 files=1 from=- to=2024-01-02T23:00:00
+> backfill pages from @2024-01-01T02:30:00
+rows=13 replaced=4 files=1 from=2024-01-01T02:00:00 to=2024-01-02T23:00:00
+> show pages 1
+user,time,seen,different,ms
+1,2024-01-01T02:00:00,3,2,30
+1,2024-01-01T03:00:00,3,2,60
+1,2024-01-01T04:00:00,1,1,30
+1,2024-01-01T05:00:00,0,0,30
+1,2024-01-01T06:00:00,0,0,
+1,2024-01-01T09:00:00,1,1,1
+1,2024-01-01T10:00:00,2,2,3
+1,2024-01-01T12:00:00,1,1,2
+1,2024-01-01T13:00:00,0,0,
+> backfill pages from @1970-01-01
+rows=14 replaced=13 files=1 from=1970-01-01T00:00:00 to=2024-01-02T23:00:00
+> show pages 1
+user,time,seen,different,ms
+1,2024-01-01T01:00:00,2,2,30
+1,2024-01-01T02:00:00,3,2,30
+1,2024-01-01T03:00:00,3,2,60
+1,2024-01-01T04:00:00,1,1,30
+1,2024-01-01T05:00:00,0,0,30
+1,2024-01-01T06:00:00,0,0,
+1,2024-01-01T09:00:00,1,1,1
+1,2024-01-01T10:00:00,2,2,3
+1,2024-01-01T12:00:00,1,1,2
+1,2024-01-01T13:00:00,0,0,
+> compute spend to closed
+rows=0 entities=0 files=0 from=- to=2024-01-03T18:00:00
+> show spend 1
+user,time,total,n,average,low,high,median,kinds,channel,gift,share,big
+> show spend -7
+user,time,total,n,average,low,high,median,kinds,channel,gift,share,big
+> compute popular to closed
+rows=0 entities=0 files=0 from=- to=2024-01-03T12:00:00
+> show popular ""
+item,time,sold,level
+> show popular "two\nlines"
+item,time,sold,level
+> materialize popular
+rows=0 updated=0 expired=0
+> online popular ""
+absent
+> list
+entity user int
+entity item str
+source orders batches=1 events=6 late=0 watermark=2024-01-04T00:00:00 closed=2024-01-03T23:00:00
+source clicks batches=3 events=9 late=6 watermark=2024-01-02T23:00:00 closed=2024-01-02T23:00:00
+view spend@1 boundary=2024-01-03T18:00:00 epoch=0 files=0 rows=0 online=-
+view pages@1 boundary=2024-01-02T23:00:00 epoch=2 files=1 rows=14 online=-
+view popular@1 boundary=2024-01-03T12:00:00 epoch=0 files=0 rows=0 online=0
+service shop outputs=8 served=0

@@ -1,0 +1,164 @@
+# A lane: one worker of one rank, which draws samples from all datasets, packs
+# them and gives batches, SPEC.md sections 7 and 8. What it gives depends on
+# the plan and the number of the lane alone.
+from faults import Fault
+from faults import new_fault
+from minstd import seed_of
+from mixer import Mixer
+from mixer import new_mixer
+from payloads import Body
+from payloads import batch_body
+from plan import Plan
+from rows import Packer
+from rows import Piece
+from rows import Row
+from rows import Sample
+from rows import new_packer
+from rows import new_row
+from rows import pieces_of
+from source import Shelf
+from source import Source
+from source import new_shelf
+from source import new_source
+from states import LaneState
+from states import Place
+
+
+public class Lane:
+    plan: Plan
+    sources: list[Source]
+    mixer: Mixer
+    packer: Packer
+    # Whether all datasets have ended and their last rows are done.
+    finished: bool
+    rows: int64
+    padding: int64
+    truncated: int64
+
+    public def next(mut self) -> Result[Body | None, Fault]:
+        """The next batch, or None at the end."""
+        size = self.plan.settings.batch
+        while self.packer.waiting() < size and not self.finished:
+            try self.add_sample()
+        waiting = self.packer.waiting()
+        if waiting == 0 or waiting < size and not self.plan.settings.partial:
+            return Result.Ok(None)
+        rows: list[Row] = self.packer.take(size)
+        padding = self.plan.vocabulary.padding() as uint16
+        body: Body = batch_body(rows, self.plan.settings.sequence, padding)
+        self.rows += body.rows
+        self.padding += body.padding
+        return Result.Ok(body)
+
+    def add_sample(mut self) -> Result[None, Fault]:
+        """Draws and packs one sample, or notices that there are no more."""
+        dataset = self.mixer.choose()
+        if dataset < 0:
+            self.packer.close_all()
+            self.finished = true
+            return Result.Ok(None)
+        match try self.sources[dataset].draw(self.plan):
+            case Sample as sample:
+                if self.packer.add(dataset, sample):
+                    self.truncated += 1
+            case None:
+                self.mixer.end(dataset)
+        return Result.Ok(None)
+
+    public def saved(self) -> LaneState:
+        """What `new_lane` needs to go on from here."""
+        return LaneState(
+            credits=self.mixer.saved_credits(),
+            mixer=self.mixer.generator(),
+            finished=self.finished,
+            done=pieces_of(self.packer.done),
+            open=pieces_of(self.packer.open),
+            rows=self.rows,
+            padding=self.padding,
+            truncated=self.truncated,
+            sources=[source.saved() for source in self.sources],
+        )
+
+    def restore(mut self, state: LaneState) -> Result[None, Fault]:
+        """Goes on from a state."""
+        mut shelf: Shelf = new_shelf()
+        for dataset in range(len(self.sources)):
+            try self.sources[dataset].restore(self.plan, state.sources[dataset], shelf)
+            if state.sources[dataset].ended:
+                self.mixer.end(dataset)
+        for pieces in state.done:
+            row = try rebuilt(self.plan, pieces, shelf)
+            self.packer.done.append(row)
+        for pieces in state.open:
+            row = try rebuilt(self.plan, pieces, shelf)
+            self.packer.open.append(row)
+        self.finished = state.finished
+        self.rows = state.rows
+        self.padding = state.padding
+        self.truncated = state.truncated
+        return Result.Ok(None)
+
+
+def rebuilt(plan: Plan, pieces: list[Piece], shelf: mut Shelf) -> Result[Row, Fault]:
+    """A row with the pieces that a position names."""
+    mut row: Row = new_row()
+    for piece in pieces:
+        place = Place(shard=piece.shard, sample=piece.sample)
+        sample: Sample = try shelf.find(plan, piece.dataset, place)
+        if piece.start < 0 or piece.length < 0:
+            return Result.Err(new_fault("position", "state"))
+        if piece.length > len(sample.tokens) or piece.start > len(
+            sample.tokens
+        ) - piece.length:
+            return Result.Err(new_fault("position", "state"))
+        row.add(piece, sample.tokens, sample.prompt)
+    return Result.Ok(row)
+
+
+public def first_generator(plan: Plan, number: int64) -> int64:
+    """The state of a new lane's generator for the choice of datasets."""
+    if plan.settings.is_even:
+        return 1
+    return seed_of([plan.settings.seed, 3, number])
+
+
+def empty_lane(
+    plan: own Plan,
+    number: int64,
+    credits: list[int64],
+    generator: int64,
+) -> Lane:
+    """A lane at the start of its datasets."""
+    weights = [item.weight for item in plan.settings.datasets]
+    count = len(weights)
+    mut sources: list[Source] = []
+    for dataset in range(count):
+        sources.append(new_source(plan, dataset, number))
+    settings = plan.settings.copied()
+    return Lane(
+        plan=plan,
+        sources=sources,
+        mixer=new_mixer(settings.is_even, weights, credits, generator),
+        packer=new_packer(settings.sequence, settings.is_split, settings.open_rows),
+        finished=false,
+        rows=0,
+        padding=0,
+        truncated=0,
+    )
+
+
+public def new_lane(plan: own Plan, number: int64) -> Lane:
+    credits = [0] * len(plan.settings.datasets)
+    generator = first_generator(plan, number)
+    return empty_lane(plan, number, credits, generator)
+
+
+public def lane_from(
+    plan: own Plan,
+    number: int64,
+    state: LaneState,
+) -> Result[Lane, Fault]:
+    """A lane that goes on from a state."""
+    mut lane = empty_lane(plan, number, state.credits, state.mixer)
+    try lane.restore(state)
+    return Result.Ok(lane)

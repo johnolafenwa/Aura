@@ -1,0 +1,278 @@
+# Splits a script into statements of tokens, SPEC.md section 4.
+import units
+from faults import Fault
+from units import NAN
+from units import Number
+from units import is_digit
+
+
+public enum Kind:
+    """What a token is."""
+    End
+    Name
+    Number
+    Text
+    # Symbols.
+    Open
+    Close
+    Comma
+    Semicolon
+    Dot
+    Assign
+    Equal
+    Unequal
+    Less
+    LessEqual
+    Greater
+    GreaterEqual
+    Plus
+    Minus
+    Star
+    Slash
+    Tilde
+
+
+public class Token:
+    """`text` is a name or the contents of a text, and `number` the value of a
+    number."""
+    public kind: Kind
+    public text: str
+    public number: Number
+
+
+public class Chunk:
+    """The tokens of one statement, without its semicolon, or why it has
+    none."""
+    public tokens: list[Token]
+    public fault: Fault | None
+
+
+QUOTE: uint8 = 34
+BACKSLASH: uint8 = 92
+NEWLINE: uint8 = 10
+HASH: uint8 = 35
+SEMICOLON: uint8 = 59
+SLASH: uint8 = 47
+LONGEST_NAME: int64 = 100
+
+
+def symbol_token(kind: Kind) -> Token:
+    return Token(kind=kind, text="", number=Number(whole=-1, units=NAN))
+
+
+def text_token(kind: Kind, bytes: own list[uint8]) -> Result[Token, Fault]:
+    """A name or a text with these bytes."""
+    match own str.from_bytes(bytes):
+        case Result.Ok(text):
+            mut token = symbol_token(kind)
+            token.text = text
+            return Result.Ok(token)
+        case Result.Err(_):
+            return Result.Err(Fault.Syntax)
+
+
+def is_letter(byte: uint8) -> bool:
+    return (byte >= 97 and byte <= 122) or (byte >= 65 and byte <= 90)
+
+
+def name_end(data: list[uint8], start: int64) -> int64:
+    """The position after the name that starts at a position. It is `start`
+    when there is none."""
+    requires 0 <= start and start <= len(data)
+    ensures start <= result and result <= len(data)
+    if start == len(data) or not (is_letter(data[start]) or data[start] == 95):
+        return start
+    mut end = start + 1
+    while end < len(data):
+        invariant start < end and end <= len(data)
+        decreases len(data) - end
+        byte = data[end]
+        if byte == SLASH:
+            if end + 1 >= len(data) or not is_letter(data[end + 1]):
+                break
+        elif not is_letter(byte) and not is_digit(byte) and byte != 95:
+            break
+        end += 1
+    return end
+
+
+public def is_name(text: str) -> bool:
+    """Whether a text can be the name of a parameter, a tag or a metric."""
+    bytes = text.to_bytes()
+    size = len(bytes)
+    return size > 0 and size <= LONGEST_NAME and name_end(bytes, 0) == size
+
+
+def symbol(byte: uint8, next: uint8) -> (Kind, int64):
+    """The symbol that starts with these bytes and its size. `End` when there
+    is none."""
+    ensures 1 <= result[1] and result[1] <= 2
+    if next == 61:
+        match byte:
+            case 61:
+                return (Kind.Equal, 2)
+            case 33:
+                return (Kind.Unequal, 2)
+            case 60:
+                return (Kind.LessEqual, 2)
+            case 62:
+                return (Kind.GreaterEqual, 2)
+            case _:
+                pass
+    kind = match byte:
+        case 40: Kind.Open
+        case 41: Kind.Close
+        case 44: Kind.Comma
+        case 59: Kind.Semicolon
+        case 46: Kind.Dot
+        case 61: Kind.Assign
+        case 60: Kind.Less
+        case 62: Kind.Greater
+        case 43: Kind.Plus
+        case 45: Kind.Minus
+        case 42: Kind.Star
+        case 47: Kind.Slash
+        case 126: Kind.Tilde
+        case _: Kind.End
+    return (kind, 1)
+
+
+class Scanner:
+    """A position in the script's bytes."""
+    data: list[uint8]
+    at: int64
+    invariant 0 <= self.at and self.at <= len(self.data)
+
+    public def skip_space(mut self):
+        """Moves past white space and comments."""
+        while self.at < len(self.data):
+            invariant 0 <= self.at and self.at <= len(self.data)
+            byte = self.data[self.at]
+            if byte == HASH:
+                while self.at < len(self.data) and self.data[self.at] != NEWLINE:
+                    invariant 0 <= self.at and self.at <= len(self.data)
+                    self.at += 1
+            elif byte == 32 or byte == NEWLINE or byte == 9 or byte == 13:
+                self.at += 1
+            else:
+                return
+
+    public def skip_statement(mut self):
+        """Moves past the next `;` outside a text and a comment, after an
+        error."""
+        while self.at < len(self.data):
+            invariant 0 <= self.at and self.at <= len(self.data)
+            byte = self.data[self.at]
+            if byte == QUOTE:
+                match own self.read_text():
+                    case Result.Ok(_) | Result.Err(_):
+                        pass
+            elif byte == HASH:
+                self.skip_space()
+            else:
+                self.at += 1
+                if byte == SEMICOLON:
+                    return
+
+    public def read_text(mut self) -> Result[Token, Fault]:
+        """The text that starts at a quote. One that its line does not close is
+        an error, and the scanner stops at the end of that line."""
+        mut bytes: list[uint8] = []
+        mut is_good = true
+        if self.at < len(self.data):
+            self.at += 1
+        while self.at < len(self.data) and self.data[self.at] != NEWLINE:
+            invariant 0 <= self.at and self.at <= len(self.data)
+            byte = self.data[self.at]
+            self.at += 1
+            if byte == QUOTE:
+                if not is_good:
+                    return Result.Err(Fault.Syntax)
+                return text_token(Kind.Text, bytes)
+            if byte != BACKSLASH:
+                bytes.append(byte)
+            elif self.at < len(self.data) and self.data[self.at] != NEWLINE:
+                match self.data[self.at]:
+                    case 34:
+                        bytes.append(QUOTE)
+                    case 92:
+                        bytes.append(BACKSLASH)
+                    case 110:
+                        bytes.append(NEWLINE)
+                    case 116:
+                        bytes.append(9)
+                    case _:
+                        is_good = false
+                self.at += 1
+        return Result.Err(Fault.Syntax)
+
+    public def read_name(mut self, end: int64) -> Result[Token, Fault]:
+        """The name up to a position."""
+        requires self.at < end and end <= len(self.data)
+        start = self.at
+        self.at = end
+        if end - start > LONGEST_NAME:
+            return Result.Err(Fault.Range)
+        return text_token(Kind.Name, self.data[start:end])
+
+    public def read_number(mut self) -> Result[Token, Fault]:
+        """The number at the position, which has a digit."""
+        start = self.at
+        end = units.number_end(self.data, start)
+        if end == start:
+            return Result.Err(Fault.Syntax)
+        self.at = end
+        mut token = symbol_token(Kind.Number)
+        token.number = try units.number_in(self.data, start, end)
+        return Result.Ok(token)
+
+    public def read_token(mut self) -> Result[Token, Fault]:
+        """The token at the position, which is not white space."""
+        requires self.at < len(self.data)
+        byte = self.data[self.at]
+        if byte == QUOTE:
+            return self.read_text()
+        if is_digit(byte):
+            return self.read_number()
+        end = name_end(self.data, self.at)
+        if end > self.at:
+            return self.read_name(end)
+        mut next: uint8 = 0
+        if self.at + 1 < len(self.data):
+            next = self.data[self.at + 1]
+        kind, size = symbol(byte, next)
+        self.at = min(self.at + size, len(self.data))
+        if kind == Kind.End:
+            return Result.Err(Fault.Syntax)
+        return Result.Ok(symbol_token(kind))
+
+    public def read_statement(mut self) -> Chunk:
+        """The tokens up to the next semicolon."""
+        mut tokens: list[Token] = []
+        while true:
+            invariant 0 <= self.at and self.at <= len(self.data)
+            self.skip_space()
+            if self.at >= len(self.data):
+                # A statement needs its semicolon.
+                return Chunk(tokens=[], fault=Fault.Syntax)
+            match own self.read_token():
+                case Result.Ok(token):
+                    if token.kind == Kind.Semicolon:
+                        tokens.append(symbol_token(Kind.End))
+                        return Chunk(tokens=tokens, fault=None)
+                    tokens.append(token)
+                case Result.Err(fault):
+                    self.skip_statement()
+                    return Chunk(tokens=[], fault=fault)
+
+
+public def split(script: own list[uint8]) -> list[Chunk]:
+    """The statements of a script, given as bytes. Each ends in an `End` token."""
+    mut scanner = Scanner(data=script, at=0)
+    mut found: list[Chunk] = []
+    scanner.skip_space()
+    while scanner.at < len(scanner.data):
+        invariant 0 <= scanner.at and scanner.at <= len(scanner.data)
+        found.append(scanner.read_statement())
+        scanner.skip_space()
+    return found

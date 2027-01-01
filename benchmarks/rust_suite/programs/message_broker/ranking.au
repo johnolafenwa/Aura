@@ -1,0 +1,84 @@
+# Report sorting and priority delivery order the same references. The
+# receipt path mutates entries in place, so never sort the queue itself.
+from faults import Fault
+from lifecycle import Entry
+
+
+public enum Order:
+    Identifier
+    Priority
+    Age
+    Attempts
+
+
+public def parse_order(word: str) -> Result[Order, Fault]:
+    if word == "id":
+        return Result.Ok(Order.Identifier)
+    if word == "priority":
+        return Result.Ok(Order.Priority)
+    if word == "age":
+        return Result.Ok(Order.Age)
+    if word == "attempts":
+        return Result.Ok(Order.Attempts)
+    return Result.Err(Fault.Syntax)
+
+
+public copy class Position:
+    public index: int64
+    public id: int64
+    public rank: int64
+
+
+public def position(entry: Entry, index: int64, order: Order) -> Position:
+    mut rank = 0
+    match order:
+        case Order.Identifier:
+            pass
+        case Order.Priority:
+            rank = -entry.priority
+        case Order.Age:
+            rank = entry.event.born
+        case Order.Attempts:
+            rank = -entry.attempts
+    return Position(index=index, id=entry.event.id, rank=rank)
+
+
+public def compare(left: Position, right: Position) -> int64:
+    ensures -1 <= result <= 1
+    if left.rank < right.rank:
+        return -1
+    if left.rank > right.rank:
+        return 1
+    if left.id < right.id:
+        return -1
+    if left.id > right.id:
+        return 1
+    return 0
+
+
+public def ordered(entries: list[Entry], now: int64) -> list[Position]:
+    mut ready: list[Position] = []
+    for i in range(entries.len()):
+        if entries[i].ready(now):
+            ready.append(position(entries[i], i, Order.Priority))
+    ready.sort(compare=compare)
+    return ready
+
+
+public class LeaseInfo:
+    public queue: str
+    public id: int64
+    public receipt: int64
+    public deadline: int64
+
+    public def describe(self) -> str:
+        return f"{self.receipt}:{self.queue}:{self.id}:{self.deadline}"
+
+
+public def by_receipt(left: LeaseInfo, right: LeaseInfo) -> int64:
+    ensures -1 <= result <= 1
+    if left.receipt < right.receipt:
+        return -1
+    if left.receipt > right.receipt:
+        return 1
+    return 0

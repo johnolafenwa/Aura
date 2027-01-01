@@ -1,0 +1,92 @@
+# The position of a rank in memory: what each of its lanes needs to go on
+# exactly where it was, SPEC.md section 9.
+from rows import Piece
+
+
+public copy class Place:
+    """A sample by its shard and its number there."""
+    public shard: int64
+    public sample: int64
+
+
+public class Bad:
+    """A shard that was left out, and why."""
+    public shard: int64
+    public reason: str
+
+
+public class SourceState:
+    """How far a lane is in one dataset."""
+    public epoch: int64
+    # Samples drawn in this epoch, and shards opened in it.
+    public given: int64
+    public opened: int64
+    # The next sample of the shard that was opened last, or -1.
+    public sample: int64
+    public generator: int64
+    public ended: bool
+    # Counts over all epochs.
+    public samples: int64
+    public tokens: int64
+    public shards: int64
+    public short: int64
+    public long: int64
+    public bad: list[Bad]
+    public buffer: list[Place]
+
+    public def copied(self) -> SourceState:
+        return SourceState(
+            epoch=self.epoch,
+            given=self.given,
+            opened=self.opened,
+            sample=self.sample,
+            generator=self.generator,
+            ended=self.ended,
+            samples=self.samples,
+            tokens=self.tokens,
+            shards=self.shards,
+            short=self.short,
+            long=self.long,
+            bad=[Bad(shard=bad.shard, reason=bad.reason.clone()) for bad in self.bad],
+            buffer=self.buffer.copy(),
+        )
+
+
+public class LaneState:
+    public credits: list[int64]
+    public mixer: int64
+    public finished: bool
+    public done: list[list[Piece]]
+    public open: list[list[Piece]]
+    # Counts over all batches of the lane.
+    public rows: int64
+    public padding: int64
+    public truncated: int64
+    public sources: list[SourceState]
+
+    public def copied(self) -> LaneState:
+        return LaneState(
+            credits=self.credits.copy(),
+            mixer=self.mixer,
+            finished=self.finished,
+            done=self.done.copy(),
+            open=self.open.copy(),
+            rows=self.rows,
+            padding=self.padding,
+            truncated=self.truncated,
+            sources=[source.copied() for source in self.sources],
+        )
+
+
+public class Position:
+    """What a rank needs to go on with a batch."""
+    public batch: int64
+    public turn: int64
+    public lanes: list[LaneState]
+
+    public def copied(self) -> Position:
+        return Position(
+            batch=self.batch,
+            turn=self.turn,
+            lanes=[lane.copied() for lane in self.lanes],
+        )

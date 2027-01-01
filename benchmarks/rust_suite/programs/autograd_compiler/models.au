@@ -1,0 +1,186 @@
+# The three models of the benchmark and their data, SPEC.md section 12.
+from figures import Generator
+from figures import MODULUS
+
+
+public enum Kind:
+    Mlp
+    Transformer
+    Convnet
+
+
+public copy class Model:
+    public kind: Kind
+    # The other inputs start between minus this and this.
+    public spread: float64
+    public rate: float32
+
+
+public MODELS: list[Kind] = [Kind.Mlp, Kind.Transformer, Kind.Convnet]
+
+
+public def model_of(kind: Kind) -> Model:
+    return match kind:
+        case Kind.Mlp: Model(kind=kind, spread=0.3, rate=0.1)
+        case Kind.Transformer: Model(kind=kind, spread=0.2, rate=0.1)
+        case Kind.Convnet: Model(kind=kind, spread=0.3, rate=0.05)
+
+
+public def name_of(kind: Kind) -> str:
+    return match kind:
+        case Kind.Mlp: "mlp"
+        case Kind.Transformer: "transformer"
+        case Kind.Convnet: "convnet"
+
+
+public def source_of(kind: Kind) -> str:
+    # The first line of each text is empty.
+    return match kind:
+        case Kind.Mlp: MLP[1:]
+        case Kind.Transformer: TRANSFORMER[1:]
+        case Kind.Convnet: CONVNET[1:]
+
+
+MLP: str = """
+dim batch = 64, input = 32, hidden = 96, inner = hidden, classes = 4, layers = 2;
+
+fn layer(h: [batch, hidden], w: [hidden, inner], b: [hidden]) -> [batch, hidden] {
+    return h + relu(rename(h @ w, [batch, hidden]) + b);
+}
+
+fn loss(x: [batch, input], labels: [batch], first: [input, hidden], w: [layers, hidden, inner], b: [layers, hidden], last: [hidden, classes]) -> [] {
+    var h = tanh(x @ first);
+    for i in 0..layers {
+        h = layer(h, w[layers = i] / 4.0, b[layers = i]);
+    }
+    let scores = log_softmax(h @ last, classes);
+    return -mean(sum(scores * one_hot(labels, classes), classes));
+}
+"""
+
+TRANSFORMER: str = """
+dim batch = 4, seq = 32, keys = seq, vocab = 48, model = 48, model_out = model, heads = 4, head = model / heads, wide = 2 * model;
+const tiny = 0.00001;
+
+fn norm(x: [batch, seq, model], gain: [model]) -> [batch, seq, model] {
+    let centered = x - mean(x, model);
+    return centered / sqrt(mean(square(centered), model) + tiny) * (1.0 + gain);
+}
+
+fn split(x: [batch, seq, model]) -> [batch, heads, seq, head] {
+    return permute(reshape(x, [batch, seq, heads, head]), batch, heads, seq, head);
+}
+
+fn attention(x: [batch, seq, model], wq: [model, model_out], wk: [model, model_out], wv: [model, model_out], wo: [model, model_out]) -> [batch, seq, model] {
+    let q = split(rename(x @ wq, [batch, seq, model]));
+    let k = rename(split(rename(x @ wk, [batch, seq, model])), [batch, heads, keys, head]);
+    let v = rename(split(rename(x @ wv, [batch, seq, model])), [batch, heads, keys, head]);
+    let later = greater(expand(index(keys), [seq, keys]), index(seq));
+    let scores = q @ permute(k, batch, heads, head, keys) / sqrt(head) - later * 1000.0;
+    let mixed = permute(softmax(scores, keys) @ v, batch, seq, heads, head);
+    return rename(reshape(mixed, [batch, seq, model]) @ wo, [batch, seq, model]);
+}
+
+fn loss(tokens: [batch, seq], targets: [batch, seq], embed: [vocab, model], place: [seq, model], wq: [model, model_out], wk: [model, model_out], wv: [model, model_out], wo: [model, model_out], g1: [model], g2: [model], up: [model, wide], down: [wide, model], out: [model, vocab]) -> [] {
+    var h = gather(embed, tokens) + place;
+    h = h + attention(norm(h, g1), wq, wk, wv, wo);
+    h = h + silu(norm(h, g2) @ up) @ down;
+    let scores = log_softmax(h @ out, vocab);
+    return -mean(sum(scores * one_hot(targets, vocab), vocab));
+}
+"""
+
+CONVNET: str = """
+dim batch = 8, one = 1, rows = 16, cols = 16, first = 6, second = 12, size = 3, side = 3;
+dim halfrows = rows / 2, halfcols = cols / 2, down = 2, across = 2;
+dim quarterrows = 4, quartercols = 4, flat = second * quarterrows * quartercols, classes = 4;
+
+fn loss(images: [batch, one, rows, cols], labels: [batch], k1: [first, one, size, side], b1: [first], k2: [second, first, size, side], b2: [second], w: [flat, classes]) -> [] {
+    let a = relu(conv(images, k1, rows, cols, 1, 1) + b1);
+    let p = max_over(reshape(a, [batch, first, halfrows, down, halfcols, across]), down, across);
+    let c = relu(conv(p, k2, quarterrows, quartercols, 2, 1) + b2);
+    let scores = log_softmax(reshape(c, [batch, flat]) @ w, classes);
+    return -mean(sum(scores * one_hot(labels, classes), classes));
+}
+"""
+
+
+# Data. Every model has two inputs of data, and they come first.
+
+MLP_CLASSES: int64 = 4
+VOCABULARY: int64 = 48
+
+
+public class Batch:
+    public first: list[float32]
+    public second: list[float32]
+
+
+public def new_batch(kind: Kind, random: mut Generator, shape: list[int64]) -> Batch:
+    """The data of one step. `shape` is that of the first input."""
+    match kind:
+        case Kind.Mlp:
+            return points(random, shape[0], shape[1])
+        case Kind.Transformer:
+            return sequences(random, shape[0], shape[1])
+        case Kind.Convnet:
+            return images(random, shape[0], shape[2], shape[3])
+
+
+def points(random: mut Generator, rows: int64, width: int64) -> Batch:
+    """Random points. The label is the largest of the first elements."""
+    mut values: list[float32] = []
+    mut labels: list[float32] = []
+    for _ in range(rows):
+        invariant 0 <= random.state and random.state < MODULUS
+        mut best = 0
+        mut largest: float32 = 0.0
+        for i in range(width):
+            invariant 0 <= random.state and random.state < MODULUS
+            value = ((random.next() % 2001 - 1000).to_float() / 1000.0) as float32
+            values.append(value)
+            if i == 0 or (i < MLP_CLASSES and value > largest):
+                best = i
+                largest = value
+        labels.append(best.to_float() as float32)
+    return Batch(first=values, second=labels)
+
+
+def sequences(random: mut Generator, rows: int64, length: int64) -> Batch:
+    """Tokens that follow a rule. The targets are the next tokens."""
+    mut tokens: list[float32] = []
+    mut targets: list[float32] = []
+    for _ in range(rows):
+        invariant 0 <= random.state and random.state < MODULUS
+        mut token = random.pick(VOCABULARY)
+        for _position in range(length):
+            invariant 0 <= random.state and random.state < MODULUS
+            invariant 0 <= token and token < VOCABULARY
+            tokens.append(token.to_float() as float32)
+            token = (token * 3 + 7) % VOCABULARY
+            targets.append(token.to_float() as float32)
+    return Batch(first=tokens, second=targets)
+
+
+def images(random: mut Generator, count: int64, rows: int64, columns: int64) -> Batch:
+    """Noise that is brighter in one quarter, which is the label."""
+    mut pixels: list[float32] = []
+    mut labels: list[float32] = []
+    for _ in range(count):
+        invariant 0 <= random.state and random.state < MODULUS
+        quarter = random.pick(4)
+        labels.append(quarter.to_float() as float32)
+        for row in range(rows):
+            invariant 0 <= random.state and random.state < MODULUS
+            for column in range(columns):
+                invariant 0 <= random.state and random.state < MODULUS
+                mut value = random.pick(1001).to_float() / 2000.0
+                mut place = 0
+                if row >= rows // 2:
+                    place += 2
+                if column >= columns // 2:
+                    place += 1
+                if place == quarter:
+                    value += 0.5
+                pixels.append(value as float32)
+    return Batch(first=pixels, second=labels)

@@ -1,0 +1,100 @@
+# The parsed form of statements, with names as they were written. SPEC.md
+# section 6.
+from filters import Relation
+from planner import Method
+from values import Value
+
+
+public class NamedType:
+    public name: str
+    public type: str
+
+
+public class NamedValue:
+    """`name: value` or `name = value`."""
+    public name: str
+    public value: Value
+
+
+public class NewPoint:
+    public id: int64
+    # The components in thousandths.
+    public vector: list[int64]
+    public values: list[NamedValue]
+
+
+public enum Condition:
+    Compare(name: str, relation: Relation, value: Value)
+    In(name: str, choices: list[Value])
+    Between(name: str, low: Value, high: Value)
+    Has(name: str, tag: str)
+    IsNull(name: str)
+    Not(operand: indirect Condition)
+    And(sides: indirect Pair)
+    Or(sides: indirect Pair)
+
+
+public class Pair:
+    public left: Condition
+    public right: Condition
+
+
+public enum Target:
+    """What a search looks for: a vector in thousandths, or the vector of a
+    point."""
+    Vector(numbers: list[int64])
+    Point(id: int64)
+
+
+public enum Selection:
+    Nothing
+    All
+    Names(names: list[str])
+
+
+public class Search:
+    public collection: str
+    public targets: list[Target]
+    public limit: int64
+    public condition: Condition | None
+    public method: Method | None
+    public width: int64
+    public probe: int64
+    public oversample: int64
+    public selection: Selection
+
+
+public enum NewIndex:
+    Field(name: str)
+    Hnsw(links: int64, width: int64, seed: int64)
+    Ivf(lists: int64, rounds: int64)
+    Quantized
+
+
+public enum OldIndex:
+    Field(name: str)
+    Hnsw
+    Ivf
+    Quantized
+
+
+public enum Statement:
+    CreateCollection(name: str, dim: int64, metric: str, fields: list[NamedType])
+    DropCollection(name: str)
+    CreateIndex(name: str, index: NewIndex)
+    DropIndex(name: str, index: OldIndex)
+    Insert(name: str, points: list[NewPoint])
+    Upsert(name: str, points: list[NewPoint])
+    Update(name: str, values: list[NamedValue], condition: Condition | None)
+    Delete(name: str, condition: Condition | None)
+    Get(name: str, id: int64)
+    Count(name: str, condition: Condition | None)
+    Search(search: Search)
+    Explain(search: Search)
+    Stats(name: str)
+    Collections
+    Compact(name: str)
+    Checkpoint
+    Reopen
+    Tear(bytes: int64)
+    Damage(file: str, at: int64)

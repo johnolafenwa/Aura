@@ -1,0 +1,21 @@
+# Sorts numbers by a weight looked up in a list.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 17
+    mut weights: list[int64] = []
+    for _ in range(n):
+        seed = step(seed)
+        weights.append(seed % 5000)
+    order = sorted(range(n), key=lambda [weights] i: weights[i] * 10 + i % 10)
+    mut check = 0
+    for i, place in enumerate(order):
+        check = (check * 31 + place * (i % 5)) % 1000000007
+    print(f"closure_sort_key n={n} first={order[0]} check={check}")

@@ -1,0 +1,165 @@
+# Runs an agent's plans: named steps with dependencies, retries and 4 workers.
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Step:
+    name: str
+    tool: str
+    duration: int64
+    needs: list[str]
+
+
+enum Status:
+    Waiting
+    Finished
+    Failed
+    Skipped
+
+
+class Report:
+    finished: int64 = 0
+    failed: int64 = 0
+    skipped: int64 = 0
+    retries: int64 = 0
+    elapsed: int64 = 0
+
+
+def push(heap: mut list[(int64, int64)], item: (int64, int64)):
+    heap.append(item)
+    mut i = heap.len() - 1
+    while i > 0:
+        parent = (i - 1) // 2
+        if not before(heap[i], heap[parent]):
+            break
+        heap.swap(i, parent)
+        i = parent
+
+
+def pop(heap: mut list[(int64, int64)]) -> (int64, int64):
+    last = heap.len() - 1
+    heap.swap(0, last)
+    item = heap.pop()
+    mut i = 0
+    while true:
+        mut child = 2 * i + 1
+        if child >= last:
+            break
+        if child + 1 < last and before(heap[child + 1], heap[child]):
+            child += 1
+        if not before(heap[child], heap[i]):
+            break
+        heap.swap(i, child)
+        i = child
+    return item
+
+
+def before(a: (int64, int64), b: (int64, int64)) -> bool:
+    if a[0] != b[0]:
+        return a[0] < b[0]
+    return a[1] < b[1]
+
+
+def make_plan(rng: mut Rng, steps: int64) -> list[Step]:
+    tools = ["search", "read_file", "run_tests", "edit", "fetch", "summarise"]
+    mut plan: list[Step] = []
+    for i in range(steps):
+        tool = tools[rng.next() % tools.len()].clone()
+        duration = 5 + rng.next() % 95
+        mut needs: list[str] = []
+        if i > 0:
+            for _ in range(rng.next() % 4):
+                view name = plan[rng.next() % i].name
+                if name not in needs:
+                    needs.append(name.clone())
+        plan.append(Step(name=f"{tool}_{i}", tool=tool, duration=duration, needs=needs))
+    return plan
+
+
+def skip_dependents(start: int64, children: list[list[int64]], status: mut list[Status]) -> int64:
+    mut skipped = 0
+    mut stack = [start]
+    while stack.len() > 0:
+        step = stack.pop()
+        for child in children[step]:
+            if status[child] == Status.Waiting:
+                status[child] = Status.Skipped
+                skipped += 1
+                stack.append(child)
+    return skipped
+
+
+def execute(plan: list[Step], rng: mut Rng, report: mut Report):
+    count = plan.len()
+    mut numbers: dict[str, int64] = {}
+    for i, step in enumerate(plan):
+        numbers[step.name.clone()] = i
+    mut children: list[list[int64]] = [[] for _ in range(count)]
+    mut missing = [0] * count
+    for i, step in enumerate(plan):
+        for need in step.needs:
+            children[numbers[need]].append(i)
+            missing[i] += 1
+
+    mut longest = [0] * count
+    for i in reversed(range(count)):
+        mut rest = 0
+        for child in children[i]:
+            rest = max(rest, longest[child])
+        longest[i] = plan[i].duration + rest
+
+    mut status = [Status.Waiting for _ in range(count)]
+    mut attempts = [0] * count
+    mut ready: list[(int64, int64)] = []
+    mut running: list[(int64, int64)] = []
+    for i in range(count):
+        if missing[i] == 0:
+            push(ready, (-longest[i], i))
+    mut clock = 0
+    mut free = 4
+    while ready.len() > 0 or running.len() > 0:
+        while free > 0 and ready.len() > 0:
+            _, step = pop(ready)
+            push(running, (clock + plan[step].duration, step))
+            free -= 1
+        finish, step = pop(running)
+        clock = finish
+        if rng.next() % 8 == 0:
+            attempts[step] += 1
+            if attempts[step] <= 2:
+                report.retries += 1
+                wait = 10 * attempts[step]
+                push(running, (clock + wait + plan[step].duration, step))
+                continue
+            status[step] = Status.Failed
+            report.failed += 1
+            report.skipped += skip_dependents(step, children, status)
+        else:
+            status[step] = Status.Finished
+            report.finished += 1
+            for child in children[step]:
+                missing[child] -= 1
+                if missing[child] == 0 and status[child] == Status.Waiting:
+                    push(ready, (-longest[child], child))
+        free += 1
+    report.elapsed += clock
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    plans = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut rng = Rng(state=17)
+    mut report = Report()
+    for _ in range(plans):
+        plan = make_plan(rng, 40)
+        execute(plan, rng, report)
+    print(
+        f"plan_graph_executor plans={plans} finished={report.finished} failed={report.failed} skipped={report.skipped} retries={report.retries} elapsed={report.elapsed}"
+    )

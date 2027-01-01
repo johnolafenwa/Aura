@@ -1,0 +1,431 @@
+# Makes a language model write valid JSON by masking the tokens that would break it.
+#
+# At every step the program follows the JSON grammar through each token of the
+# vocabulary, starting from the text written so far. Of the tokens that fit, the
+# one with the highest score is written, as in greedy decoding.
+import sys
+
+STARTS = [
+    "b",
+    "br",
+    "c",
+    "d",
+    "f",
+    "gl",
+    "h",
+    "k",
+    "l",
+    "m",
+    "n",
+    "p",
+    "s",
+    "st",
+    "t",
+    "w",
+]
+MIDDLES = ["a", "e", "i", "o", "u", "ai", "ee", "ou"]
+# Closing tokens come first. A long document is ended with the first token that fits.
+MARKS = [
+    "\"",
+    "}",
+    "]",
+    ":",
+    "{",
+    "[",
+    ",",
+    "{\"",
+    "[\"",
+    "\":",
+    "\": ",
+    "\": \"",
+    "\":\"",
+    "\",",
+    "\", ",
+    "\", \"",
+    "\",\"",
+    "\"}",
+    "\"]",
+    "\"}}",
+    "\"]}",
+    "\"},",
+    "\"},{\"",
+    "}}",
+    "]}",
+    "}]",
+    "},",
+    "],",
+    "}, {",
+    "[]",
+    "{}",
+    "[{\"",
+    ": ",
+    ": [",
+    ": {",
+    ": {\"",
+    ": [\"",
+    ", ",
+    ", \"",
+    "\n",
+    "\n  ",
+    ",\n  \"",
+    "\n}",
+    "\n]",
+    "true",
+    "false",
+    "null",
+    " true",
+    " null",
+    "\\n",
+    "\\\"",
+    "\\u",
+    "\\u00e9",
+    "é",
+    "1",
+    " 1",
+    "-",
+    ".5",
+    "e3",
+    "0.",
+]
+WORDS = ["true", "false", "null"]
+MOST_STEPS = 60
+MOST_DEPTH = 6
+SCORES = 4096
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def make_word(rng: mut Rng) -> str:
+    mut word = ""
+    for _ in range(1 + rng.next() % 3):
+        r = rng.next()
+        word += STARTS[r % 16] + MIDDLES[r // 16 % 8]
+    return word
+
+
+def make_vocabulary(rng: mut Rng) -> list[str]:
+    mut tokens = MARKS.copy()
+    for code in range(32, 127):
+        tokens.append(chr(code))
+    for number in range(10, 100):
+        tokens.append(number.to_string())
+    for i in range(1800):
+        word = make_word(rng)
+        style = i % 9
+        if style < 4:
+            tokens.append(word)
+        elif style < 7:
+            tokens.append(" " + word)
+        elif style == 7:
+            tokens.append("\"" + word)
+        else:
+            tokens.append(f"\"{word}\"")
+    return tokens
+
+
+# What the text is inside of. `Top` is outside every object and array.
+enum Container:
+    Top
+    Object
+    Array
+
+
+# What the grammar expects next.
+enum Mode:
+    Start
+    Value
+    FirstValue
+    FirstKey
+    NextKey
+    Text(in_key: bool)
+    Escape(in_key: bool)
+    Hex(in_key: bool, left: int64)
+    Colon
+    After
+    Minus
+    Zero
+    Digits
+    Point
+    Fraction
+    Exponent
+    ExponentSign
+    ExponentDigits
+    Word(word: int64, at: int64)
+
+
+enum Action:
+    Refuse
+    Go(Mode)
+    Open(Container)
+    Close
+
+
+def is_space(byte: uint8) -> bool:
+    return byte == 32 or byte == 10 or byte == 13 or byte == 9
+
+
+def is_digit(byte: uint8) -> bool:
+    return byte >= 48 and byte <= 57
+
+
+def is_hex(byte: uint8) -> bool:
+    return is_digit(byte) or byte >= 97 and byte <= 102 or byte >= 65 and byte <= 70
+
+
+def go_if(allowed: bool, mode: own Mode) -> Action:
+    return Action.Go(mode) if allowed else Action.Refuse
+
+
+# A comma, a closing bracket or a space after a value.
+def after_value(inside: Container, byte: uint8) -> Action:
+    if is_space(byte):
+        return Action.Go(Mode.After)
+    match inside:
+        case Container.Object:
+            if byte == 44:
+                return Action.Go(Mode.NextKey)
+            if byte == 125:
+                return Action.Close
+        case Container.Array:
+            if byte == 44:
+                return Action.Go(Mode.Value)
+            if byte == 93:
+                return Action.Close
+        case Container.Top:
+            pass
+    return Action.Refuse
+
+
+def start_value(byte: uint8) -> Action:
+    if byte == 34:
+        return Action.Go(Mode.Text(in_key=false))
+    if byte == 123:
+        return Action.Open(Container.Object)
+    if byte == 91:
+        return Action.Open(Container.Array)
+    if byte == 45:
+        return Action.Go(Mode.Minus)
+    if byte == 48:
+        return Action.Go(Mode.Zero)
+    if is_digit(byte):
+        return Action.Go(Mode.Digits)
+    if byte == 116:
+        return Action.Go(Mode.Word(word=0, at=1))
+    if byte == 102:
+        return Action.Go(Mode.Word(word=1, at=1))
+    if byte == 110:
+        return Action.Go(Mode.Word(word=2, at=1))
+    return Action.Refuse
+
+
+def after_number(inside: Container, byte: uint8, in_fraction: bool) -> Action:
+    if byte == 46 and not in_fraction:
+        return Action.Go(Mode.Point)
+    if byte == 101 or byte == 69:
+        return Action.Go(Mode.Exponent)
+    return after_value(inside, byte)
+
+
+def step(
+    mode: Mode,
+    inside: Container,
+    byte: uint8,
+    words: list[list[uint8]],
+) -> Action:
+    match mode:
+        case Mode.Start:
+            if byte == 123:
+                return Action.Open(Container.Object)
+            return go_if(is_space(byte), Mode.Start)
+        case Mode.Value:
+            return Action.Go(Mode.Value) if is_space(byte) else start_value(byte)
+        case Mode.FirstValue:
+            if byte == 93:
+                return Action.Close
+            return Action.Go(Mode.FirstValue) if is_space(byte) else start_value(byte)
+        case Mode.FirstKey:
+            if byte == 125:
+                return Action.Close
+            if byte == 34:
+                return Action.Go(Mode.Text(in_key=true))
+            return go_if(is_space(byte), Mode.FirstKey)
+        case Mode.NextKey:
+            if byte == 34:
+                return Action.Go(Mode.Text(in_key=true))
+            return go_if(is_space(byte), Mode.NextKey)
+        case Mode.Text(in_key):
+            if byte == 34:
+                return Action.Go(Mode.Colon if in_key else Mode.After)
+            if byte == 92:
+                return Action.Go(Mode.Escape(in_key=in_key))
+            return go_if(byte >= 32, Mode.Text(in_key=in_key))
+        case Mode.Escape(in_key):
+            if byte == 117:
+                return Action.Go(Mode.Hex(in_key=in_key, left=4))
+            return go_if(byte in b"\"\\/bfnrt", Mode.Text(in_key=in_key))
+        case Mode.Hex(in_key, left):
+            if left == 1:
+                return go_if(is_hex(byte), Mode.Text(in_key=in_key))
+            return go_if(is_hex(byte), Mode.Hex(in_key=in_key, left=left - 1))
+        case Mode.Colon:
+            if byte == 58:
+                return Action.Go(Mode.Value)
+            return go_if(is_space(byte), Mode.Colon)
+        case Mode.After:
+            return after_value(inside, byte)
+        case Mode.Minus:
+            if byte == 48:
+                return Action.Go(Mode.Zero)
+            return go_if(is_digit(byte), Mode.Digits)
+        case Mode.Zero:
+            return after_number(inside, byte, false)
+        case Mode.Digits:
+            return Action.Go(Mode.Digits) if is_digit(byte) else after_number(
+                inside,
+                byte,
+                false,
+            )
+        case Mode.Point:
+            return go_if(is_digit(byte), Mode.Fraction)
+        case Mode.Fraction:
+            return Action.Go(Mode.Fraction) if is_digit(byte) else after_number(
+                inside,
+                byte,
+                true,
+            )
+        case Mode.Exponent:
+            if byte == 43 or byte == 45:
+                return Action.Go(Mode.ExponentSign)
+            return go_if(is_digit(byte), Mode.ExponentDigits)
+        case Mode.ExponentSign:
+            return go_if(is_digit(byte), Mode.ExponentDigits)
+        case Mode.ExponentDigits:
+            return Action.Go(Mode.ExponentDigits) if is_digit(byte) else after_value(
+                inside,
+                byte,
+            )
+        case Mode.Word(word, at):
+            if at + 1 == words[word].len():
+                return go_if(byte == words[word][at], Mode.After)
+            return go_if(byte == words[word][at], Mode.Word(word=word, at=at + 1))
+
+
+def first_mode(container: Container) -> Mode:
+    match container:
+        case Container.Object:
+            return Mode.FirstKey
+        case _:
+            return Mode.FirstValue
+
+
+class Grammar:
+    words: list[list[uint8]]
+    mode: Mode
+    stack: list[Container]
+
+    def is_done(self) -> bool:
+        match self.mode:
+            case Mode.After:
+                return self.stack.is_empty()
+            case _:
+                return false
+
+    # Whether the text stays valid with this token added.
+    def allows(self, token: list[uint8]) -> bool:
+        mut mode = self.mode
+        # How much of the stack is left, and what the token itself opened.
+        mut depth = self.stack.len()
+        mut opened: list[Container] = []
+        for byte in token:
+            mut inside = Container.Top
+            if opened.len() > 0:
+                inside = opened[-1]
+            elif depth > 0:
+                inside = self.stack[depth - 1]
+            match own step(mode, inside, byte, self.words):
+                case Action.Refuse:
+                    return false
+                case Action.Go(next):
+                    mode = next
+                case Action.Open(container):
+                    if depth + opened.len() == MOST_DEPTH:
+                        return false
+                    mode = first_mode(container)
+                    opened.append(container)
+                case Action.Close:
+                    if opened.len() > 0:
+                        _ = opened.pop()
+                    else:
+                        depth -= 1
+                    mode = Mode.After
+        return true
+
+    def write(mut self, token: list[uint8]):
+        for byte in token:
+            mut inside = Container.Top
+            if self.stack.len() > 0:
+                inside = self.stack[-1]
+            match own step(self.mode, inside, byte, self.words):
+                case Action.Refuse:
+                    pass
+                case Action.Go(next):
+                    self.mode = next
+                case Action.Open(container):
+                    self.mode = first_mode(container)
+                    self.stack.append(container)
+                case Action.Close:
+                    _ = self.stack.pop()
+                    self.mode = Mode.After
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=367)
+    vocabulary = [token.to_bytes() for token in make_vocabulary(rng)]
+    scores = [rng.next() % 1000000 for _ in range(SCORES)]
+    words = [word.to_bytes() for word in WORDS]
+    mut steps = 0
+    mut allowed = 0
+    mut size = 0
+    mut checksum = 0
+    for _ in range(count):
+        mut grammar = Grammar(words=words.copy(), mode=Mode.Start, stack=[])
+        mut written = 0
+        while not grammar.is_done():
+            mask = [grammar.allows(token) for token in vocabulary]
+            # Stands in for the model: marks score a little higher than words.
+            offset = rng.next()
+            mut best = -1
+            mut best_score = -1
+            for id in range(vocabulary.len()):
+                if mask[id]:
+                    allowed += 1
+                    score = scores[(id + offset) % SCORES] + (
+                        20000 if id < MARKS.len() else 0
+                    )
+                    if written < MOST_STEPS and score > best_score or best < 0:
+                        best = id
+                        best_score = score
+            grammar.write(vocabulary[best])
+            size += vocabulary[best].len()
+            checksum = (checksum * 31 + best) % 1000000007
+            written += 1
+        steps += written
+    print(
+        f"json_grammar_mask documents={count} vocabulary={vocabulary.len()} steps={steps} allowed={allowed} bytes={size} checksum={checksum}"
+    )

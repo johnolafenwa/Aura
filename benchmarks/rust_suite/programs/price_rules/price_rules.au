@@ -1,0 +1,105 @@
+# Works out prices with rules that are functions kept in a list: some check an order, some
+# change its price, and one remembers what it has seen.
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+copy class Order:
+    customer: int64
+    items: int64
+    cents: int64
+    member: bool
+
+
+class Rule:
+    applies: def(Order) -> bool
+    price: def(int64) -> int64
+
+
+def percent_off(percent: int64) -> def(int64) -> int64:
+    return lambda cents: cents * (100 - percent) // 100
+
+
+def cents_off(amount: int64) -> def(int64) -> int64:
+    return lambda cents: max(cents - amount, 0)
+
+
+def at_least(cents: int64) -> def(Order) -> bool:
+    return lambda order: order.cents >= cents
+
+
+def many_items(count: int64) -> def(Order) -> bool:
+    return lambda order: order.items >= count
+
+
+def is_member(order: Order) -> bool:
+    return order.member
+
+
+def make_rules(count: int64, rng: mut Rng) -> list[Rule]:
+    # Starting from [the rule for members] does not build in 0.19.0 once the loop adds more.
+    mut rules: list[Rule] = []
+    rules.append(Rule(applies=is_member, price=percent_off(5)))
+    for i in range(count):
+        step = rng.next() % 9 + 1
+        if i % 2 == 0:
+            rules.append(Rule(applies=at_least(step * 10000), price=percent_off(step)))
+        else:
+            rules.append(Rule(applies=many_items(step * 2), price=cents_off(step * 25)))
+    return rules
+
+
+def price_of(order: Order, rules: list[Rule]) -> int64:
+    mut cents = order.cents
+    for rule in rules:
+        if rule.applies(order):
+            cents = rule.price(cents)
+    return cents
+
+
+# Every tenth order of a customer is free.
+def loyalty_card(customers: int64) -> Callable[mut def(int64) -> bool]:
+    mut counts: list[int64] = [0] * customers
+    def is_free(customer: int64) -> bool:
+        counts[customer] += 1
+        return counts[customer] % 10 == 0
+    return is_free
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=227)
+    rules = make_rules(12, rng)
+    mut is_free = loyalty_card(1000)
+    mut full = 0
+    mut paid = 0
+    mut free = 0
+    for _ in range(count):
+        order = Order(
+            customer=rng.next() % 1000,
+            items=1 + rng.next() % 20,
+            cents=500 + rng.next() % 100000,
+            member=rng.next() % 3 == 0,
+        )
+        full += order.cents
+        if is_free(order.customer):
+            free += 1
+        else:
+            paid += price_of(order, rules)
+    print(f"price_rules count={count} full={full} paid={paid} free={free}")

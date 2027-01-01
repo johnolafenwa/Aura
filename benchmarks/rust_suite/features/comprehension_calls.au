@@ -1,0 +1,17 @@
+# Calls functions and picks values inside a comprehension.
+import sys
+
+
+def clamp(value: int64, low: int64, high: int64) -> int64:
+    return max(low, min(high, value))
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    limited = [clamp(i * 13 % 500, 100, 400) for i in range(n)]
+    signs = [1 if value > 250 else -1 for value in limited]
+    mut balance = 0
+    for value, sign in zip(limited, signs):
+        balance += value * sign
+    print(f"comprehension_calls n={n} total={sum(limited)} balance={balance}")

@@ -1,0 +1,209 @@
+# Turns text into token ids with byte-pair encoding, as GPT-style tokenizers do.
+#
+# It learns a small set of merges from a word list first, so that no vocabulary
+# file is needed. Only the encoding is timed as work.
+import sys
+import time
+
+MERGES = 1000
+STARTS = [
+    "b",
+    "br",
+    "c",
+    "d",
+    "f",
+    "gl",
+    "h",
+    "k",
+    "l",
+    "m",
+    "n",
+    "p",
+    "s",
+    "st",
+    "t",
+    "w",
+]
+MIDDLES = ["a", "e", "i", "o", "u", "ai", "ee", "ou"]
+ENDS = ["", "n", "r", "s", "ng", "ck", "ly", "tion"]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def make_word(rng: mut Rng) -> str:
+    mut word = ""
+    for _ in range(1 + rng.next() % 3):
+        r = rng.next()
+        word += STARTS[r % 16] + MIDDLES[r // 16 % 8]
+    return word + ENDS[rng.next() % 8]
+
+
+# Words are separated by one space or a line end. Some end in punctuation, and
+# some are numbers.
+def make_text(count: int64, words: list[str], rng: mut Rng) -> str:
+    mut parts = list[str].with_capacity(count * 2)
+    for i in range(count):
+        style = rng.next() % 40
+        if i > 0:
+            parts.append("\n" if style == 0 else " ")
+        if style == 1:
+            parts.append((rng.next() % 100000).to_string())
+        elif style == 2:
+            parts.append(make_word(rng))
+        else:
+            # Common words have low numbers.
+            parts.append(words[rng.next() % (1 + rng.next() % words.len())].clone())
+        if style == 3 or style == 4:
+            parts.append(",")
+        elif style == 5:
+            parts.append("...")
+    return "".join(parts)
+
+
+copy class Pair:
+    left: int64
+    right: int64
+
+
+impl Eq for Pair
+
+
+impl Hash for Pair
+
+
+class Tokenizer:
+    ranks: dict[Pair, int64]
+
+    # Merges the best pair again and again until no pair is known.
+    def encode_piece(self, piece: Span[uint8], out: mut list[int64]):
+        mut symbols: list[int64] = []
+        for byte in piece:
+            symbols.append(byte as int64)
+        while symbols.len() > 1:
+            mut best = MERGES
+            for i in range(symbols.len() - 1):
+                match self.ranks.lookup(Pair(left=symbols[i], right=symbols[i + 1])):
+                    case Lookup.Found(rank):
+                        if rank < best:
+                            best = rank
+                    case Lookup.Missing:
+                        pass
+            if best == MERGES:
+                break
+            symbols = self.merged(symbols, best)
+        out.extend(symbols)
+
+    def merged(self, symbols: list[int64], rank: int64) -> list[int64]:
+        mut result: list[int64] = []
+        mut i = 0
+        while i < symbols.len():
+            if i + 1 < symbols.len():
+                match self.ranks.lookup(Pair(left=symbols[i], right=symbols[i + 1])):
+                    case Lookup.Found(found):
+                        if found == rank:
+                            result.append(256 + rank)
+                            i += 2
+                            continue
+                    case Lookup.Missing:
+                        pass
+            result.append(symbols[i])
+            i += 1
+        return result
+
+    def encode(self, text: list[uint8]) -> list[int64]:
+        mut out: list[int64] = []
+        mut start = 0
+        while start < text.len():
+            end = piece_end(text, start)
+            self.encode_piece(text[start:end], out)
+            start = end
+        return out
+
+
+def kind(byte: uint8) -> int64:
+    if byte >= 97 and byte <= 122:
+        return 0
+    if byte >= 48 and byte <= 57:
+        return 1
+    if byte == 32 or byte == 10:
+        return 2
+    return 3
+
+
+# A piece is a run of letters, digits or punctuation, with the space before it.
+def piece_end(text: list[uint8], start: int64) -> int64:
+    if text[start] == 10:
+        return start + 1
+    mut at = start
+    if text[at] == 32:
+        at += 1
+    wanted = kind(text[at])
+    while at < text.len() and kind(text[at]) == wanted:
+        at += 1
+    return at
+
+
+# Learns merges by counting every pair again after each merge.
+def learn(words: list[str]) -> Tokenizer:
+    mut tokenizer = Tokenizer(ranks={})
+    mut pieces: list[list[int64]] = []
+    for word in words:
+        mut piece = [32]
+        for byte in word.to_bytes():
+            piece.append(byte as int64)
+        pieces.append(piece)
+    for rank in range(MERGES):
+        mut counts: dict[Pair, int64] = {}
+        for piece in pieces:
+            for i in range(piece.len() - 1):
+                pair = Pair(left=piece[i], right=piece[i + 1])
+                match mut counts.lookup(pair):
+                    case Lookup.Found(count):
+                        count += 1
+                    case Lookup.Missing:
+                        counts[pair] = 1
+        mut best = Pair(left=0, right=0)
+        mut most = 0
+        for pair, count in counts.items():
+            if count > most or count == most and (
+                pair.left < best.left or pair.left == best.left and pair.right < best.right
+            ):
+                best = pair
+                most = count
+        tokenizer.ranks[best] = rank
+        for i in range(pieces.len()):
+            piece = tokenizer.merged(pieces[i], rank)
+            pieces[i] = piece
+    return tokenizer
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=211)
+    words = [make_word(rng) for _ in range(400)]
+    tokenizer = learn(words)
+    text = make_text(count, words, rng).to_bytes()
+    started = time.monotonic()
+    ids = tokenizer.encode(text)
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    mut checksum = 0
+    for id in ids:
+        checksum = (checksum * 31 + id) % 1000000007
+    print(
+        f"bpe_encode words={count} bytes={text.len()} tokens={ids.len()} checksum={checksum}"
+    )

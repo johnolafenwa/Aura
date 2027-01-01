@@ -1,0 +1,170 @@
+# Requests for the features of entities at a time, and the answers to them,
+# SPEC.md section 11.
+from columns import Column
+from columns import Table
+from columns import Type
+from columns import empty_table
+from columns import text_column
+from columns import whole_column
+from csv_input import Value
+from csv_input import open_csv
+from evaluate import evaluate
+from evaluate import with_default
+from faults import Fault
+from faults import Trouble
+from faults import detailed
+from faults import fault
+from registry import answers_of
+from state import State
+from syntax import Making
+from syntax import Service
+
+
+public class Requests:
+    """A request file: its columns, in their order, and the times."""
+    public table: Table
+    public times: list[int64]
+
+
+public class Finds:
+    """How the pairs of request and view came out."""
+    public hits: int64
+    public stale: int64
+    public missing: int64
+
+    public def text(self) -> str:
+        return f"hits={self.hits} stale={self.stale} missing={self.missing}"
+
+
+public def no_finds() -> Finds:
+    return Finds(hits=0, stale=0, missing=0)
+
+
+public class Found:
+    """What a view has for each request: some of its rows, and which of them
+    answers which request. -1 is for a request that gets the defaults."""
+    public rows: Table
+    public places: list[int64]
+
+
+def entities_of(state: State, service: Service) -> Result[list[str], Fault]:
+    """The entities that the views of a service are about."""
+    mut found: list[str] = []
+    for used in service.uses:
+        at = state.registry.view_place(used.view, used.version)
+        if at < 0:
+            return Result.Err(fault(Trouble.Unknown))
+        entity = state.registry.views[at].view.entity.clone()
+        if not found.contains(entity):
+            found.append(entity)
+    return Result.Ok(found)
+
+
+public def read_requests(
+    state: State,
+    service: Service,
+    path: str,
+) -> Result[Requests, Fault]:
+    entities = try entities_of(state, service)
+    mut needed = entities.copy()
+    needed.append("time")
+    mut reader = try open_csv(path)
+    _ = try reader.places_of(needed)
+    mut types: list[Type] = []
+    for name in reader.header:
+        if name == "time":
+            types.append(Type.Time)
+        elif entities.contains(name):
+            types.append(try state.registry.entity_type(name))
+        else:
+            types.append(Type.Str)
+    is_needed = [needed.contains(name) for name in reader.header]
+    # The values of each column. Only the list for its type is used.
+    mut wholes = [list[int64]() for _ in types]
+    mut texts = [list[str]() for _ in types]
+    mut present = [list[bool]() for _ in types]
+    mut count = 0
+    while reader.next():
+        count += 1
+        if not reader.is_whole():
+            return Result.Err(detailed(Trouble.Row, count.to_string()))
+        for i in range(len(types)):
+            match own reader.value(i, types[i]):
+                case Value.Whole(number):
+                    wholes[i].append(number)
+                    present[i].append(true)
+                case Value.Text(text):
+                    texts[i].append(text)
+                    present[i].append(true)
+                case Value.Null if not is_needed[i]:
+                    texts[i].append("")
+                    present[i].append(false)
+                case _:
+                    return Result.Err(detailed(Trouble.Row, count.to_string()))
+    mut table = empty_table([], [])
+    table.rows = count
+    mut times: list[int64] = []
+    for i in range(len(types)):
+        name = reader.header[i].clone()
+        if name == "time":
+            times = wholes[i].copy()
+        if types[i] == Type.Str:
+            table.add_column(name, text_column(texts[i].copy(), present[i].copy()))
+        else:
+            column = whole_column(types[i], wholes[i].copy(), present[i].copy())
+            table.add_column(name, column)
+    return Result.Ok(Requests(table=table, times=times))
+
+
+public def answers(
+    state: State,
+    service: Service,
+    requests: int64,
+    found: list[Found],
+) -> Result[Table, Fault]:
+    """The outputs of a service for all requests. `found` has what each view
+    that it uses gave, in their order."""
+    outputs = try answers_of(state.registry, service)
+    # Under the names that expressions use.
+    mut known = empty_table([], [])
+    known.rows = requests
+    for output in outputs:
+        if output.view < 0:
+            continue
+        name = state.registry.views[output.view].view.name.clone()
+        mut use_place = 0
+        for i in range(len(service.uses)):
+            if service.uses[i].view == name:
+                use_place = i
+        view given = found[use_place]
+        # The columns of a row start with the entity and the time.
+        column = given.rows.columns[output.place + 2].take(given.places)
+        fallback = state.registry.views[output.view].view.outputs[output.place]
+        known.add_column(output.name.clone(), with_default(column, fallback.fallback))
+    for output in service.derived:
+        match output.making:
+            case Making.Derived(value):
+                column = with_default(try evaluate(value, known), output.fallback)
+                known.add_column(output.name.clone(), column)
+            case Making.Feature(_):
+                pass
+    # The columns have other names outside.
+    known.names = [output.column.clone() for output in outputs]
+    return Result.Ok(known)
+
+
+public def key_column(requests: Requests, entity: str) -> Result[Column, Fault]:
+    """The keys of one entity in all requests."""
+    place = requests.table.place_of(entity)
+    if place < 0:
+        return Result.Err(fault(Trouble.Header))
+    return Result.Ok(requests.table.columns[place].copied())
+
+
+public def beside(left: own Table, right: own Table) -> Table:
+    """The columns of two tables with the same rows."""
+    mut joined = left
+    mut names = right.names.copy()
+    for column in own right.columns:
+        joined.add_column(names.pop(0), column)
+    return joined

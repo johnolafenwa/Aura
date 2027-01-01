@@ -1,0 +1,182 @@
+# Reads the events that count for a view, SPEC.md section 10.
+from colfile import Stored
+from colfile import open_table
+from columns import Cells
+from columns import Column
+from columns import Table
+from columns import Type
+from columns import empty_table
+from evaluate import evaluate
+from faults import Fault
+from faults import Trouble
+from faults import fault
+from keys import Ordered
+from keys import order_by_key
+from state import State
+from syntax import Expr
+from syntax import Making
+from syntax import View
+
+
+public class Events:
+    """The fields that a view needs of the events that count, sorted by entity
+    and time."""
+    # The fields under their names in the source.
+    public fields: Table
+    public times: list[int64]
+    public entities: Column
+    # The events of entity `k` are those from `bounds[k]` to `bounds[k + 1]`.
+    public bounds: list[int64]
+
+
+public def names_in(expr: Expr, names: mut list[str]):
+    """Adds the names that an expression uses, each once."""
+    match expr:
+        case Expr.Constant(_):
+            pass
+        case Expr.Name(name):
+            if not names.contains(name):
+                names.append(name.clone())
+        case Expr.Negate(operand) | Expr.Not(operand) | Expr.IsNull(operand):
+            names_in(operand, names)
+        case Expr.And(sides) | Expr.Or(sides):
+            names_in(sides.left, names)
+            names_in(sides.right, names)
+        case Expr.Arithmetic(_, sides) | Expr.Compare(_, sides):
+            names_in(sides.left, names)
+            names_in(sides.right, names)
+        case Expr.Call(call):
+            for argument in call.arguments:
+                names_in(argument, names)
+
+
+def fields_needed(view: View) -> list[str]:
+    """The fields that the features of a view are made of."""
+    mut found: list[str] = []
+    for output in view.outputs:
+        match output.making:
+            case Making.Feature(aggregate):
+                if aggregate.field != "" and not found.contains(aggregate.field):
+                    found.append(aggregate.field.clone())
+            case Making.Derived(_):
+                pass
+    return found
+
+
+class Wanted:
+    """What to read of the files of a source."""
+    # The entity's column, the time, and the fields that are needed.
+    names: list[str]
+    # The fields of `where`.
+    tested: list[str]
+    # Events before this time do not matter.
+    since: int64
+
+
+def places_in(file: Stored, names: list[str]) -> Result[list[int64], Fault]:
+    mut found: list[int64] = []
+    for name in names:
+        place = file.place_of(name)
+        if place < 0:
+            return Result.Err(fault(Trouble.Corrupt))
+        found.append(place)
+    return Result.Ok(found)
+
+
+def is_true(column: Column) -> list[bool]:
+    """Where a truth value is true."""
+    match column.cells:
+        case Cells.Whole(values):
+            mut found = list[bool].with_capacity(len(values))
+            for i in range(len(values)):
+                found.append(column.present[i] and values[i] == 1)
+            return found
+        case Cells.Texts(_):
+            return [false] * column.size()
+
+
+def numbers_of(column: Column) -> list[int64]:
+    return match column.cells:
+        case Cells.Whole(values): values.copy()
+        case Cells.Texts(_): [0] * column.size()
+
+
+def read_batch(
+    path: str,
+    view: View,
+    wanted: Wanted,
+    with_late: bool,
+) -> Result[Table, Fault]:
+    """The events of one file that count."""
+    file = try open_table(path)
+    places = try places_in(file, wanted.names)
+    groups = file.groups_from(places[1], wanted.since)
+    table = try file.read_columns(places, groups)
+    late = try file.read_columns(try places_in(file, ["late"]), groups)
+    mut passes = [true] * table.rows
+    for condition in view.filter:
+        tested = try file.read_columns(try places_in(file, wanted.tested), groups)
+        passes = is_true(try evaluate(condition, tested))
+    lateness = is_true(late.columns[0])
+    times = numbers_of(table.columns[1])
+    mut rows: list[int64] = []
+    for row in range(table.rows):
+        if passes[row] and (with_late or not lateness[row]):
+            if times[row] >= wanted.since:
+                rows.append(row)
+    return Result.Ok(table.take(rows))
+
+
+public def load_events(
+    state: State,
+    root: str,
+    at: int64,
+    absorbed: int64,
+    since: int64,
+) -> Result[Events, Fault]:
+    """The events of the view at `at` from the time `since` on. Late ones count
+    in the first `absorbed` batches."""
+    requires 0 <= at and at < len(state.registry.views)
+    view view = state.registry.views[at].view
+    from_place = state.registry.source_place(view.source)
+    if from_place < 0:
+        return Result.Err(fault(Trouble.Corrupt))
+    view source = state.registry.sources[from_place]
+    mut names: list[str] = []
+    for entity in source.entities:
+        if entity.entity == view.entity:
+            names.append(entity.column.clone())
+    names.append(source.time.clone())
+    names.extend(fields_needed(view))
+    mut tested: list[str] = []
+    for condition in view.filter:
+        names_in(condition, tested)
+    # An expression without names still needs to know how many rows there are.
+    tested.append(source.time.clone())
+    mut types: list[Type] = []
+    fields = try state.registry.source_columns(source)
+    for name in names:
+        for field in fields:
+            if field.name == name:
+                types.append(field.type)
+    wanted = Wanted(names=names, tested=tested, since=since)
+    mut found = empty_table(wanted.names.copy(), types)
+    view batches = state.sources[from_place].batches
+    for i in range(len(batches)):
+        if batches[i].file.name != "":
+            path = f"{root}/events/{batches[i].file.name}"
+            found.append(try read_batch(path, view, wanted, i < absorbed))
+    return Result.Ok(sorted_events(found))
+
+
+def sorted_events(table: Table) -> Events:
+    times = numbers_of(table.columns[1])
+    ordered: Ordered = order_by_key(table.columns[0], times)
+    fields = table.take(ordered.rows)
+    ordered_times = numbers_of(fields.columns[1])
+    return Events(
+        fields=fields,
+        times=ordered_times,
+        entities=ordered.keys,
+        bounds=ordered.starts,
+    )

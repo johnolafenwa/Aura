@@ -1,0 +1,112 @@
+# Lexical and numeric conventions shared by source, JSON and conversions.
+public def digit(code: int64) -> bool:
+    ensures not result or (0 <= code - 48 and code - 48 <= 9)
+    return 48 <= code <= 57
+
+
+public def letter(code: int64) -> bool:
+    ensures not result or (65 <= code <= 122)
+    return 65 <= code <= 90 or 97 <= code <= 122
+
+
+public def space(code: int64) -> bool:
+    ensures not result or (9 <= code <= 32)
+    return code == 32 or code == 9 or code == 13 or code == 10
+
+
+public def name_start(code: int64) -> bool:
+    return letter(code) or code == 95 or code == 36
+
+
+public def name_part(code: int64) -> bool:
+    return name_start(code) or digit(code)
+
+
+public def value(code: int64) -> int64:
+    ensures -1 <= result <= 35
+    ensures code < 48 or code > 57 or result == code - 48
+    if 48 <= code <= 57:
+        return code - 48
+    if 65 <= code <= 90:
+        return code - 55
+    if 97 <= code <= 122:
+        return code - 87
+    return -1
+
+
+public def contains(options: list[str], word: str) -> bool:
+    for option in options:
+        if option == word:
+            return true
+    return false
+
+
+public def integer(text: str, radix: int64) -> Result[int64, str]:
+    """Parse a signed ASCII integer. Stop before an out-of-domain
+    magnitude could overflow the host integer."""
+    if radix < 2 or radix > 36:
+        return Result.Err("range")
+    clean = text.trim()
+    negative = clean.starts_with("-")
+    start = 1 if negative or clean.starts_with("+") else 0
+    if start == len(clean):
+        return Result.Err("number")
+    mut number = 0
+    for i in range(start, len(clean)):
+        n = value(ord(clean[i]))
+        if n < 0 or n >= radix:
+            return Result.Err("number")
+        number = number * radix + n
+        if number >= 1000000000000000:
+            return Result.Err("number")
+    if negative:
+        return Result.Ok(-number)
+    return Result.Ok(number)
+
+
+public def index(text: str) -> int64:
+    """Canonical property index or -1. Very large indices are outside
+    every array in the dialect, but still count as numeric for writes."""
+    if len(text) == 0:
+        return -1
+    if len(text) > 1 and text.starts_with("0"):
+        return -1
+    mut number = 0
+    for i in range(len(text)):
+        code = ord(text[i])
+        if not digit(code):
+            return -1
+        if number <= 1000000:
+            number = number * 10 + code - 48
+    return number
+
+
+public def hex(text: str, position: int64, width: int64) -> int64:
+    if position + width > len(text):
+        return -1
+    mut number = 0
+    for i in range(width):
+        n = value(ord(text[position + i]))
+        if n < 0 or n >= 16:
+            return -1
+        number = number * 16 + n
+    if number > 127:
+        return -1
+    return number
+
+
+public def escape(code: int64) -> int64:
+    """Return the common string escape with this letter."""
+    if code == 110:
+        return 10
+    if code == 116:
+        return 9
+    if code == 114:
+        return 13
+    if code == 98:
+        return 8
+    if code == 102:
+        return 12
+    if code == 34 or code == 92 or code == 47:
+        return code
+    return -1

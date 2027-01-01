@@ -1,0 +1,163 @@
+# The catalog: everything but the points, as operations that make it, SPEC.md
+# section 12.
+import binary
+from binary import Cursor
+from changes import Beginning
+from changes import Change
+from changes import append_change
+from changes import read_change
+from faults import Fault
+from runs import Run
+from runs import Version
+from sweeps import Sweep
+from sweeps import Trial
+from syntax import NamedParameter
+from syntax import NamedText
+from tracker import Tracker
+from tracker import new_tracker
+from values import copied_parameter
+
+OPENING: str = "XTCAT001"
+
+
+public class Catalog:
+    public epoch: int64
+    public next_segment: int64
+    # The numbers of the segments in use.
+    public segments: list[int64]
+    public tracker: Tracker
+
+
+# Writing.
+
+
+public def encode(
+    epoch: int64,
+    next_segment: int64,
+    segments: list[int64],
+    tracker: Tracker,
+) -> list[uint8]:
+    """The bytes of the file."""
+    mut body: list[uint8] = []
+    binary.append_count(body, tracker.next_run)
+    binary.append_count(body, next_segment)
+    binary.append_count(body, len(segments))
+    for number in segments:
+        binary.append_count(body, number)
+    for name in tracker.projects:
+        append_change(body, Change.Project(name.clone()))
+    for number in tracker.runs.keys():
+        append_run(body, tracker.runs[number])
+    for position, sweep in enumerate(tracker.sweeps):
+        append_sweep(body, position, sweep)
+    append_change(body, Change.Clock(tracker.clock))
+    mut data = OPENING.to_bytes()
+    binary.append_u32(data, epoch)
+    binary.append_u32(data, len(body))
+    binary.append_u32(data, binary.crc32(body, 0) as int64)
+    data.extend(body)
+    return data
+
+
+def append_run(body: mut list[uint8], run: Run):
+    """The operations that make a run without its points."""
+    append_change(
+        body,
+        Change.Start(
+            Beginning(
+                run=run.number,
+                project=run.project,
+                parent=run.parent,
+                time=run.created,
+                name=run.name.clone(),
+            )
+        ),
+    )
+    if not run.parameters.is_empty():
+        mut values: list[NamedParameter] = []
+        for name in sorted(run.parameters.keys()):
+            value = copied_parameter(run.parameters[name])
+            values.append(NamedParameter(name=name.clone(), value=value))
+        append_change(body, Change.Parameters(run.number, values))
+    if not run.tags.is_empty():
+        mut texts: list[NamedText] = []
+        for name in sorted(run.tags.keys()):
+            texts.append(NamedText(name=name.clone(), text=run.tags[name].clone()))
+        append_change(body, Change.Tags(run.number, texts))
+    for name in sorted(run.artefacts.keys()):
+        for version in run.artefacts[name]:
+            copy = Version(hash=version.hash.clone(), size=version.size)
+            append_change(body, Change.Artefact(run.number, name.clone(), copy))
+    ended = run.ended
+    if ended is not None:
+        append_change(body, Change.End(run.number, run.state, ended))
+
+
+def append_sweep(body: mut list[uint8], position: int64, sweep: Sweep):
+    """The operations that make a sweep with all its trials."""
+    append_change(body, Change.Sweep(copied_sweep(sweep)))
+    for i, trial in enumerate(sweep.trials):
+        if trial.run != 0:
+            append_change(body, Change.Trial(position, i, trial.run))
+
+
+def copied_sweep(sweep: Sweep) -> Sweep:
+    mut trials: list[Trial] = []
+    for trial in sweep.trials:
+        values = [copied_parameter(value) for value in trial.values]
+        trials.append(Trial(rung=trial.rung, values=values, run=0))
+    mut copy = Sweep(
+        name=sweep.name.clone(),
+        project=sweep.project,
+        method=sweep.method,
+        rounds=sweep.rounds,
+        keep=sweep.keep,
+        highest=sweep.highest,
+        measure=None,
+        axes=sweep.axes.copy(),
+        trials=trials,
+    )
+    view measure = sweep.measure
+    if measure is not None:
+        copy.measure = measure.copied()
+    return copy
+
+
+# Reading.
+
+
+public def decode(data: own list[uint8]) -> Result[Catalog, Fault]:
+    """What a file holds. Anything that does not fit is `Corrupt`."""
+    mut cursor = Cursor(data=data, at=0)
+    if try cursor.take(8) != OPENING.to_bytes():
+        return Result.Err(Fault.Corrupt)
+    epoch = try cursor.u32()
+    size = try cursor.u32()
+    checksum = try cursor.u32()
+    if size != cursor.left():
+        return Result.Err(Fault.Corrupt)
+    body = try cursor.take(size)
+    if (binary.crc32(body, 0) as int64) != checksum:
+        return Result.Err(Fault.Corrupt)
+    mut inner = Cursor(data=body, at=0)
+    next_run = try inner.count()
+    next_segment = try inner.count()
+    count = try inner.size()
+    mut segments: list[int64] = []
+    for _ in range(count):
+        segments.append(try inner.count())
+    mut tracker = new_tracker()
+    while inner.left() > 0:
+        change = try read_change(inner)
+        try tracker.apply(change)
+    if tracker.next_run > next_run:
+        return Result.Err(Fault.Corrupt)
+    tracker.next_run = next_run
+    return Result.Ok(
+        Catalog(
+            epoch=epoch,
+            next_segment=next_segment,
+            segments=segments,
+            tracker=tracker,
+        )
+    )

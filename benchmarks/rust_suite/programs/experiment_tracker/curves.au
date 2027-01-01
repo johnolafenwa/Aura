@@ -1,0 +1,162 @@
+# The lines of a chart, SPEC.md section 9.
+import math
+from evaluate import value_for_run
+from faults import Fault
+from points import Points
+from points import no_points
+from points import with_values
+from queries import groups_by
+from runs import Run
+from smoothing import smoothed
+from smoothing import thinned
+from store import Store
+from syntax import ChartOptions
+from syntax import Expr
+from syntax import Smoothing
+from units import billionths
+from values import cell_of
+
+
+public class Curve:
+    """A line with its label. The band around it goes from `lows` to
+    `highs`."""
+    public label: str
+    public steps: list[float64]
+    public values: list[float64]
+    public lows: list[float64]
+    public highs: list[float64]
+
+    public def add(
+        mut self,
+        step: float64,
+        value: float64,
+        low: float64,
+        high: float64,
+    ):
+        self.steps.append(step)
+        self.values.append(value)
+        self.lows.append(low)
+        self.highs.append(high)
+
+
+def new_curve(label: str) -> Curve:
+    return Curve(label=label.clone(), steps=[], values=[], lows=[], highs=[])
+
+
+copy class Spot:
+    """What the runs of a group have at a step."""
+    total: float64
+    count: int64
+    low: float64
+    high: float64
+
+
+public def curves_of(
+    store: Store,
+    runs: list[int64],
+    metric: str,
+    options: ChartOptions,
+) -> Result[list[Curve], Fault]:
+    """A line for each run or group of runs that has points to show."""
+    mut curves: list[Curve] = []
+    for group in try grouped(store, runs, options):
+        label = try label_of(store, options.band, group[0])
+        whole = try curve_of(store, group, metric, options.smoothing, label)
+        shown = logarithms(whole) if options.is_log else whole
+        if shown.steps.is_empty():
+            continue
+        curves.append(
+            part_of(shown, thinned(shown.steps, shown.values, options.points))
+        )
+    return Result.Ok(curves)
+
+
+def grouped(
+    store: Store,
+    runs: list[int64],
+    options: ChartOptions,
+) -> Result[list[list[int64]], Fault]:
+    """The runs of each line."""
+    view band = options.band
+    if band is None:
+        return Result.Ok([[run] for run in runs])
+    return groups_by(store, runs, band)
+
+
+def label_of(store: Store, band: Expr | None, run: int64) -> Result[str, Fault]:
+    """The label of the line with a run as its first."""
+    if band is None:
+        return Result.Ok(f"{run} {store.tracker.runs[run].name}")
+    text = cell_of(try value_for_run(store, band, run))
+    return Result.Ok("missing" if text is None else text)
+
+
+public def points_with_values(
+    store: Store,
+    run: Run,
+    metric: str,
+) -> Result[Points, Fault]:
+    """The points of a metric that are not `nan`, none if the run has no such
+    metric."""
+    if metric not in run.series:
+        return Result.Ok(no_points())
+    return Result.Ok(with_values(try store.points(run, metric)))
+
+
+def curve_of(
+    store: Store,
+    group: list[int64],
+    metric: str,
+    smoothing: Smoothing,
+    label: str,
+) -> Result[Curve, Fault]:
+    """The mean of some runs at each step that one of them has."""
+    mut spots: dict[int64, Spot] = {}
+    for run in group:
+        points = try points_with_values(store, store.tracker.runs[run], metric)
+        values = smoothed(points.units, smoothing)
+        for i, step in enumerate(points.steps):
+            add_value(spots, step, values[i])
+    mut curve = new_curve(label)
+    for step in sorted(spots.keys()):
+        spot = spots[step]
+        value = spot.total / spot.count.to_float()
+        curve.add(step.to_float(), value, spot.low, spot.high)
+    return Result.Ok(curve)
+
+
+def add_value(spots: mut dict[int64, Spot], step: int64, value: float64):
+    match mut spots.lookup(step):
+        case Lookup.Found(spot):
+            spot.total += value
+            spot.count += 1
+            spot.low = min(spot.low, value)
+            spot.high = max(spot.high, value)
+        case Lookup.Missing:
+            spots[step] = Spot(total=value, count=1, low=value, high=value)
+
+
+def logarithms(curve: Curve) -> Curve:
+    """The powers of ten of a line, where all of it is above 0."""
+    mut found = new_curve(curve.label)
+    for i in range(len(curve.steps)):
+        if curve.lows[i] > 0.0:
+            found.add(
+                curve.steps[i],
+                power_of(curve.values[i]),
+                power_of(curve.lows[i]),
+                power_of(curve.highs[i]),
+            )
+    return found
+
+
+def power_of(value: float64) -> float64:
+    return billionths(math.log10(value))
+
+
+def part_of(curve: Curve, kept: list[int64]) -> Curve:
+    """The points at some positions."""
+    mut found = new_curve(curve.label)
+    for i in kept:
+        found.add(curve.steps[i], curve.values[i], curve.lows[i], curve.highs[i])
+    return found

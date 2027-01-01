@@ -1,0 +1,188 @@
+# Makes up words and learns a byte-pair vocabulary from them, SPEC.md section 3.
+import bytes
+import fs
+from faults import Fault
+from minstd import Rng
+from minstd import new_rng
+
+public WORD_COUNT: int64 = 300
+
+STARTS: list[str] = [
+    "b",
+    "br",
+    "c",
+    "d",
+    "f",
+    "gr",
+    "h",
+    "k",
+    "l",
+    "m",
+    "n",
+    "p",
+    "qu",
+    "r",
+    "s",
+    "st",
+    "t",
+    "tr",
+    "v",
+    "w",
+]
+MIDDLES: list[str] = ["a", "e", "i", "o", "u", "ai", "ea", "é", "ou", "ü"]
+ENDS: list[str] = ["", "n", "r", "s", "ng", "ck", "ly", "tion", "日", "ment"]
+
+
+copy class Pair:
+    left: int64
+    right: int64
+
+
+impl Eq for Pair
+
+
+impl Hash for Pair
+
+
+public class Word:
+    public text: str
+    # How often it occurs in the texts that the vocabulary is learned from.
+    public count: int64
+
+
+public def make_word(rng: mut Rng) -> str:
+    mut word = ""
+    for _ in range(rng.below(3) + 1):
+        r = rng.next()
+        word += STARTS[r % 20] + MIDDLES[r // 20 % 10]
+    return word + ENDS[rng.below(10)]
+
+
+public def make_words(seed: int64) -> list[Word]:
+    mut rng = new_rng(seed)
+    mut words: list[Word] = []
+    for _ in range(WORD_COUNT):
+        text = make_word(rng)
+        words.append(Word(text=text, count=rng.below(50) + 1))
+    return words
+
+
+class Piece:
+    symbols: list[int64]
+    count: int64
+
+
+class Learner:
+    pieces: list[Piece]
+    tokens: list[list[uint8]]
+    known: set[str]
+
+    def add_token(mut self, token: own list[uint8]):
+        self.known.add(bytes.base64_encode(token))
+        self.tokens.append(token)
+
+    def joined(self, pair: Pair) -> list[uint8]:
+        return self.tokens[pair.left] + self.tokens[pair.right]
+
+    def count_pairs(self) -> dict[Pair, int64]:
+        mut counts: dict[Pair, int64] = {}
+        for piece in self.pieces:
+            count_piece(piece, counts)
+        return counts
+
+    def best_pair(self) -> Pair | None:
+        """The pair that occurs most often and would give a new token."""
+        mut best: Pair | None = None
+        mut most = 0
+        mut chosen = Pair(left=0, right=0)
+        for pair, count in self.count_pairs().items():
+            if count < most or (count == most and not comes_before(pair, chosen)):
+                continue
+            if bytes.base64_encode(self.joined(pair)) in self.known:
+                continue
+            most = count
+            chosen = pair
+            best = pair
+        return best
+
+    def replace(mut self, pair: Pair, token: int64):
+        for piece in mut self.pieces:
+            replace_pair(piece, pair, token)
+
+
+def count_piece(piece: Piece, counts: mut dict[Pair, int64]):
+    for i in range(len(piece.symbols) - 1):
+        pair = Pair(left=piece.symbols[i], right=piece.symbols[i + 1])
+        match mut counts.lookup(pair):
+            case Lookup.Found(count):
+                count += piece.count
+            case Lookup.Missing:
+                counts[pair] = piece.count
+
+
+def comes_before(pair: Pair, other: Pair) -> bool:
+    if pair.left != other.left:
+        return pair.left < other.left
+    return pair.right < other.right
+
+
+def replace_pair(piece: mut Piece, pair: Pair, token: int64):
+    mut i = 0
+    while i + 1 < len(piece.symbols):
+        invariant i >= 0
+        if piece.symbols[i] == pair.left and piece.symbols[i + 1] == pair.right:
+            piece.symbols[i] = token
+            _ = piece.symbols.pop(i + 1)
+        i += 1
+
+
+public def learn(ranks: int64, seed: int64) -> list[list[uint8]]:
+    """The tokens of a vocabulary by rank. There are fewer than `ranks` when no
+    pair is left to join."""
+    requires ranks >= 256
+    mut learner = Learner(pieces=[], tokens=[], known=set[str]())
+    for byte in range(256):
+        learner.add_token([byte as uint8])
+    for word in make_words(seed):
+        text = " " + word.text
+        symbols = [byte as int64 for byte in text.to_bytes()]
+        learner.pieces.append(Piece(symbols=symbols, count=word.count))
+    while len(learner.tokens) < ranks:
+        match learner.best_pair():
+            case Pair as pair:
+                token = learner.joined(pair)
+                rank = len(learner.tokens)
+                learner.replace(pair, rank)
+                learner.add_token(token)
+            case None:
+                break
+    return learner.tokens
+
+
+public def tokenizer_text(tokens: list[list[uint8]]) -> str:
+    """The tokenizer file."""
+    mut lines: list[str] = []
+    for rank, token in enumerate(tokens):
+        lines.append(f"{bytes.base64_encode(token)} {rank}\n")
+    return "".join(lines)
+
+
+public class Learned:
+    """What was written."""
+    public ranks: int64
+    public data: list[uint8]
+
+
+public def write_tokenizer(
+    path: str,
+    ranks: int64,
+    seed: int64,
+) -> Result[Learned, Fault]:
+    requires ranks >= 256
+    tokens = learn(ranks, seed)
+    data = tokenizer_text(tokens).to_bytes()
+    match fs.write_bytes(path, data):
+        case Result.Ok(_):
+            return Result.Ok(Learned(ranks=len(tokens), data=data))
+        case Result.Err(_):
+            return Result.Err(Fault.Io)

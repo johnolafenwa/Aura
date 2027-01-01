@@ -1,0 +1,23 @@
+# Yields batches of numbers from a longer list.
+import sys
+from iter import Generator
+
+
+def batches(values: own list[int64], size: int64) -> Generator[list[int64]]:
+    mut start = 0
+    while start < len(values):
+        end = min(start + size, len(values))
+        yield values[start:end]
+        start = end
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    values = [i * 31 % 1009 for i in range(n)]
+    mut count = 0
+    mut best = 0
+    for batch in batches(values, 32):
+        count += 1
+        best = max(best, sum(batch))
+    print(f"generator_batches n={n} batches={count} best={best}")

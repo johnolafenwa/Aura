@@ -1,0 +1,4 @@
+# Only the last group of a file may have fewer than 4096 rows.
+apply "short-group.features"
+drift s "one-group"
+drift s "short-group"

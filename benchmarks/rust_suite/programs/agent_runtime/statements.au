@@ -1,0 +1,141 @@
+# The statements of a script as they were read, before their names are looked
+# up, SPEC.md section 4.
+from definitions import Agent
+from definitions import Limits
+from definitions import Model
+from definitions import Ranged
+from definitions import Retry
+from definitions import Type
+from syntax import Expr
+
+
+public class ModelSource:
+    public model: Model
+    # In the order of the source, as in the other definitions.
+    public numbers: list[Ranged]
+
+
+public class ToolSource:
+    public name: str
+    public latency: int64
+    public fail: int64
+    public error: str
+    # None when any object will do.
+    public schema: Expr | None
+    public result: Expr
+    public numbers: list[Ranged]
+
+
+public class AgentSource:
+    """The agent is whole but for the place of its model."""
+    public agent: Agent
+    public model: str | None
+    public numbers: list[Ranged]
+
+
+public class ParameterSource:
+    public name: str
+    public type: Type
+    public default: Expr | None
+
+
+public enum Verb:
+    """What a step does."""
+    Set
+    Call
+    Ask
+    Run
+
+
+public enum Option:
+    After(names: list[str])
+    When(condition: Expr)
+    Retry(retry: Retry)
+    Timeout(limit: int64)
+    Recover(value: Expr)
+    Agent(name: str)
+
+
+public class Loop:
+    """`each item in list lanes n`."""
+    public item: str
+    public values: Expr
+    public lanes: int64
+
+
+public class StepSource:
+    public name: str
+    public loop: Loop | None
+    public verb: Verb
+    # The tool of `call`, the plan of `run`, the step after `continue`.
+    public target: str
+    public operand: Expr
+    public options: list[Option]
+
+
+public class PlanSource:
+    public name: str
+    public parameters: list[ParameterSource]
+    public agent: str
+    public parallel: int64
+    public limits: Limits
+    public steps: list[StepSource]
+    public result: Expr
+    public numbers: list[Ranged]
+
+
+public class AnswerRule:
+    """An approval that is given ahead: `yes to tool after time`."""
+    public tool: str
+    public is_yes: bool
+    public after: int64
+
+
+public class Decision:
+    """The answer of a person to the approval with this id."""
+    public id: int64
+    public is_yes: bool
+
+
+public class RunSource:
+    public plan: str
+    public arguments: Expr
+    public name: str
+    public seed: int64
+    public stop: int64 | None
+    public answers: list[AnswerRule]
+    public numbers: list[Ranged]
+
+
+public class ResumeSource:
+    public name: str
+    public stop: int64 | None
+    public answers: list[Decision]
+    public numbers: list[Ranged]
+
+
+public enum Show:
+    Log(name: str, kind: str | None)
+    Table(name: str)
+    Messages(name: str, step: str, item: int64)
+    State(name: str)
+    File(path: str)
+    Tool(name: str)
+
+
+public enum Statement:
+    Model(source: ModelSource)
+    Tool(source: ToolSource)
+    Agent(source: AgentSource)
+    Plan(source: PlanSource)
+    File(path: str, text: str)
+    Remove(path: str)
+    Eval(value: Expr)
+    Run(source: RunSource)
+    Resume(source: ResumeSource)
+    Replay(name: str)
+    Tear(name: str, size: int64)
+    Alter(name: str, record: int64, old: str, new: str)
+    Show(what: Show)
+    Forget(name: str)
+    Totals

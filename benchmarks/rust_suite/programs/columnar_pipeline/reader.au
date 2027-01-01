@@ -1,0 +1,95 @@
+# The tokens of one statement, read from left to right by the parser.
+from faults import Fault
+from words import Kind
+from words import Token
+
+
+public class Reader:
+    found: list[Token]
+    # Always below `len(found)`. As a class invariant, 0.19.0 cannot prove that
+    # at a call through the parser's field.
+    at: int64
+
+    public def peek(self) -> Kind:
+        return self.found[self.at].kind
+
+    public def number(self) -> int64:
+        return self.found[self.at].number
+
+    public def text(self) -> str:
+        return self.found[self.at].text.clone()
+
+    public def is_after(self, kind: Kind) -> bool:
+        """Whether the token after the next one is of this kind."""
+        return self.at + 1 < len(self.found) and self.found[self.at + 1].kind == kind
+
+    public def step(mut self):
+        """Moves past a token. The last one, `End`, stays."""
+        if self.at + 1 < len(self.found):
+            self.at += 1
+
+    public def accept(mut self, kind: Kind) -> bool:
+        """Takes the next token if it is of this kind."""
+        if self.peek() != kind:
+            return false
+        self.step()
+        return true
+
+    public def expect(mut self, kind: Kind) -> Result[None, Fault]:
+        if self.accept(kind):
+            return Result.Ok(None)
+        return Result.Err(Fault.Syntax)
+
+    public def is_word(self, word: str) -> bool:
+        """Whether the next token is this name. The words of the statements and
+        the stages are names like any other."""
+        return self.peek() == Kind.Name and self.found[self.at].text == word
+
+    public def accept_word(mut self, word: str) -> bool:
+        if not self.is_word(word):
+            return false
+        self.step()
+        return true
+
+    public def expect_word(mut self, word: str) -> Result[None, Fault]:
+        if self.accept_word(word):
+            return Result.Ok(None)
+        return Result.Err(Fault.Syntax)
+
+    public def name(mut self) -> Result[str, Fault]:
+        if self.peek() != Kind.Name:
+            return Result.Err(Fault.Syntax)
+        found = self.text()
+        self.step()
+        return Result.Ok(found)
+
+    public def names(mut self) -> Result[list[str], Fault]:
+        """One or more names with commas between them."""
+        mut found: list[str] = []
+        while true:
+            found.append(try self.name())
+            if not self.accept(Kind.Comma):
+                break
+        return Result.Ok(found)
+
+    public def file(mut self) -> Result[str, Fault]:
+        """A file name in quotes."""
+        if self.peek() != Kind.Text:
+            return Result.Err(Fault.Syntax)
+        found = self.text()
+        self.step()
+        return Result.Ok(found)
+
+    public def whole(mut self) -> Result[int64, Fault]:
+        """An integer without a sign."""
+        if self.peek() != Kind.Whole:
+            return Result.Err(Fault.Syntax)
+        found = self.number()
+        self.step()
+        return Result.Ok(found)
+
+
+public def new_reader(tokens: own list[Token]) -> Result[Reader, Fault]:
+    if tokens.is_empty():
+        return Result.Err(Fault.Syntax)
+    return Result.Ok(Reader(found=tokens, at=0))

@@ -1,0 +1,86 @@
+# Small helpers to write and read JSON, SPEC.md section 2.
+import json
+import math
+
+
+public def quoted(text: str) -> str:
+    """A text as a JSON string."""
+    return json.dumps(json.Value.String(text.clone()))
+
+
+public def escaped(text: str) -> str:
+    """A text as a configuration has it, with four escapes."""
+    plain = text.replace("\\", "\\\\").replace("\"", "\\\"")
+    return "\"" + plain.replace("\n", "\\n").replace("\t", "\\t") + "\""
+
+
+public def join_numbers(numbers: list[int64], separator: str) -> str:
+    return separator.join([number.to_string() for number in numbers])
+
+
+public def whole_field(fields: dict[str, json.Value], name: str) -> int64 | None:
+    """An integer of at least 0."""
+    match fields.lookup(name):
+        case Lookup.Found(value):
+            match json.as_int(value):
+                case int64 as number:
+                    if number >= 0:
+                        return number
+                    return None
+                case None:
+                    return None
+        case Lookup.Missing:
+            return None
+
+
+public def number_field(fields: dict[str, json.Value], name: str) -> float64 | None:
+    """An integer or a float."""
+    match fields.lookup(name):
+        case Lookup.Found(value):
+            match value:
+                case json.Value.Int(number):
+                    return number.to_float()
+                case json.Value.Float(number):
+                    return number
+                case _:
+                    return None
+        case Lookup.Missing:
+            return None
+
+
+public def text_field(fields: dict[str, json.Value], name: str) -> str | None:
+    match fields.lookup(name):
+        case Lookup.Found(value):
+            match value:
+                case json.Value.String(text):
+                    return text.clone()
+                case _:
+                    return None
+        case Lookup.Missing:
+            return None
+
+
+public def flag_field(fields: dict[str, json.Value], name: str) -> bool | None:
+    match fields.lookup(name):
+        case Lookup.Found(value):
+            return json.as_bool(value)
+        case Lookup.Missing:
+            return None
+
+
+public def parse_object(data: list[uint8]) -> dict[str, json.Value] | None:
+    """The JSON object that is all of these bytes."""
+    match own str.from_bytes(data):
+        case Result.Ok(text):
+            match own json.parse(text):
+                case Result.Ok(value):
+                    return json.into_object(value)
+                case Result.Err(_):
+                    return None
+        case Result.Err(_):
+            return None
+
+
+public def perplexity(loss: float64) -> float64:
+    """How many tokens the model is torn between. Huge losses are cut off."""
+    return math.exp(min(loss, 20.0))

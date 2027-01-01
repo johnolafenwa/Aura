@@ -1,0 +1,502 @@
+# Each entry describes both the structure and one daily production cycle.
+import knowledge
+import goods
+
+public EMPTY: int64 = 0
+public HALL: int64 = 1
+public ROAD: int64 = 2
+public HOUSE: int64 = 3
+public FARM: int64 = 4
+public WELL: int64 = 5
+public MILL: int64 = 6
+public OVEN: int64 = 7
+public PIER: int64 = 8
+public CAMP: int64 = 9
+public PIT: int64 = 10
+public MINE: int64 = 11
+public KILN: int64 = 12
+public FORGE: int64 = 13
+public SMITH: int64 = 14
+public GARDEN: int64 = 15
+public CLINIC: int64 = 16
+public WEAVER: int64 = 17
+public FLAX: int64 = 18
+public DEPOT: int64 = 19
+public WATCH: int64 = 20
+public SCHOOL: int64 = 21
+public TOWER: int64 = 22
+public PRESS: int64 = 23
+public GLASSWORKS: int64 = 24
+public ARMORY: int64 = 25
+public MARKET: int64 = 26
+public PARK: int64 = 27
+public PUMP: int64 = 28
+public LAB: int64 = 29
+public INN: int64 = 30
+public GUILD: int64 = 31
+
+
+public copy class Cost:
+    public timber: int64
+    public stone: int64
+    public coins: int64
+
+
+public class Blueprint:
+    public name: str
+    public symbol: str
+    public terrain: str
+    public cost: Cost
+    public jobs: int64
+    public upkeep: int64
+    public power: int64
+    public waste: int64
+    public unlock: int64
+    public inputs: list[goods.Parcel]
+    public outputs: list[goods.Parcel]
+
+    public def output(self, item: int64) -> int64:
+        for parcel in self.outputs:
+            if parcel.item == item:
+                return parcel.units
+        return 0
+
+
+public def infrastructure(kind: int64) -> bool:
+    return kind == EMPTY or kind == HALL or kind == ROAD
+
+
+public def passive(kind: int64) -> bool:
+    return infrastructure(kind) or kind == HOUSE or kind == DEPOT or kind == PARK
+
+
+public def crop(kind: int64) -> bool:
+    return kind == FARM or kind == GARDEN or kind == FLAX
+
+
+public def workshop(kind: int64) -> bool:
+    return (
+        kind == MILL or kind == OVEN or kind == FORGE or kind == SMITH
+        or kind == WEAVER or kind == KILN or kind == ARMORY
+    )
+
+
+public def buildings() -> list[Blueprint]:
+    return [
+        Blueprint(
+            name="empty",
+            symbol=".",
+            terrain=".",
+            cost=Cost(timber=0, stone=0, coins=0),
+            jobs=0,
+            upkeep=0,
+            power=0,
+            waste=0,
+            unlock=-1,
+            inputs=[],
+            outputs=[],
+        ),
+        Blueprint(
+            name="hall",
+            symbol="@",
+            terrain=".",
+            cost=Cost(timber=0, stone=0, coins=0),
+            jobs=0,
+            upkeep=0,
+            power=0,
+            waste=0,
+            unlock=-1,
+            inputs=[],
+            outputs=[],
+        ),
+        Blueprint(
+            name="road",
+            symbol="+",
+            terrain=".",
+            cost=Cost(timber=1, stone=2, coins=1),
+            jobs=0,
+            upkeep=0,
+            power=0,
+            waste=0,
+            unlock=-1,
+            inputs=[],
+            outputs=[],
+        ),
+        Blueprint(
+            name="house",
+            symbol="H",
+            terrain="pfhc",
+            cost=Cost(timber=6, stone=3, coins=6),
+            jobs=0,
+            upkeep=0,
+            power=0,
+            waste=0,
+            unlock=-1,
+            inputs=[],
+            outputs=[],
+        ),
+        Blueprint(
+            name="farm",
+            symbol="F",
+            terrain="pfm",
+            cost=Cost(timber=5, stone=1, coins=5),
+            jobs=2,
+            upkeep=1,
+            power=0,
+            waste=0,
+            unlock=-1,
+            inputs=[goods.Parcel(item=goods.WATER, units=2)],
+            outputs=[goods.Parcel(item=goods.GRAIN, units=10)],
+        ),
+        Blueprint(
+            name="well",
+            symbol="W",
+            terrain="pcm",
+            cost=Cost(timber=3, stone=4, coins=6),
+            jobs=1,
+            upkeep=1,
+            power=0,
+            waste=0,
+            unlock=-1,
+            inputs=[],
+            outputs=[goods.Parcel(item=goods.WATER, units=24)],
+        ),
+        Blueprint(
+            name="mill",
+            symbol="M",
+            terrain="ph",
+            cost=Cost(timber=6, stone=3, coins=8),
+            jobs=1,
+            upkeep=1,
+            power=0,
+            waste=0,
+            unlock=-1,
+            inputs=[goods.Parcel(item=goods.GRAIN, units=6)],
+            outputs=[goods.Parcel(item=goods.FLOUR, units=6)],
+        ),
+        Blueprint(
+            name="oven",
+            symbol="O",
+            terrain="phc",
+            cost=Cost(timber=3, stone=6, coins=8),
+            jobs=2,
+            upkeep=1,
+            power=0,
+            waste=1,
+            unlock=-1,
+            inputs=[goods.Parcel(item=goods.FLOUR, units=5), goods.Parcel(item=goods.WOOD, units=1)],
+            outputs=[goods.Parcel(item=goods.BREAD, units=13)],
+        ),
+        Blueprint(
+            name="pier",
+            symbol="C",
+            terrain="c",
+            cost=Cost(timber=7, stone=2, coins=10),
+            jobs=2,
+            upkeep=1,
+            power=0,
+            waste=0,
+            unlock=-1,
+            inputs=[],
+            outputs=[goods.Parcel(item=goods.FISH, units=10)],
+        ),
+        Blueprint(
+            name="camp",
+            symbol="L",
+            terrain="f",
+            cost=Cost(timber=3, stone=1, coins=5),
+            jobs=2,
+            upkeep=1,
+            power=0,
+            waste=0,
+            unlock=-1,
+            inputs=[],
+            outputs=[goods.Parcel(item=goods.WOOD, units=8)],
+        ),
+        Blueprint(
+            name="pit",
+            symbol="Q",
+            terrain="hb",
+            cost=Cost(timber=5, stone=3, coins=6),
+            jobs=2,
+            upkeep=1,
+            power=0,
+            waste=1,
+            unlock=-1,
+            inputs=[],
+            outputs=[goods.Parcel(item=goods.STONE, units=7)],
+        ),
+        Blueprint(
+            name="mine",
+            symbol="N",
+            terrain="hb",
+            cost=Cost(timber=7, stone=5, coins=12),
+            jobs=3,
+            upkeep=2,
+            power=0,
+            waste=2,
+            unlock=knowledge.MINING,
+            inputs=[goods.Parcel(item=goods.TOOLS, units=1)],
+            outputs=[goods.Parcel(item=goods.ORE, units=8), goods.Parcel(item=goods.COAL, units=5)],
+        ),
+        Blueprint(
+            name="kiln",
+            symbol="K",
+            terrain="phb",
+            cost=Cost(timber=4, stone=7, coins=9),
+            jobs=2,
+            upkeep=1,
+            power=0,
+            waste=2,
+            unlock=knowledge.MASONRY,
+            inputs=[goods.Parcel(item=goods.STONE, units=3), goods.Parcel(item=goods.COAL, units=1)],
+            outputs=[goods.Parcel(item=goods.BRICKS, units=6)],
+        ),
+        Blueprint(
+            name="forge",
+            symbol="I",
+            terrain="phb",
+            cost=Cost(timber=6, stone=8, coins=14),
+            jobs=2,
+            upkeep=2,
+            power=0,
+            waste=3,
+            unlock=knowledge.MINING,
+            inputs=[goods.Parcel(item=goods.ORE, units=4), goods.Parcel(item=goods.COAL, units=2)],
+            outputs=[goods.Parcel(item=goods.IRON, units=5)],
+        ),
+        Blueprint(
+            name="smith",
+            symbol="S",
+            terrain="pfh",
+            cost=Cost(timber=6, stone=5, coins=13),
+            jobs=2,
+            upkeep=2,
+            power=0,
+            waste=1,
+            unlock=knowledge.MINING,
+            inputs=[goods.Parcel(item=goods.IRON, units=2), goods.Parcel(item=goods.WOOD, units=1)],
+            outputs=[goods.Parcel(item=goods.TOOLS, units=4)],
+        ),
+        Blueprint(
+            name="garden",
+            symbol="G",
+            terrain="pfm",
+            cost=Cost(timber=4, stone=1, coins=6),
+            jobs=1,
+            upkeep=1,
+            power=0,
+            waste=0,
+            unlock=-1,
+            inputs=[goods.Parcel(item=goods.WATER, units=1)],
+            outputs=[goods.Parcel(item=goods.HERBS, units=5)],
+        ),
+        Blueprint(
+            name="clinic",
+            symbol="A",
+            terrain="phc",
+            cost=Cost(timber=8, stone=8, coins=20),
+            jobs=2,
+            upkeep=2,
+            power=0,
+            waste=0,
+            unlock=knowledge.MEDICINE,
+            inputs=[goods.Parcel(item=goods.HERBS, units=3), goods.Parcel(item=goods.WATER, units=1)],
+            outputs=[goods.Parcel(item=goods.TONIC, units=3)],
+        ),
+        Blueprint(
+            name="weaver",
+            symbol="T",
+            terrain="pfc",
+            cost=Cost(timber=6, stone=3, coins=9),
+            jobs=2,
+            upkeep=1,
+            power=0,
+            waste=0,
+            unlock=knowledge.WEAVING,
+            inputs=[goods.Parcel(item=goods.FIBER, units=5)],
+            outputs=[goods.Parcel(item=goods.CLOTH, units=4)],
+        ),
+        Blueprint(
+            name="flax",
+            symbol="X",
+            terrain="pfm",
+            cost=Cost(timber=4, stone=1, coins=5),
+            jobs=1,
+            upkeep=1,
+            power=0,
+            waste=0,
+            unlock=knowledge.WEAVING,
+            inputs=[goods.Parcel(item=goods.WATER, units=1)],
+            outputs=[goods.Parcel(item=goods.FIBER, units=9)],
+        ),
+        Blueprint(
+            name="depot",
+            symbol="D",
+            terrain="phc",
+            cost=Cost(timber=9, stone=4, coins=9),
+            jobs=0,
+            upkeep=0,
+            power=0,
+            waste=0,
+            unlock=-1,
+            inputs=[],
+            outputs=[],
+        ),
+        Blueprint(
+            name="watch",
+            symbol="V",
+            terrain="phb",
+            cost=Cost(timber=6, stone=8, coins=14),
+            jobs=1,
+            upkeep=2,
+            power=0,
+            waste=0,
+            unlock=knowledge.GUARD,
+            inputs=[],
+            outputs=[],
+        ),
+        Blueprint(
+            name="school",
+            symbol="R",
+            terrain="pfc",
+            cost=Cost(timber=8, stone=5, coins=15),
+            jobs=2,
+            upkeep=2,
+            power=0,
+            waste=0,
+            unlock=-1,
+            inputs=[],
+            outputs=[],
+        ),
+        Blueprint(
+            name="tower",
+            symbol="U",
+            terrain="ph",
+            cost=Cost(timber=8, stone=7, coins=20),
+            jobs=2,
+            upkeep=2,
+            power=0,
+            waste=1,
+            unlock=knowledge.STEAM,
+            inputs=[goods.Parcel(item=goods.COAL, units=3)],
+            outputs=[],
+        ),
+        Blueprint(
+            name="press",
+            symbol="P",
+            terrain="ph",
+            cost=Cost(timber=7, stone=8, coins=16),
+            jobs=2,
+            upkeep=2,
+            power=1,
+            waste=1,
+            unlock=knowledge.LETTERS,
+            inputs=[goods.Parcel(item=goods.WOOD, units=3), goods.Parcel(item=goods.CLOTH, units=1)],
+            outputs=[goods.Parcel(item=goods.BOOKS, units=3)],
+        ),
+        Blueprint(
+            name="glassworks",
+            symbol="Z",
+            terrain="hcb",
+            cost=Cost(timber=5, stone=9, coins=18),
+            jobs=2,
+            upkeep=2,
+            power=2,
+            waste=2,
+            unlock=knowledge.OPTICS,
+            inputs=[goods.Parcel(item=goods.STONE, units=3), goods.Parcel(item=goods.COAL, units=1)],
+            outputs=[goods.Parcel(item=goods.GLASS, units=4)],
+        ),
+        Blueprint(
+            name="armory",
+            symbol="B",
+            terrain="phb",
+            cost=Cost(timber=7, stone=8, coins=18),
+            jobs=2,
+            upkeep=2,
+            power=2,
+            waste=1,
+            unlock=knowledge.GUARD,
+            inputs=[goods.Parcel(item=goods.IRON, units=3), goods.Parcel(item=goods.WOOD, units=1)],
+            outputs=[goods.Parcel(item=goods.ARMS, units=3)],
+        ),
+        Blueprint(
+            name="market",
+            symbol="Y",
+            terrain="phc",
+            cost=Cost(timber=10, stone=5, coins=12),
+            jobs=2,
+            upkeep=1,
+            power=0,
+            waste=0,
+            unlock=-1,
+            inputs=[],
+            outputs=[],
+        ),
+        Blueprint(
+            name="park",
+            symbol="J",
+            terrain="pfm",
+            cost=Cost(timber=5, stone=3, coins=7),
+            jobs=0,
+            upkeep=1,
+            power=0,
+            waste=0,
+            unlock=-1,
+            inputs=[],
+            outputs=[],
+        ),
+        Blueprint(
+            name="pump",
+            symbol="E",
+            terrain="pcm",
+            cost=Cost(timber=4, stone=6, coins=14),
+            jobs=1,
+            upkeep=1,
+            power=2,
+            waste=0,
+            unlock=knowledge.STEAM,
+            inputs=[],
+            outputs=[goods.Parcel(item=goods.WATER, units=44)],
+        ),
+        Blueprint(
+            name="lab",
+            symbol="n",
+            terrain="phc",
+            cost=Cost(timber=8, stone=10, coins=24),
+            jobs=3,
+            upkeep=3,
+            power=3,
+            waste=0,
+            unlock=knowledge.OPTICS,
+            inputs=[goods.Parcel(item=goods.GLASS, units=1), goods.Parcel(item=goods.BOOKS, units=1)],
+            outputs=[],
+        ),
+        Blueprint(
+            name="inn",
+            symbol="l",
+            terrain="phc",
+            cost=Cost(timber=8, stone=4, coins=11),
+            jobs=2,
+            upkeep=1,
+            power=0,
+            waste=0,
+            unlock=knowledge.TRADE,
+            inputs=[goods.Parcel(item=goods.BREAD, units=2), goods.Parcel(item=goods.FISH, units=1)],
+            outputs=[],
+        ),
+        Blueprint(
+            name="guild",
+            symbol="g",
+            terrain="phc",
+            cost=Cost(timber=8, stone=10, coins=24),
+            jobs=3,
+            upkeep=3,
+            power=2,
+            waste=0,
+            unlock=knowledge.CHARTER,
+            inputs=[goods.Parcel(item=goods.CLOTH, units=1), goods.Parcel(item=goods.TOOLS, units=1)],
+            outputs=[],
+        ),
+    ]

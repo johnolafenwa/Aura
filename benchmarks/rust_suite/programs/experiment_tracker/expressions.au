@@ -1,0 +1,234 @@
+# Tokens to expressions, SPEC.md section 6. Each method reads one rule of the
+# language and leaves the reader at the token after it.
+import measures
+from faults import Fault
+from measures import Measure
+from reader import Reader
+from syntax import Expr
+from syntax import Field
+from syntax import Function
+from syntax import Operator
+from syntax import Pair
+from tokens import Kind
+from units import UNIT
+from units import real_of
+from values import Value
+from values import value_of
+
+DEEPEST: int64 = 100
+
+
+public class ExprParser:
+    """`level` counts the parentheses, `not`s and signs that are open."""
+    public input: Reader
+    level: int64
+
+    public def enter(mut self) -> Result[None, Fault]:
+        self.level += 1
+        if self.level > DEEPEST:
+            return Result.Err(Fault.Range)
+        return Result.Ok(None)
+
+    public def expr(mut self) -> Result[Expr, Fault]:
+        mut left = try self.conjunction()
+        while self.input.accept_word("or"):
+            right = try self.conjunction()
+            left = binary(Operator.Or, left, right)
+        return Result.Ok(left)
+
+    def conjunction(mut self) -> Result[Expr, Fault]:
+        mut left = try self.negation()
+        while self.input.accept_word("and"):
+            right = try self.negation()
+            left = binary(Operator.And, left, right)
+        return Result.Ok(left)
+
+    def negation(mut self) -> Result[Expr, Fault]:
+        if self.input.accept_word("not"):
+            try self.enter()
+            operand = try self.negation()
+            self.level -= 1
+            return Result.Ok(Expr.Not(operand))
+        return self.comparison()
+
+    def comparison(mut self) -> Result[Expr, Fault]:
+        left = try self.sum()
+        relation = relation_of(self.input.peek())
+        if relation is not None:
+            self.input.step()
+            right = try self.sum()
+            return Result.Ok(binary(relation, left, right))
+        if self.input.accept(Kind.Tilde):
+            return Result.Ok(Expr.Fits(left, try self.input.text()))
+        if self.input.accept_word("in"):
+            mut choices: list[Value] = []
+            for choice in try self.input.literals():
+                choices.append(value_of(choice))
+            return Result.Ok(Expr.In(left, choices))
+        if self.input.accept_word("is"):
+            is_negated = self.input.accept_word("not")
+            try self.input.expect_word("missing")
+            if is_negated:
+                return Result.Ok(Expr.Not(Expr.IsMissing(left)))
+            return Result.Ok(Expr.IsMissing(left))
+        return Result.Ok(left)
+
+    def sum(mut self) -> Result[Expr, Fault]:
+        mut left = try self.product()
+        while true:
+            if self.input.accept(Kind.Plus):
+                right = try self.product()
+                left = binary(Operator.Add, left, right)
+            elif self.input.accept(Kind.Minus):
+                right = try self.product()
+                left = binary(Operator.Subtract, left, right)
+            else:
+                return Result.Ok(left)
+
+    def product(mut self) -> Result[Expr, Fault]:
+        mut left = try self.unary()
+        while true:
+            if self.input.accept(Kind.Star):
+                right = try self.unary()
+                left = binary(Operator.Multiply, left, right)
+            elif self.input.accept(Kind.Slash):
+                right = try self.unary()
+                left = binary(Operator.Divide, left, right)
+            else:
+                return Result.Ok(left)
+
+    def unary(mut self) -> Result[Expr, Fault]:
+        if self.input.accept(Kind.Minus):
+            try self.enter()
+            operand = try self.unary()
+            self.level -= 1
+            return Result.Ok(Expr.Negative(operand))
+        return self.primary()
+
+    def primary(mut self) -> Result[Expr, Fault]:
+        match self.input.peek():
+            case Kind.Number:
+                number = try self.input.number()
+                if number.whole >= 0:
+                    return Result.Ok(Expr.Constant(Value.Real(number.whole.to_float())))
+                return Result.Ok(Expr.Constant(Value.Real(real_of(number.units))))
+            case Kind.Text:
+                return Result.Ok(Expr.Constant(Value.Text(try self.input.text())))
+            case Kind.Open:
+                self.input.step()
+                try self.enter()
+                inner = try self.expr()
+                self.level -= 1
+                try self.input.expect(Kind.Close)
+                return Result.Ok(inner)
+            case _:
+                if self.input.is_word("metric"):
+                    return Result.Ok(Expr.Metric(try self.measure()))
+                return self.named()
+
+    def named(mut self) -> Result[Expr, Fault]:
+        """What starts with a name other than `metric`."""
+        name = try self.input.name()
+        match name:
+            case "true":
+                return Result.Ok(Expr.Constant(Value.Flag(true)))
+            case "false":
+                return Result.Ok(Expr.Constant(Value.Flag(false)))
+            case "not":
+                return Result.Err(Fault.Syntax)
+            case "param":
+                try self.input.expect(Kind.Dot)
+                return Result.Ok(Expr.Param(try self.input.name()))
+            case "tag":
+                try self.input.expect(Kind.Dot)
+                return Result.Ok(Expr.Tag(try self.input.name()))
+            case _:
+                pass
+        if not self.input.accept(Kind.Open):
+            return Result.Ok(Expr.Field(field_named(name), name))
+        try self.enter()
+        mut arguments: list[Expr] = []
+        if self.input.peek() != Kind.Close:
+            arguments = try self.arguments()
+        self.level -= 1
+        try self.input.expect(Kind.Close)
+        return Result.Ok(Expr.Call(function_named(name), arguments))
+
+    def arguments(mut self) -> Result[list[Expr], Fault]:
+        mut found: list[Expr] = []
+        while true:
+            found.append(try self.expr())
+            if not self.input.accept(Kind.Comma):
+                return Result.Ok(found)
+
+    public def measure(mut self) -> Result[Measure, Fault]:
+        """`metric.name`, with a statistic or without."""
+        try self.input.expect_word("metric")
+        try self.input.expect(Kind.Dot)
+        metric = try self.input.name()
+        if not self.input.accept(Kind.Dot):
+            return Result.Ok(measures.last_of(metric))
+        word = try self.input.name()
+        if measures.takes_argument(word):
+            try self.input.expect(Kind.Open)
+            argument = try self.input.whole()
+            if word == "tail" and (argument < 1 or argument > UNIT):
+                return Result.Err(Fault.Range)
+            try self.input.expect(Kind.Close)
+            return measures.measure_with(metric, word, argument)
+        found = try measures.measure_of(metric, word)
+        if self.input.peek() == Kind.Open:
+            return Result.Err(Fault.Syntax)
+        return Result.Ok(found)
+
+
+public def new_expr_parser(input: own Reader) -> ExprParser:
+    return ExprParser(input=input, level=0)
+
+
+def binary(operator: Operator, left: own Expr, right: own Expr) -> Expr:
+    return Expr.Binary(operator, Pair(left=left, right=right))
+
+
+def relation_of(kind: Kind) -> Operator | None:
+    return match kind:
+        case Kind.Equal: Operator.Equal
+        case Kind.Unequal: Operator.Unequal
+        case Kind.Less: Operator.Less
+        case Kind.LessEqual: Operator.LessEqual
+        case Kind.Greater: Operator.Greater
+        case Kind.GreaterEqual: Operator.GreaterEqual
+        case _: None
+
+
+def field_named(name: str) -> Field:
+    return match name:
+        case "id": Field.Id
+        case "name": Field.Name
+        case "state": Field.State
+        case "parent": Field.Parent
+        case "depth": Field.Depth
+        case "created": Field.Created
+        case "ended": Field.Ended
+        case "duration": Field.Duration
+        case "artefacts": Field.Artefacts
+        case _: Field.Unknown
+
+
+def function_named(name: str) -> Function:
+    return match name:
+        case "abs": Function.Abs
+        case "sqrt": Function.Root
+        case "log10": Function.Log10
+        case "lower": Function.Lower
+        case "length": Function.Length
+        case "coalesce": Function.Coalesce
+        case "if": Function.If
+        case "count": Function.Count
+        case "sum": Function.Total
+        case "mean": Function.Mean
+        case "min": Function.Low
+        case "max": Function.High
+        case "median": Function.Median
+        case "std": Function.Deviation
+        case _: Function.Unknown

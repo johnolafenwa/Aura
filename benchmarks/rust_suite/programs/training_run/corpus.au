@@ -1,0 +1,145 @@
+# Text files with one document on each line, SPEC.md section 4: makes them up from a
+# seed, and reads them.
+import fs
+import json
+from faults import Fault
+from faults import fault
+from faults import stored
+from jsontext import quoted
+from minstd import CORPUS
+from minstd import MODULUS
+from minstd import Rng
+from minstd import stream
+
+WORDS = 120
+FOLLOWERS = 4
+
+STARTS: list[str] = [
+    "b",
+    "c",
+    "d",
+    "f",
+    "g",
+    "h",
+    "k",
+    "l",
+    "m",
+    "n",
+    "p",
+    "r",
+    "s",
+    "t",
+    "v",
+    "w",
+]
+MIDDLES: list[str] = ["a", "e", "i", "o", "u", "é"]
+ENDS: list[str] = ["", "n", "r", "s", "l", "th"]
+
+
+class Language:
+    """Words, and for each word those that often come after it."""
+    words: list[str]
+    followers: list[list[int64]]
+
+
+def make_word(rng: mut Rng) -> str:
+    mut word = ""
+    for _ in range(rng.below(2) + 1):
+        invariant rng.is_valid()
+        r = rng.next()
+        word += STARTS[r % 16] + MIDDLES[r // 16 % 6]
+    return word + ENDS[rng.below(6)]
+
+
+def make_language(rng: mut Rng) -> Language:
+    mut words: list[str] = []
+    for _ in range(WORDS):
+        invariant rng.is_valid()
+        words.append(make_word(rng))
+    mut followers: list[list[int64]] = []
+    for _ in range(WORDS):
+        invariant rng.is_valid()
+        mut places: list[int64] = []
+        for _place in range(FOLLOWERS):
+            invariant rng.is_valid()
+            places.append(rng.below(WORDS))
+        followers.append(places)
+    return Language(words=words, followers=followers)
+
+
+def make_sentence(language: Language, rng: mut Rng) -> str:
+    size = rng.below(6) + 3
+    mut word = rng.below(WORDS)
+    mut words = [language.words[word].clone()]
+    for _ in range(1, size):
+        invariant rng.is_valid()
+        r = rng.next()
+        if r % 5 < 4:
+            word = language.followers[word][r // 5 % FOLLOWERS]
+        else:
+            word = r // 5 % WORDS
+        words.append(language.words[word].clone())
+    end = match rng.below(8):
+        case 0: "?"
+        case 1: "!"
+        case _: "."
+    text = " ".join(words)
+    return text[:1].to_upper() + text[1:] + end
+
+
+public def make_corpus(documents: int64, seed: int64) -> list[uint8]:
+    """The bytes of a corpus file."""
+    requires 0 <= seed and seed < MODULUS
+    mut rng = stream(seed, CORPUS, 0)
+    language = make_language(rng)
+    mut data: list[uint8] = []
+    for _ in range(documents):
+        invariant rng.is_valid()
+        mut sentences: list[str] = []
+        for _sentence in range(rng.below(5) + 2):
+            invariant rng.is_valid()
+            sentences.append(make_sentence(language, rng))
+        text = quoted(" ".join(sentences))
+        data.extend(f"{{\"text\":{text}}}\n".to_bytes())
+    return data
+
+
+def read_document(line: str, number: int64) -> Result[str, Fault]:
+    """The text of one line."""
+    bad = fault("corpus", f"line {number}")
+    match own json.parse(line):
+        case Result.Ok(value):
+            match own json.into_object(value):
+                case dict[str, json.Value] as fields:
+                    mut found = fields
+                    match own found.remove("text"):
+                        case Lookup.Found(field):
+                            match own json.into_string(field):
+                                case str as text:
+                                    return Result.Ok(text)
+                                case None:
+                                    return Result.Err(bad)
+                        case Lookup.Missing:
+                            return Result.Err(bad)
+                case None:
+                    return Result.Err(bad)
+        case Result.Err(_):
+            return Result.Err(bad)
+
+
+public def read_corpus(path: str) -> Result[list[str], Fault]:
+    """The documents of a corpus file."""
+    data = try stored(fs.read_bytes(path), path)
+    match own str.from_bytes(data):
+        case Result.Ok(text):
+            mut documents: list[str] = []
+            mut number = 0
+            for line in text.split("\n"):
+                number += 1
+                if line != "":
+                    documents.append(try read_document(line, number))
+            if documents.is_empty():
+                return Result.Err(fault("corpus", "empty"))
+            return Result.Ok(documents)
+        case Result.Err(_):
+            return Result.Err(fault("corpus", "line 0"))

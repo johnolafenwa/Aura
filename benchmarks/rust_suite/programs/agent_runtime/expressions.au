@@ -1,0 +1,325 @@
+# Parses expressions, SPEC.md section 5. The parser of statements builds on
+# the same class.
+from syntax import Expr
+from syntax import Operator
+from syntax import Pair
+from syntax import Place
+from syntax import Relation
+from tokens import Kind
+from tokens import Token
+from tokens import Tokens
+from tokens import split_inner
+from values import Value
+
+MOST_DEPTH = 50
+RESERVED: list[str] = ["and", "or", "not", "true", "false", "null"]
+
+
+public class Parser:
+    """A position in a row of tokens. A failure is the line of the token that
+    does not fit."""
+    tokens: list[Token]
+    at: int64
+    invariant 0 <= self.at and self.at < len(self.tokens)
+
+    public spec def is_inside(self) -> bool:
+        return 0 <= self.at and self.at < len(self.tokens)
+
+    # Tokens.
+
+    public def fail[T](self) -> Result[T, int64]:
+        return Result.Err(self.tokens[self.at].line)
+
+    public def line(self) -> int64:
+        return self.tokens[self.at].line
+
+    public def position(self) -> int64:
+        ensures 0 <= result and result < len(self.tokens)
+        return self.at
+
+    public def move_to(mut self, at: int64):
+        """Goes to a token. After the end it is the last one."""
+        self.at = max(0, min(at, len(self.tokens) - 1))
+
+    public def advance(mut self):
+        """Goes to the next token. The end is never passed."""
+        if self.at + 1 < len(self.tokens):
+            self.at += 1
+
+    public def is_done(self) -> bool:
+        return self.tokens[self.at].kind == Kind.End
+
+    public def is_kind(self, kind: Kind) -> bool:
+        return self.tokens[self.at].kind == kind
+
+    public def is_symbol(self, symbol: str) -> bool:
+        view token = self.tokens[self.at]
+        return token.kind == Kind.Symbol and token.text == symbol
+
+    public def is_word(self, word: str) -> bool:
+        view token = self.tokens[self.at]
+        return token.kind == Kind.Name and token.text == word
+
+    public def accept(mut self, symbol: str) -> bool:
+        """Moves past a symbol if it is next."""
+        if not self.is_symbol(symbol):
+            return false
+        self.advance()
+        return true
+
+    public def accept_word(mut self, word: str) -> bool:
+        if not self.is_word(word):
+            return false
+        self.advance()
+        return true
+
+    public def expect(mut self, symbol: str) -> Result[None, int64]:
+        if self.accept(symbol):
+            return Result.Ok(None)
+        return self.fail()
+
+    public def expect_word(mut self, word: str) -> Result[None, int64]:
+        if self.accept_word(word):
+            return Result.Ok(None)
+        return self.fail()
+
+    public def read_name(mut self) -> Result[str, int64]:
+        if not self.is_kind(Kind.Name):
+            return self.fail()
+        name = self.tokens[self.at].text.clone()
+        self.advance()
+        return Result.Ok(name)
+
+    public def read_text(mut self) -> Result[str, int64]:
+        """A text or block that is no template."""
+        if not self.is_kind(Kind.Text):
+            return self.fail()
+        text = self.tokens[self.at].text.clone()
+        self.advance()
+        return Result.Ok(text)
+
+    public def read_whole(mut self) -> Result[int64, int64]:
+        if not self.is_kind(Kind.Whole):
+            return self.fail()
+        whole = self.tokens[self.at].whole
+        self.advance()
+        return Result.Ok(whole)
+
+    # Expressions. `depth` counts the brackets and signs around them.
+
+    public def read_expression(mut self) -> Result[Expr, int64]:
+        return self.read_or(0)
+
+    public def read_or(mut self, depth: int64) -> Result[Expr, int64]:
+        mut left = try self.read_and(depth)
+        while self.accept_word("or"):
+            invariant 0 <= self.at and self.at < len(self.tokens)
+            right = try self.read_and(depth)
+            left = Expr.Or(Pair(left=left, right=right))
+        return Result.Ok(left)
+
+    public def read_and(mut self, depth: int64) -> Result[Expr, int64]:
+        mut left = try self.read_not(depth)
+        while self.accept_word("and"):
+            invariant 0 <= self.at and self.at < len(self.tokens)
+            right = try self.read_not(depth)
+            left = Expr.And(Pair(left=left, right=right))
+        return Result.Ok(left)
+
+    public def read_not(mut self, depth: int64) -> Result[Expr, int64]:
+        if self.is_word("not"):
+            if depth >= MOST_DEPTH:
+                return self.fail()
+            self.advance()
+            return Result.Ok(Expr.Not(try self.read_not(depth + 1)))
+        left = try self.read_sum(depth)
+        relation = self.relation()
+        if relation is None:
+            return Result.Ok(left)
+        self.advance()
+        right = try self.read_sum(depth)
+        return Result.Ok(Expr.Compare(relation, Pair(left=left, right=right)))
+
+    public def relation(self) -> Relation | None:
+        """The comparison that is next."""
+        if not self.is_kind(Kind.Symbol):
+            return None
+        return match self.tokens[self.at].text:
+            case "==": Relation.Equal
+            case "!=": Relation.Unequal
+            case "<": Relation.Less
+            case "<=": Relation.LessEqual
+            case ">": Relation.Greater
+            case ">=": Relation.GreaterEqual
+            case _: None
+
+    public def read_sum(mut self, depth: int64) -> Result[Expr, int64]:
+        mut left = try self.read_product(depth)
+        while self.is_symbol("+") or self.is_symbol("-"):
+            invariant 0 <= self.at and self.at < len(self.tokens)
+            operator = Operator.Add if self.is_symbol("+") else Operator.Subtract
+            self.advance()
+            right = try self.read_product(depth)
+            left = Expr.Arithmetic(operator, Pair(left=left, right=right))
+        return Result.Ok(left)
+
+    public def read_product(mut self, depth: int64) -> Result[Expr, int64]:
+        mut left = try self.read_unary(depth)
+        while true:
+            invariant 0 <= self.at and self.at < len(self.tokens)
+            mut operator = Operator.Multiply
+            if self.is_symbol("/"):
+                operator = Operator.Divide
+            elif self.is_symbol("%"):
+                operator = Operator.Remainder
+            elif not self.is_symbol("*"):
+                return Result.Ok(left)
+            self.advance()
+            right = try self.read_unary(depth)
+            left = Expr.Arithmetic(operator, Pair(left=left, right=right))
+
+    public def read_unary(mut self, depth: int64) -> Result[Expr, int64]:
+        if self.is_symbol("-"):
+            if depth >= MOST_DEPTH:
+                return self.fail()
+            self.advance()
+            return Result.Ok(Expr.Negate(try self.read_unary(depth + 1)))
+        mut target = try self.read_atom(depth)
+        while true:
+            invariant 0 <= self.at and self.at < len(self.tokens)
+            if self.accept("."):
+                name = try self.read_name()
+                key = Expr.Constant(Value.Text(name))
+                target = Expr.Pick(Pair(left=target, right=key))
+            elif self.accept("["):
+                key = try self.read_or(depth + 1)
+                try self.expect("]")
+                target = Expr.Pick(Pair(left=target, right=key))
+            else:
+                return Result.Ok(target)
+
+    public def read_atom(mut self, depth: int64) -> Result[Expr, int64]:
+        if depth >= MOST_DEPTH:
+            return self.fail()
+        kind = self.tokens[self.at].kind
+        match own kind:
+            case Kind.Whole:
+                return Result.Ok(Expr.Constant(Value.Int(try self.read_whole())))
+            case Kind.Real:
+                number = self.tokens[self.at].real
+                self.advance()
+                return Result.Ok(Expr.Constant(Value.Float(number)))
+            case Kind.Text:
+                line = self.line()
+                return read_template(try self.read_text(), line)
+            case Kind.Name:
+                return self.read_word(depth)
+            case Kind.Symbol:
+                return self.read_group(depth)
+            case Kind.End:
+                return self.fail()
+
+    public def read_word(mut self, depth: int64) -> Result[Expr, int64]:
+        """A name, a call, or one of the words that are values."""
+        if self.accept_word("true"):
+            return Result.Ok(Expr.Constant(Value.Bool(true)))
+        if self.accept_word("false"):
+            return Result.Ok(Expr.Constant(Value.Bool(false)))
+        if self.accept_word("null"):
+            return Result.Ok(Expr.Constant(Value.Null))
+        if RESERVED.contains(self.tokens[self.at].text):
+            return self.fail()
+        name = try self.read_name()
+        if self.accept("("):
+            return Result.Ok(Expr.Call(name, try self.read_items(")", depth)))
+        return Result.Ok(Expr.Name(name, Place.Unbound))
+
+    public def read_group(mut self, depth: int64) -> Result[Expr, int64]:
+        """What starts with a bracket."""
+        if self.accept("("):
+            inner = try self.read_or(depth + 1)
+            try self.expect(")")
+            return Result.Ok(inner)
+        if self.accept("["):
+            return Result.Ok(Expr.List(try self.read_items("]", depth)))
+        if self.accept("{"):
+            return self.read_object(depth)
+        return self.fail()
+
+    public def read_items(
+        mut self,
+        close: str,
+        depth: int64,
+    ) -> Result[list[Expr], int64]:
+        """Expressions with commas between, up to a bracket."""
+        mut items: list[Expr] = []
+        if self.accept(close):
+            return Result.Ok(items)
+        items.append(try self.read_or(depth + 1))
+        while self.accept(","):
+            invariant 0 <= self.at and self.at < len(self.tokens)
+            items.append(try self.read_or(depth + 1))
+        try self.expect(close)
+        return Result.Ok(items)
+
+    public def read_object(mut self, depth: int64) -> Result[Expr, int64]:
+        mut names: list[str] = []
+        mut values: list[Expr] = []
+        if self.accept("}"):
+            return Result.Ok(Expr.Object(names, values))
+        while true:
+            invariant 0 <= self.at and self.at < len(self.tokens)
+            if not self.is_kind(Kind.Name) and not self.is_kind(Kind.Text):
+                return self.fail()
+            if names.contains(self.tokens[self.at].text):
+                return self.fail()
+            names.append(self.tokens[self.at].text.clone())
+            self.advance()
+            try self.expect(":")
+            values.append(try self.read_or(depth + 1))
+            if not self.accept(","):
+                try self.expect("}")
+                return Result.Ok(Expr.Object(names, values))
+
+
+public def new_parser(tokens: own Tokens) -> Parser:
+    return Parser(tokens=tokens.items, at=0)
+
+
+# Templates.
+
+
+def read_template(text: str, line: int64) -> Result[Expr, int64]:
+    """A text, with what stands between `{{` and `}}` as expressions."""
+    if not text.contains("{{"):
+        return Result.Ok(Expr.Constant(Value.Text(text.clone())))
+    mut parts: list[Expr] = []
+    mut rest = text.clone()
+    while true:
+        match own rest.split_once("{{"):
+            case None:
+                parts.append(Expr.Constant(Value.Text(rest)))
+                return Result.Ok(Expr.Template(parts))
+            case (str, str) as opened:
+                before, after = opened
+                parts.append(Expr.Constant(Value.Text(before)))
+                match own after.split_once("}}"):
+                    case None:
+                        return Result.Err(line)
+                    case (str, str) as closed:
+                        source, left = closed
+                        match own read_inner(source):
+                            case Result.Ok(part):
+                                parts.append(part)
+                            case Result.Err(_):
+                                return Result.Err(line)
+                        rest = left
+
+
+def read_inner(source: str) -> Result[Expr, int64]:
+    """One whole expression."""
+    mut parser = new_parser(try split_inner(source))
+    found = try parser.read_expression()
+    if not parser.is_done():
+        return parser.fail()
+    return Result.Ok(found)

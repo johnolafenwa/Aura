@@ -1,0 +1,227 @@
+# Aggregate search hits without changing the ordering of the underlying
+# index. A facet row counts articles, not individual token positions.
+import protocol
+import search
+from archive import Archive
+from articles import Field
+from hits import Hit
+from hits import Matches
+
+
+class Bucket:
+    label: str
+    count: int64
+    score: int64
+
+    def describe(self) -> str:
+        return f"{self.label}:{self.count}:{self.score}"
+
+
+class Facets:
+    positions: dict[str, int64]
+    buckets: list[Bucket]
+
+    def include(mut self, label: str, score: int64):
+        match self.positions.get(label):
+            case Lookup.Found(i):
+                self.buckets[i].count += 1
+                self.buckets[i].score += score
+            case Lookup.Missing:
+                self.positions[label.clone()] = self.buckets.len()
+                self.buckets.append(Bucket(label=label.clone(), count=1, score=score))
+
+    def display(mut self, limit: int64) -> str:
+        self.buckets.sort(key=lambda row: (-row.count, -row.score, row.label.clone()))
+        mut output: list[str] = []
+        for bucket in self.buckets:
+            if output.len() == limit:
+                break
+            output.append(bucket.describe())
+        return protocol.rows(output)
+
+
+def grouped(store: Archive, results: Matches, by_year: bool, limit: int64) -> str:
+    mut groups = Facets(positions={}, buckets=[])
+    for hit in results.entries:
+        if by_year:
+            year = store.year(hit.id)
+            groups.include(f"{year}", hit.score)
+        else:
+            groups.include(store.category(hit.id), hit.score)
+    return groups.display(limit)
+
+
+def facet(store: Archive, parts: list[str]) -> Result[str, str]:
+    try protocol.minimum(parts, 3)
+    if parts[1] != "year" and parts[1] != "category":
+        return Result.Err(protocol.syntax())
+    limit = try protocol.limit(parts[2])
+    matches = try search.run(store, protocol.tail(parts, 3))
+    return Result.Ok(grouped(store, matches, parts[1] == "year", limit))
+
+
+class Annual:
+    year: int64
+    total: int64
+    hits: int64
+    sum: int64
+    best_id: int64
+    best_score: int64
+
+    def include(mut self, hit: Hit):
+        self.hits += 1
+        self.sum += hit.score
+        if hit.score > self.best_score:
+            self.best_score = hit.score
+            self.best_id = hit.id
+        elif hit.score == self.best_score and hit.id < self.best_id:
+            self.best_id = hit.id
+
+    def describe(self) -> str:
+        return f"{self.year}:{self.total}:{self.hits}:{self.sum}:{self.best_id}"
+
+
+def annual(year: int64) -> Annual:
+    return Annual(
+        year=year,
+        total=0,
+        hits=0,
+        sum=0,
+        best_id=0,
+        best_score=-1,
+    )
+
+
+# In 0.19 the native loop loses counts after its first dictionary match.
+# Borrow each bucket once for both the total and the optional hit.
+def observe(bucket: mut Annual, results: Matches, id: int64):
+    bucket.total += 1
+    match results.index.get(id):
+        case Lookup.Found(slot):
+            bucket.include(results.entries[slot])
+        case Lookup.Missing:
+            pass
+
+
+def history(
+    store: Archive,
+    results: Matches,
+    first: int64,
+    last: int64,
+) -> str:
+    mut years = [annual(y) for y in range(first, last + 1)]
+    for i, record in enumerate(store.records):
+        if not record.live():
+            continue
+        year = record.versions[record.last()].year
+        if year < first or year > last:
+            continue
+        offset = year - first
+        observe(years[offset], results, i + 1)
+    mut rows: list[str] = []
+    for bucket in years:
+        if bucket.total > 0:
+            rows.append(bucket.describe())
+    return protocol.rows(rows)
+
+
+def timeline(store: Archive, parts: list[str]) -> Result[str, str]:
+    try protocol.minimum(parts, 3)
+    first = try protocol.year(parts[1])
+    last = try protocol.year(parts[2])
+    if first > last:
+        return Result.Err(protocol.syntax())
+    matches = try search.run(store, protocol.tail(parts, 3))
+    return Result.Ok(history(store, matches, first, last))
+
+
+class Sequence:
+    text: str
+    count: int64
+    documents: int64
+    previous: int64
+
+    def include(mut self, id: int64):
+        self.count += 1
+        if self.previous != id:
+            self.documents += 1
+            self.previous = id
+
+    def describe(self, pairs: bool) -> str:
+        if pairs:
+            words = self.text.split(",")
+            return f"{words[0]}:{words[1]}:{self.count}"
+        return f"{self.text}:{self.count}:{self.documents}"
+
+
+class Sequences:
+    size: int64
+    index: dict[str, int64]
+    entries: list[Sequence]
+
+    def record(mut self, id: int64, text: str):
+        match self.index.get(text):
+            case Lookup.Found(i):
+                self.entries[i].include(id)
+            case Lookup.Missing:
+                self.index[text.clone()] = self.entries.len()
+                self.entries.append(
+                    Sequence(
+                        text=text.clone(),
+                        count=1,
+                        documents=1,
+                        previous=id,
+                    )
+                )
+
+    def scan(mut self, id: int64, field: Field):
+        if field.tokens.len() < self.size:
+            return
+        count = field.tokens.len() - self.size + 1
+        for i in range(count):
+            text = field.context(i, i + self.size)
+            self.record(id, text)
+
+    def render(mut self, pairs: bool, limit: int64) -> str:
+        # Commas sort before every allowed word character. For equal
+        # length sequences this gives lexicographic order by token.
+        self.entries.sort(key=lambda row: (-row.count, row.text.clone()))
+        mut output: list[str] = []
+        for entry in self.entries:
+            if output.len() == limit:
+                break
+            output.append(entry.describe(pairs))
+        return protocol.rows(output)
+
+
+def grams(store: Archive, parts: list[str]) -> Result[str, str]:
+    pairs = parts[0] == "PAIRS"
+    offset = 2 if pairs else 3
+    try protocol.minimum(parts, offset + 1)
+    field = try protocol.field(parts[1], true)
+    mut length = 2
+    if not pairs:
+        length = try protocol.bounded(parts[2], 1, 5)
+    limit = try protocol.limit(parts[offset])
+    results = try search.run(store, protocol.tail(parts, offset + 1))
+    mut counts = Sequences(size=length, index={}, entries=[])
+    for hit in results.entries:
+        view history = store.records[hit.id - 1]
+        view article = history.versions[history.last()]
+        if field != "body":
+            counts.scan(hit.id, article.title)
+        if field != "title":
+            counts.scan(hit.id, article.body)
+    return Result.Ok(counts.render(pairs, limit))
+
+
+public def execute(store: Archive, parts: list[str]) -> Result[str, str]:
+    match parts[0]:
+        case "FACET":
+            return facet(store, parts)
+        case "TIMELINE":
+            return timeline(store, parts)
+        case "PAIRS" | "NGRAM":
+            return grams(store, parts)
+        case _:
+            return Result.Err(protocol.syntax())

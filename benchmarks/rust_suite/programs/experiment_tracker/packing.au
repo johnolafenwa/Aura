@@ -1,0 +1,121 @@
+# Packed numbers, SPEC.md section 12: blocks of 64, each with the bits that its
+# largest number needs.
+from binary import Cursor
+from faults import Fault
+
+BLOCK: int64 = 64
+
+
+def block_width(numbers: list[uint64], start: int64, end: int64) -> int64:
+    """The bits of the largest number between two positions."""
+    requires 0 <= start and start <= end and end <= len(numbers)
+    ensures 0 <= result and result <= 64
+    mut largest: uint64 = 0
+    for i in range(start, end):
+        if numbers[i] > largest:
+            largest = numbers[i]
+    width = 64 - largest.leading_zeros()
+    if width < 0 or width > 64:
+        return 64
+    return width
+
+
+def block_size(count: int64, width: int64) -> int64:
+    """The bytes of a block after its width."""
+    requires 0 <= count and count <= 64
+    requires 0 <= width and width <= 64
+    ensures 0 <= result and result <= 512
+    return (count * width + 7) // 8
+
+
+public def packed_size(numbers: list[uint64]) -> int64:
+    """How many bytes `append_packed` adds."""
+    ensures result >= 0
+    mut size = 0
+    mut start = 0
+    while start < len(numbers):
+        invariant 0 <= start and size >= 0
+        decreases len(numbers) - start
+        end = min(start + BLOCK, len(numbers))
+        size += 1 + block_size(end - start, block_width(numbers, start, end))
+        start = end
+    return size
+
+
+public def append_packed(data: mut list[uint8], numbers: list[uint64]):
+    mut start = 0
+    while start < len(numbers):
+        invariant 0 <= start
+        decreases len(numbers) - start
+        end = min(start + BLOCK, len(numbers))
+        append_block(data, numbers, start, end)
+        start = end
+
+
+def append_block(
+    data: mut list[uint8],
+    numbers: list[uint64],
+    start: int64,
+    end: int64,
+):
+    """The numbers between two positions."""
+    requires 0 <= start and start <= end and end <= len(numbers)
+    width = block_width(numbers, start, end)
+    data.append(width as uint8)
+    if width == 0:
+        return
+    # Bits that do not fill a byte yet. A number may have 64 more.
+    mut open: uint128 = 0
+    mut used = 0
+    for i in range(start, end):
+        open = open | ((numbers[i] as uint128) << (used as uint128))
+        used += width
+        while used >= 8:
+            data.append((open & 0xFF) as uint8)
+            open = open >> 8
+            used -= 8
+    if used > 0:
+        data.append((open & 0xFF) as uint8)
+
+
+public def read_packed(cursor: mut Cursor, count: int64) -> Result[list[uint64], Fault]:
+    """`count` numbers that `append_packed` wrote."""
+    requires count >= 0
+    mut found = list[uint64].with_capacity(count)
+    mut left = count
+    while left > 0:
+        invariant left >= 0
+        decreases left
+        size = min(left, BLOCK)
+        try read_block(cursor, size, found)
+        left -= size
+    return Result.Ok(found)
+
+
+def read_block(
+    cursor: mut Cursor,
+    count: int64,
+    found: mut list[uint64],
+) -> Result[None, Fault]:
+    requires 0 < count and count <= 64
+    width = try cursor.byte()
+    if width < 0 or width > 64:
+        return Result.Err(Fault.Corrupt)
+    if width == 0:
+        for _ in range(count):
+            found.append(0)
+        return Result.Ok(None)
+    bytes = try cursor.take(block_size(count, width))
+    mask = ((1 as uint128) << (width as uint128)) - 1
+    mut open: uint128 = 0
+    mut used = 0
+    mut next = 0
+    for _ in range(count):
+        while used < width:
+            open = open | ((bytes[next] as uint128) << (used as uint128))
+            next += 1
+            used += 8
+        found.append((open & mask) as uint64)
+        open = open >> (width as uint128)
+        used -= width
+    return Result.Ok(None)

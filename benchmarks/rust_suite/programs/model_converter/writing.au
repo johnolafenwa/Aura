@@ -1,0 +1,197 @@
+# Writes the files of a plan, SPEC.md section 10. A tensor is read, converted
+# and written in pieces, so that the memory in use does not grow with it.
+import fs
+import layout
+from decode import Run
+from encode import Encoder
+from encode import Trouble
+from faults import Code
+from faults import Fault
+from faults import fault
+from layout import Layout
+from mapped import PIECE
+from mapped import stored
+from mapped import write_text
+from model import Model
+from numbers_out import append_zeros
+from numbers_out import padding
+from planning import FilePlan
+from planning import Output
+from planning import Plan
+from planning import index_text
+
+# The numbers that are converted at a time, a multiple of a block.
+RUN: int64 = 65536
+
+# A file has this ending until the whole model is written.
+UNFINISHED: str = ".part"
+
+
+public class Written:
+    public bytes: int64
+    public clipped: int64
+
+
+public def write_plan(directory: str, plan: Plan) -> Result[Written, Fault]:
+    """Writes all files, or none of them when something fails."""
+    match own write_files(directory, plan):
+        case Result.Ok(written):
+            return Result.Ok(written)
+        case Result.Err(problem):
+            for file in plan.files:
+                path = f"{directory}/{file.name}{UNFINISHED}"
+                if fs.exists(path):
+                    _ = fs.remove_file(path)
+            return Result.Err(problem)
+
+
+def write_files(directory: str, plan: Plan) -> Result[Written, Fault]:
+    mut written = Written(bytes=0, clipped=0)
+    for file in plan.files:
+        written.clipped += try write_file(directory, plan.input, file)
+        written.bytes += file.laid.size
+    for file in plan.files:
+        path = f"{directory}/{file.name}"
+        try stored(fs.rename(path + UNFINISHED, path), file.name)
+    index = plan.index
+    if index is not None:
+        try write_text(directory, index, index_text(plan))
+    return Result.Ok(written)
+
+
+def write_file(directory: str, input: Model, plan: FilePlan) -> Result[int64, Fault]:
+    """Writes one file and gives the number of clipped numbers."""
+    mut clipped = 0
+    path = f"{directory}/{plan.name}{UNFINISHED}"
+    with file = try stored(fs.create(path), plan.name):
+        try stored(file.write_bytes(plan.laid.head), plan.name)
+        for at in plan.laid.order:
+            view output = plan.outputs[at]
+            same = output.same
+            if same is not None:
+                try copy_tensor(input, same, file, plan.name)
+            else:
+                clipped += try convert_tensor(input, output, file, plan.name)
+            size = output.item.size
+            mut zeros: list[uint8] = []
+            if size >= 0 and plan.laid.alignment >= 1:
+                rest = padding(size, plan.laid.alignment)
+                append_zeros(zeros, rest)
+            try stored(file.write_bytes(zeros), plan.name)
+        try stored(file.flush(), plan.name)
+    return Result.Ok(clipped)
+
+
+def copy_tensor(
+    input: Model,
+    place: int64,
+    file: mut fs.File,
+    name: str,
+) -> Result[None, Fault]:
+    """Copies the bytes of a tensor that does not change."""
+    try input.check_scales(place)
+    view tensor = input.tensors[place]
+    mut at = tensor.start
+    end = tensor.start + tensor.size
+    while at < end:
+        next = min(at + PIECE, end)
+        data = try input.files[tensor.file].bytes(at, next)
+        try stored(file.write_bytes(data), name)
+        at = next
+    return Result.Ok(None)
+
+
+def convert_tensor(
+    input: Model,
+    output: Output,
+    file: mut fs.File,
+    name: str,
+) -> Result[int64, Fault]:
+    """Reads the numbers of a tensor in order and stores them in its type."""
+    try check_sources(input, output.layout)
+    mut flow = Flow(
+        pending=Run(tensor=0, first=0, step=1, count=0),
+        bits=[],
+        encoder=Encoder(kind=output.item.kind, data=[], clipped=0),
+        tensor=output.item.name.clone(),
+        file_name=name.clone(),
+    )
+    mut rows = layout.rows_of(output.layout)
+    mut runs: list[Run] = []
+    while rows.left > 0:
+        rows.next(runs)
+        for run in runs:
+            try flow.add(input, run, file)
+        runs.clear()
+    try flow.take_pending(input, file)
+    try flow.store(file)
+    return Result.Ok(flow.encoder.clipped)
+
+
+def check_sources(input: Model, made: Layout) -> Result[None, Fault]:
+    """Checks the scales of the source tensors, in order."""
+    match made:
+        case Layout.Part(tensor, _, _):
+            return input.check_scales(tensor)
+        case Layout.Joined(_, parts):
+            for part in parts:
+                try check_sources(input, part)
+            return Result.Ok(None)
+
+
+class Flow:
+    """The numbers of one tensor on their way from runs to a file."""
+    # A run that may go on in the next one.
+    pending: Run
+    bits: list[int64]
+    encoder: Encoder
+    tensor: str
+    file_name: str
+
+    def add(
+        mut self,
+        input: Model,
+        run: Run,
+        file: mut fs.File,
+    ) -> Result[None, Fault]:
+        """Adds a run. Neighbours become one run, so that whole tensors are read
+        in long pieces."""
+        last = self.pending
+        is_next = run.first == last.first + last.count and run.tensor == last.tensor
+        if is_next and run.step == 1 and last.step == 1:
+            self.pending.count += run.count
+            return Result.Ok(None)
+        try self.take_pending(input, file)
+        self.pending = run
+        return Result.Ok(None)
+
+    def take_pending(mut self, input: Model, file: mut fs.File) -> Result[None, Fault]:
+        """Reads the pending run in pieces."""
+        mut first = self.pending.first
+        mut left = self.pending.count
+        step = self.pending.step
+        while left > 0:
+            count = min(left, RUN - len(self.bits))
+            run = Run(tensor=self.pending.tensor, first=first, step=step, count=count)
+            input.read_run(run, self.bits)
+            first += count * step
+            left -= count
+            if len(self.bits) == RUN:
+                try self.store(file)
+        self.pending.count = 0
+        return Result.Ok(None)
+
+    def store(mut self, file: mut fs.File) -> Result[None, Fault]:
+        """Converts and writes the numbers that were read."""
+        match self.encoder.add(self.bits):
+            case Result.Ok(_):
+                pass
+            case Result.Err(trouble):
+                reason = match trouble:
+                    case Trouble.NotFinite: "has a number that is not finite"
+                    case Trouble.TooLarge: "is too large for a float16 scale"
+                return Result.Err(fault(Code.Range, f"{self.tensor}: {reason}"))
+        try stored(file.write_bytes(self.encoder.data), self.file_name)
+        self.encoder.data.clear()
+        self.bits.clear()
+        return Result.Ok(None)

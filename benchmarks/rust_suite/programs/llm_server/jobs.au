@@ -1,0 +1,159 @@
+# One request to the model, from its arrival to its last token.
+import sampler
+from answer_text import AnswerText
+from answer_text import new_text
+from minstd import Rng
+from minstd import request_rng
+from pages import FIRST_HASH
+from pages import PAGE_TOKENS
+from pages import next_hash
+from sampler import Options
+
+
+public class Order:
+    """What a request asks of the model."""
+    public user: str
+    public prompt: list[int64]
+    public max_tokens: int64
+    public options: Options
+    public seed: int64
+    public stops: list[str]
+
+
+public enum Reason:
+    """Why an answer ended."""
+    Stop
+    Length
+
+
+impl Eq for Reason
+
+
+public class Made:
+    """What one new token brought."""
+    public number: int64
+    public is_first: bool
+    # The text that can go out now.
+    public text: str
+    public reason: Reason | None
+    public usage: Usage
+
+
+public copy class Usage:
+    public prompt: int64
+    # The tokens of the prompt that were found in the cache.
+    public cached: int64
+    public generated: int64
+
+
+public class Job:
+    public number: int64
+    public user: str
+    # The prompt and the answer so far.
+    public tokens: list[int64]
+    public prompt_length: int64
+    # How many tokens have their keys and values in the pages.
+    public done: int64
+    public pages: list[int64]
+    # How many of the pages were full after a step, and the hash of their tokens.
+    public full: int64
+    public hash: uint64
+    max_tokens: int64
+    options: Options
+    rng: Rng
+    text: AnswerText
+    # When the request came, in milliseconds.
+    public arrived: int64
+    public was_admitted: bool
+    public cached: int64
+
+    public def left(self) -> int64:
+        """How many tokens the model must still work out."""
+        return len(self.tokens) - self.done
+
+    public def generated(self) -> int64:
+        return len(self.tokens) - self.prompt_length
+
+    public def usage(self) -> Usage:
+        return Usage(
+            prompt=self.prompt_length,
+            cached=self.cached,
+            generated=self.generated(),
+        )
+
+    public def page_tokens(self, index: int64) -> list[int64]:
+        """The tokens of a full page."""
+        start = index * PAGE_TOKENS
+        return self.tokens[start:start + PAGE_TOKENS]
+
+    public def fill_page(mut self) -> list[int64]:
+        """Counts one more full page and returns its tokens."""
+        tokens = self.page_tokens(self.full)
+        self.hash = next_hash(self.hash, tokens)
+        self.full += 1
+        return tokens
+
+    public def give_up_pages(mut self) -> list[int64]:
+        """Forgets the pages, and with them everything that was worked out."""
+        pages = self.pages.copy()
+        self.pages = []
+        self.done = 0
+        self.full = 0
+        self.hash = FIRST_HASH
+        return pages
+
+    public def add_token(mut self, scores: own list[float64]) -> int64:
+        """Chooses the next token."""
+        requires len(scores) > 0
+        token = sampler.choose(scores, self.options, self.tokens, self.rng)
+        self.tokens.append(token)
+        return token
+
+    public def add_text(mut self, data: list[uint8], is_end: bool) -> Made:
+        """Works out what the newest token lets out and whether it is the
+        last. `is_end` is true for the token that ends an answer."""
+        mut text = ""
+        mut reason: Reason | None = None
+        if is_end:
+            text = self.text.finish()
+            reason = Reason.Stop
+        else:
+            text = self.text.add(data)
+            if self.text.stopped:
+                reason = Reason.Stop
+            elif self.generated() >= self.max_tokens:
+                text += self.text.finish()
+                reason = Reason.Length
+        return Made(
+            number=self.number,
+            is_first=self.generated() == 1,
+            text=text,
+            reason=reason,
+            usage=self.usage(),
+        )
+
+
+public def new_job(number: int64, order: Order, now: int64) -> Job:
+    requires order.seed >= 0
+    return Job(
+        number=number,
+        user=order.user.clone(),
+        tokens=order.prompt.copy(),
+        prompt_length=len(order.prompt),
+        done=0,
+        pages=[],
+        full=0,
+        hash=FIRST_HASH,
+        max_tokens=order.max_tokens,
+        options=Options(
+            temperature=order.options.temperature,
+            top_k=order.options.top_k,
+            top_p=order.options.top_p,
+            penalty=order.options.penalty,
+        ),
+        rng=request_rng(order.seed),
+        text=new_text(order.stops),
+        arrived=now,
+        was_admitted=false,
+        cached=0,
+    )

@@ -1,0 +1,100 @@
+# Cleans a corpus: normalises each document, then drops the short, the long,
+# those with too few letters, and duplicates, SPEC.md section 5.
+from corpus import Corpus
+from minhash import NearIndex, new_near_index, shingle_hashes, signature, words_of
+from normalize import normalize_points, measure
+from utf8 import bytes_of_points
+
+public DEDUP_NONE: int64 = 0
+public DEDUP_EXACT: int64 = 1
+public DEDUP_NEAR: int64 = 2
+
+
+public copy class CleanOptions:
+    public lowercase: bool
+    public min_chars: int64
+    public max_chars: int64
+    # Letters per thousand visible code points.
+    public min_letters: int64
+    public dedup: int64
+    public threshold: int64
+    invariant 1 <= self.threshold and self.threshold <= 100
+
+
+public class Cleaned:
+    public kept: list[list[uint8]]
+    public short: int64
+    public long: int64
+    public letters: int64
+    public duplicate: int64
+    public near: int64
+    public chars: int64
+
+    public def summary(self, lines: int64, bad: int64) -> str:
+        counts = f"read={lines} bad={bad} kept={len(self.kept)} short={self.short} long={self.long}"
+        drops = f"letters={self.letters} duplicate={self.duplicate} near={self.near} chars={self.chars}"
+        return f"clean {counts} {drops}"
+
+
+public class Cleaner:
+    options: CleanOptions
+    seen: set[str]
+    near: NearIndex
+    result: Cleaned
+
+    def offer(mut self, text: list[uint8]):
+        """Normalises one document and keeps it unless a filter drops it."""
+        points = normalize_points(text, self.options.lowercase)
+        sizes = measure(points)
+        if sizes.chars < self.options.min_chars:
+            self.result.short += 1
+            return
+        if sizes.chars > self.options.max_chars:
+            self.result.long += 1
+            return
+        if sizes.letters * 1000 < self.options.min_letters * sizes.visible:
+            self.result.letters += 1
+            return
+        normal = bytes_of_points(points)
+        mut key = ""
+        if self.options.dedup != DEDUP_NONE:
+            match own str.from_bytes(normal.copy()):
+                case Result.Ok(text_key):
+                    key = text_key
+                case Result.Err(_):
+                    pass
+            if key in self.seen:
+                self.result.duplicate += 1
+                return
+        mut slots: list[uint64] = []
+        if self.options.dedup == DEDUP_NEAR:
+            slots = signature(shingle_hashes(words_of(points)))
+            if self.near.is_near(slots):
+                self.result.near += 1
+                return
+            self.near.add(slots)
+        if self.options.dedup != DEDUP_NONE:
+            self.seen.add(key)
+        self.result.chars += sizes.chars
+        self.result.kept.append(normal)
+
+
+public def clean(corpus: Corpus, options: CleanOptions) -> Cleaned:
+    requires options.threshold >= 1
+    mut cleaner = Cleaner(
+        options=options,
+        seen=set[str](),
+        near=new_near_index(options.threshold),
+        result=Cleaned(
+            kept=[],
+            short=0,
+            long=0,
+            letters=0,
+            duplicate=0,
+            near=0,
+            chars=0,
+        ),
+    )
+    for text in corpus.texts:
+        cleaner.offer(text)
+    return cleaner.result

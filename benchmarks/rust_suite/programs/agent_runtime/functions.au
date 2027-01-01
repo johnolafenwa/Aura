@@ -1,0 +1,284 @@
+# The functions of expressions, SPEC.md section 5.
+import math
+from arithmetic import add
+from canonical import canonical
+from canonical import shown_text
+from faults import Problem
+from faults import expression_problem
+from faults import type_problem
+from json_reader import read_json
+from letters import clip
+from letters import lower
+from letters import split_lines
+from letters import split_words
+from letters import token_count
+from letters import trimmed
+from letters import upper
+from values import Entry
+from values import Value
+from values import contains
+from values import copied
+from values import entry_of
+from values import has
+from values import less
+from values import text_value
+
+MOST_RANGE = 10000
+
+
+public def call(name: str, arguments: list[Value]) -> Result[Value, Problem]:
+    """A function's value. The number of arguments has been checked."""
+    requires len(arguments) >= 1
+    view first = arguments[0]
+    match name:
+        case "str":
+            return Result.Ok(Value.Text(shown_text(first)))
+        case "json":
+            return Result.Ok(Value.Text(canonical(first)))
+        case "len":
+            return length(first)
+        case "int":
+            return whole(first)
+        case "lower" | "upper" | "trim" | "lines" | "words" | "tokens" | "parse":
+            return of_text(name, try text_of(first))
+        case "first" | "last" | "sum" | "sort" | "unique":
+            return of_list(name, try list_of(first))
+        case "keys":
+            names = [text_value(entry.name) for entry in try object_of(first)]
+            return Result.Ok(Value.List(names))
+        case "range":
+            return numbers_to(try int_of(first))
+        case _:
+            if len(arguments) >= 2:
+                return call_more(name, arguments)
+            return Result.Err(type_problem())
+
+
+def call_more(name: str, arguments: list[Value]) -> Result[Value, Problem]:
+    """The functions with two or three arguments."""
+    requires len(arguments) >= 2
+    view first = arguments[0]
+    view second = arguments[1]
+    match name:
+        case "contains":
+            return Result.Ok(Value.Bool(try holds(first, second)))
+        case "starts":
+            text = try text_of(first)
+            return Result.Ok(Value.Bool(text.starts_with(try text_of(second))))
+        case "split":
+            text = try text_of(first)
+            mark = try text_of(second)
+            if mark == "":
+                return Result.Err(type_problem())
+            return Result.Ok(texts(text.split(mark)))
+        case "join":
+            items = try list_of(first)
+            mark = try text_of(second)
+            return Result.Ok(
+                Value.Text(mark.join([shown_text(item) for item in items]))
+            )
+        case "min":
+            return Result.Ok(copied(second if try is_less(second, first) else first))
+        case "max":
+            return Result.Ok(copied(second if try is_less(first, second) else first))
+        case "clip":
+            text = try text_of(first)
+            return Result.Ok(Value.Text(clip(text, max(try int_of(second), 0))))
+        case _:
+            if len(arguments) >= 3:
+                return call_most(name, arguments)
+            return Result.Err(type_problem())
+
+
+def call_most(name: str, arguments: list[Value]) -> Result[Value, Problem]:
+    requires len(arguments) >= 3
+    view first = arguments[0]
+    match name:
+        case "replace":
+            text = try text_of(first)
+            old = try text_of(arguments[1])
+            new = try text_of(arguments[2])
+            if old == "":
+                return Result.Err(type_problem())
+            return Result.Ok(Value.Text(text.replace(old, new)))
+        case "slice":
+            return slice(first, try int_of(arguments[1]), try int_of(arguments[2]))
+        case _:
+            entries = try object_of(first)
+            name_wanted = try text_of(arguments[1])
+            if has(entries, name_wanted):
+                return Result.Ok(entry_of(entries, name_wanted))
+            return Result.Ok(copied(arguments[2]))
+
+
+# Arguments of one type.
+
+
+def text_of(value: Value) -> Result[str, Problem]:
+    return match value:
+        case Value.Text(text): Result.Ok(text.clone())
+        case _: Result.Err(type_problem())
+
+
+def int_of(value: Value) -> Result[int64, Problem]:
+    return match value:
+        case Value.Int(number): Result.Ok(number)
+        case _: Result.Err(type_problem())
+
+
+def list_of(value: Value) -> Result[list[Value], Problem]:
+    return match value:
+        case Value.List(items): Result.Ok(items.copy())
+        case _: Result.Err(type_problem())
+
+
+def object_of(value: Value) -> Result[list[Entry], Problem]:
+    return match value:
+        case Value.Object(entries): Result.Ok(entries.copy())
+        case _: Result.Err(type_problem())
+
+
+public def is_less(left: Value, right: Value) -> Result[bool, Problem]:
+    found = less(left, right)
+    if found is None:
+        return Result.Err(type_problem())
+    return Result.Ok(found)
+
+
+def texts(parts: list[str]) -> Value:
+    return Value.List([text_value(part) for part in parts])
+
+
+# Functions.
+
+
+def length(value: Value) -> Result[Value, Problem]:
+    return match value:
+        case Value.Text(text): Result.Ok(Value.Int(text.len()))
+        case Value.List(items): Result.Ok(Value.Int(len(items)))
+        case Value.Object(entries): Result.Ok(Value.Int(len(entries)))
+        case _: Result.Err(type_problem())
+
+
+def whole(value: Value) -> Result[Value, Problem]:
+    """`int`: a float loses its fraction, and a text is read."""
+    match value:
+        case Value.Int(number):
+            return Result.Ok(Value.Int(number))
+        case Value.Float(number):
+            # Every float of a value is well inside the range of an int.
+            return Result.Ok(Value.Int(math.trunc(number)))
+        case Value.Text(text):
+            if text.starts_with("+"):
+                return Result.Ok(Value.Null)
+            return match parse_int64(text):
+                case Result.Ok(number): Result.Ok(Value.Int(number))
+                case Result.Err(_): Result.Ok(Value.Null)
+        case _:
+            return Result.Err(type_problem())
+
+
+def of_text(name: str, text: str) -> Result[Value, Problem]:
+    match name:
+        case "lower":
+            return Result.Ok(Value.Text(lower(text)))
+        case "upper":
+            return Result.Ok(Value.Text(upper(text)))
+        case "trim":
+            return Result.Ok(Value.Text(trimmed(text)))
+        case "lines":
+            return Result.Ok(texts(split_lines(text)))
+        case "words":
+            return Result.Ok(texts(split_words(text)))
+        case "tokens":
+            return Result.Ok(Value.Int(token_count(text)))
+        case _:
+            return Result.Ok(read_json(text).unwrap_or(Value.Null))
+
+
+def of_list(name: str, items: list[Value]) -> Result[Value, Problem]:
+    match name:
+        case "first":
+            return Result.Ok(copied(items[0]) if len(items) > 0 else Value.Null)
+        case "last":
+            size = len(items)
+            return Result.Ok(copied(items[size - 1]) if size > 0 else Value.Null)
+        case "sum":
+            mut total = Value.Int(0)
+            for item in items:
+                match item:
+                    case Value.Int(_) | Value.Float(_):
+                        total = try add(total, item)
+                    case _:
+                        return Result.Err(type_problem())
+            return Result.Ok(total)
+        case "sort":
+            return sort(items)
+        case _:
+            mut kept: list[Value] = []
+            for item in items:
+                if not contains(kept, item):
+                    kept.append(copied(item))
+            return Result.Ok(Value.List(kept))
+
+
+def sort(items: list[Value]) -> Result[Value, Problem]:
+    """Ints or texts in ascending order."""
+    mut numbers: list[int64] = []
+    mut words: list[str] = []
+    for item in items:
+        match item:
+            case Value.Int(number):
+                numbers.append(number)
+            case Value.Text(text):
+                words.append(text.clone())
+            case _:
+                return Result.Err(type_problem())
+    if len(numbers) > 0 and len(words) > 0:
+        return Result.Err(type_problem())
+    if len(words) > 0:
+        words.sort()
+        return Result.Ok(texts(words))
+    numbers.sort()
+    return Result.Ok(Value.List([Value.Int(number) for number in numbers]))
+
+
+def numbers_to(count: int64) -> Result[Value, Problem]:
+    if count > MOST_RANGE:
+        return Result.Err(expression_problem("overflow"))
+    return Result.Ok(Value.List([Value.Int(i) for i in range(count)]))
+
+
+def holds(value: Value, wanted: Value) -> Result[bool, Problem]:
+    """`contains`."""
+    match value:
+        case Value.Text(text):
+            return Result.Ok(text.contains(try text_of(wanted)))
+        case Value.List(items):
+            return Result.Ok(contains(items, wanted))
+        case Value.Object(entries):
+            return Result.Ok(has(entries, try text_of(wanted)))
+        case _:
+            return Result.Err(type_problem())
+
+
+def inside(place: int64, size: int64) -> int64:
+    """A place moved into a range that starts at 0."""
+    requires size >= 0
+    ensures 0 <= result and result <= size
+    return max(0, min(place, size))
+
+
+def slice(value: Value, start: int64, end: int64) -> Result[Value, Problem]:
+    match value:
+        case Value.Text(text):
+            size = text.len()
+            first = inside(start, size)
+            last = max(first, inside(end, size))
+            return Result.Ok(Value.Text(text[first:last]))
+        case Value.List(items):
+            first = inside(start, len(items))
+            last = max(first, inside(end, len(items)))
+            return Result.Ok(Value.List(items[first:last]))
+        case _:
+            return Result.Err(type_problem())

@@ -1,0 +1,146 @@
+# Draws training examples by weight, so that rare classes and hard examples come up more.
+#
+# The alias method turns the weights into a table that gives a draw in constant time. After
+# each epoch the weights move towards the loss of each example, and the table is made again.
+import sys
+
+CLASSES = 8
+BATCH = 64
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A number from 0 up to 1.
+    def fraction(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+class AliasTable:
+    chances: list[float64]
+    aliases: list[int64]
+
+    # Takes a place at random, and moves to its alias when the coin says so.
+    def draw(self, rng: mut Rng) -> int64:
+        place = rng.next() % self.chances.len()
+        if rng.fraction() < self.chances[place]:
+            return place
+        return self.aliases[place]
+
+
+# Pairs each place that has too little weight with one that has too much.
+def build_table(weights: list[float64]) -> AliasTable:
+    count = weights.len()
+    scale = count.to_float() / sum(weights)
+    mut chances = [weight * scale for weight in weights]
+    mut aliases = [i for i in range(count)]
+    mut small: list[int64] = []
+    mut large: list[int64] = []
+    for i in range(count):
+        if chances[i] < 1.0:
+            small.append(i)
+        else:
+            large.append(i)
+    while not small.is_empty() and not large.is_empty():
+        poor = small.pop()
+        rich = large.pop()
+        aliases[poor] = rich
+        left = chances[rich] - (1.0 - chances[poor])
+        chances[rich] = left
+        if left < 1.0:
+            small.append(rich)
+        else:
+            large.append(rich)
+    # What is left differs from 1 only by rounding.
+    for i in small:
+        chances[i] = 1.0
+    for i in large:
+        chances[i] = 1.0
+    return AliasTable(chances=chances, aliases=aliases)
+
+
+# Class 0 has most of the examples and the last class has few.
+def make_labels(count: int64, rng: mut Rng) -> list[int64]:
+    mut labels: list[int64] = []
+    for _ in range(count):
+        labels.append(rng.next() % (1 + rng.next() % CLASSES))
+    return labels
+
+
+# Every class gets the same total weight.
+def balanced_weights(labels: list[int64]) -> list[float64]:
+    mut counts = [0] * CLASSES
+    for label in labels:
+        counts[label] += 1
+    return [1.0 / counts[label].to_float() for label in labels]
+
+
+class Totals:
+    draws: int64
+    repeats: int64
+    checksum: int64
+    class_draws: list[int64]
+
+
+# Draws one epoch in batches and counts how often each example came up.
+def run_epoch(
+    table: AliasTable,
+    labels: list[int64],
+    rng: mut Rng,
+    totals: mut Totals,
+) -> list[int64]:
+    mut seen = [0] * labels.len()
+    mut batch: list[int64] = []
+    for _ in range(labels.len()):
+        batch.append(table.draw(rng))
+        if batch.len() == BATCH:
+            batch.sort()
+            for place, example in enumerate(batch):
+                seen[example] += 1
+                totals.class_draws[labels[example]] += 1
+                totals.checksum = (totals.checksum * 31 + example) % 1000000007
+                if place > 0 and batch[place - 1] == example:
+                    totals.repeats += 1
+            totals.draws += BATCH
+            batch.clear()
+    return seen
+
+
+# The loss falls each time that an example is seen, and later classes are harder.
+def update_weights(weights: mut list[float64], labels: list[int64], seen: list[int64]):
+    count = weights.len().to_float()
+    for i in range(weights.len()):
+        loss = (1 + labels[i]).to_float() / (1 + seen[i]).to_float()
+        old = weights[i]
+        weights[i] = 0.5 * old + 0.5 * loss / count
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    epochs = to_int(sys.args()[1])
+    mut rng = Rng(state=310)
+    labels = make_labels(count, rng)
+    mut weights = balanced_weights(labels)
+    mut totals = Totals(draws=0, repeats=0, checksum=0, class_draws=[0] * CLASSES)
+    mut unseen = 0
+    for _epoch in range(epochs):
+        table = build_table(weights)
+        seen = run_epoch(table, labels, rng, totals)
+        unseen += seen.count(0)
+        update_weights(weights, labels, seen)
+    print(
+        f"weighted_sampler examples={count} draws={totals.draws} unseen={unseen} repeats={totals.repeats} least={min(totals.class_draws)} most={max(totals.class_draws)} weight={sum(weights):.6f} checksum={totals.checksum}"
+    )

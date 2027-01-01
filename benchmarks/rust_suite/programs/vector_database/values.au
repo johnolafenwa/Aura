@@ -1,0 +1,179 @@
+# Payload values, their types and their text, SPEC.md section 2.
+import binary
+from binary import Cursor
+from faults import Fault
+
+
+public enum Type:
+    Int
+    Bool
+    Text
+    Tags
+
+
+public enum Value:
+    Null
+    Int(number: int64)
+    Bool(flag: bool)
+    Text(text: str)
+    # Each tag once, in ascending order.
+    Tags(tags: list[str])
+
+
+public def type_name(type: Type) -> str:
+    return match type:
+        case Type.Int: "int"
+        case Type.Bool: "bool"
+        case Type.Text: "text"
+        case Type.Tags: "tags"
+
+
+public def type_named(name: str) -> Type | None:
+    return match name:
+        case "int": Type.Int
+        case "bool": Type.Bool
+        case "text": Type.Text
+        case "tags": Type.Tags
+        case _: None
+
+
+public def type_code(type: Type) -> int64:
+    """The number that stands for a type in files."""
+    ensures 1 <= result and result <= 4
+    return match type:
+        case Type.Int: 1
+        case Type.Bool: 2
+        case Type.Text: 3
+        case Type.Tags: 4
+
+
+public def type_coded(code: int64) -> Result[Type, Fault]:
+    ensures result.is_ok() == (1 <= code and code <= 4)
+    match code:
+        case 1:
+            return Result.Ok(Type.Int)
+        case 2:
+            return Result.Ok(Type.Bool)
+        case 3:
+            return Result.Ok(Type.Text)
+        case 4:
+            return Result.Ok(Type.Tags)
+        case _:
+            return Result.Err(Fault.Corrupt)
+
+
+public def fits(value: Value, type: Type) -> bool:
+    """Whether a field of this type can hold the value."""
+    return match value:
+        case Value.Null: true
+        case Value.Int(_): type == Type.Int
+        case Value.Bool(_): type == Type.Bool
+        case Value.Text(_): type == Type.Text
+        case Value.Tags(_): type == Type.Tags
+
+
+public def copied(value: Value) -> Value:
+    return match value:
+        case Value.Null: Value.Null
+        case Value.Int(number): Value.Int(number)
+        case Value.Bool(flag): Value.Bool(flag)
+        case Value.Text(text): Value.Text(text.clone())
+        case Value.Tags(tags): Value.Tags(tags.copy())
+
+
+public def tag_set(tags: own list[str]) -> list[str]:
+    """The different tags in ascending order."""
+    mut ordered = tags
+    ordered.sort()
+    mut found: list[str] = []
+    for tag in own ordered:
+        if found.is_empty() or found[len(found) - 1] != tag:
+            found.append(tag)
+    return found
+
+
+public def has_tag(tags: list[str], tag: str) -> bool:
+    """Whether a tag is in a set."""
+    mut low = 0
+    mut high = len(tags)
+    while low < high:
+        invariant 0 <= low and low <= high and high <= len(tags)
+        decreases high - low
+        middle = low + (high - low) // 2
+        if tags[middle] < tag:
+            low = middle + 1
+        else:
+            high = middle
+    return low < len(tags) and tags[low] == tag
+
+
+# Text.
+
+
+public def quoted(text: str) -> str:
+    """A text as a script writes it."""
+    escaped = text.replace("\\", "\\\\").replace("\"", "\\\"")
+    return f"\"{escaped.replace("\n", "\\n").replace("\t", "\\t")}\""
+
+
+public def value_text(value: Value) -> str:
+    match value:
+        case Value.Null:
+            return "null"
+        case Value.Int(number):
+            return number.to_string()
+        case Value.Bool(flag):
+            return "true" if flag else "false"
+        case Value.Text(text):
+            return quoted(text)
+        case Value.Tags(tags):
+            return f"[{", ".join([quoted(tag) for tag in tags])}]"
+
+
+# Bytes, SPEC.md section 9.
+
+
+public def append_value(data: mut list[uint8], value: Value):
+    match value:
+        case Value.Null:
+            data.append(0)
+        case Value.Int(number):
+            data.append(1)
+            binary.append_varint(data, binary.zigzag(number))
+        case Value.Bool(flag):
+            data.append(3 if flag else 2)
+        case Value.Text(text):
+            data.append(4)
+            binary.append_string(data, text)
+        case Value.Tags(tags):
+            data.append(5)
+            binary.append_count(data, len(tags))
+            for tag in tags:
+                binary.append_string(data, tag)
+
+
+public def read_value(cursor: mut Cursor) -> Result[Value, Fault]:
+    match try cursor.byte():
+        case 0:
+            return Result.Ok(Value.Null)
+        case 1:
+            return Result.Ok(Value.Int(try cursor.zigzag()))
+        case 2:
+            return Result.Ok(Value.Bool(false))
+        case 3:
+            return Result.Ok(Value.Bool(true))
+        case 4:
+            return Result.Ok(Value.Text(try cursor.string()))
+        case 5:
+            return Result.Ok(Value.Tags(try read_strings(cursor)))
+        case _:
+            return Result.Err(Fault.Corrupt)
+
+
+public def read_strings(cursor: mut Cursor) -> Result[list[str], Fault]:
+    """A count and that many strings."""
+    count = try cursor.size()
+    mut found: list[str] = []
+    for _ in range(count):
+        found.append(try cursor.string())
+    return Result.Ok(found)

@@ -1,0 +1,259 @@
+# The runs of a JSON file, SPEC.md section 10.
+from faults import Fault
+from importing import FoundRun
+from importing import NamedPoints
+from json_reader import Json
+from json_reader import read_json
+from points import Points
+from points import no_points
+from recording import LONGEST_TEXT
+from runs import RUNNING
+from runs import state_named
+from syntax import NamedParameter
+from syntax import NamedText
+from tokens import is_name
+from units import NAN
+from units import is_digit
+from units import number_in
+from units import signed_units
+from values import Parameter
+
+
+public def json_runs(
+    data: own list[uint8],
+    clock: int64,
+) -> Result[list[FoundRun], Fault]:
+    """The runs of a file. `clock` is the time of those that have none."""
+    mut top = try members_of(try read_json(data))
+    mut runs: list[FoundRun] = []
+    for item in own try items_of(taken(top, "runs", Json.Null)):
+        run = try run_of(item, runs, clock)
+        runs.append(run)
+    return Result.Ok(runs)
+
+
+def run_of(
+    item: own Json,
+    before: list[FoundRun],
+    clock: int64,
+) -> Result[FoundRun, Fault]:
+    """One run, with those that the file has before it."""
+    mut members = try members_of(item)
+    name = try text_of(taken(members, "name", Json.Null))
+    if name.byte_len() > LONGEST_TEXT:
+        return Result.Err(Fault.Range)
+    state = try state_of(taken(members, "state", Json.Text("finished")))
+    parent = try parent_of(taken(members, "parent", Json.Null), before, state)
+    now = Json.Number(f"{clock}")
+    created = try whole_of(taken(members, "created", now))
+    ended = try end_of(taken(members, "ended", Json.Null), created, state)
+    parameters = try parameters_of(taken(members, "params", no_members()))
+    tags = try tags_of(taken(members, "tags", no_members()))
+    metrics = try metrics_of(taken(members, "metrics", no_members()))
+    return Result.Ok(
+        FoundRun(
+            name=name,
+            state=state,
+            parent=parent,
+            created=created,
+            ended=ended,
+            parameters=parameters,
+            tags=tags,
+            metrics=metrics,
+        )
+    )
+
+
+# Members of an object.
+
+
+def no_members() -> Json:
+    return Json.Object({})
+
+
+def taken(members: mut dict[str, Json], name: str, other: own Json) -> Json:
+    """The value under a name, or another one when there is none."""
+    match own members.remove(name):
+        case Lookup.Found(value):
+            return value
+        case Lookup.Missing:
+            return other
+
+
+def members_of(value: own Json) -> Result[dict[str, Json], Fault]:
+    match own value:
+        case Json.Object(members):
+            return Result.Ok(members)
+        case _:
+            return Result.Err(Fault.Type)
+
+
+def items_of(value: own Json) -> Result[list[Json], Fault]:
+    match own value:
+        case Json.Array(items):
+            return Result.Ok(items)
+        case _:
+            return Result.Err(Fault.Type)
+
+
+def text_of(value: own Json) -> Result[str, Fault]:
+    match own value:
+        case Json.Text(text):
+            return Result.Ok(text)
+        case _:
+            return Result.Err(Fault.Type)
+
+
+def whole_of(value: Json) -> Result[int64, Fault]:
+    """A whole number that is written as digits alone."""
+    match value:
+        case Json.Number(text):
+            data = text.to_bytes()
+            if len(data) == 0:
+                return Result.Err(Fault.Type)
+            for byte in data:
+                if not is_digit(byte):
+                    return Result.Err(Fault.Type)
+            number = try number_in(data, 0, len(data))
+            return Result.Ok(number.whole)
+        case _:
+            return Result.Err(Fault.Type)
+
+
+public def units_of(text: str) -> Result[int64, Fault]:
+    """The units of a number."""
+    units = signed_units(text.to_bytes())
+    if units is None:
+        return Result.Err(Fault.Type)
+    return units
+
+
+# The parts of a run.
+
+
+def state_of(value: own Json) -> Result[int64, Fault]:
+    state = state_named(try text_of(value))
+    if state is None:
+        return Result.Err(Fault.Type)
+    return Result.Ok(state)
+
+
+def parent_of(
+    value: Json,
+    before: list[FoundRun],
+    state: int64,
+) -> Result[int64 | None, Fault]:
+    """The position of a run's parent. One that runs has a parent that runs."""
+    match value:
+        case Json.Null:
+            return Result.Ok(None)
+        case _:
+            parent = try whole_of(value)
+            if parent >= len(before):
+                return Result.Err(Fault.Type)
+            if state == RUNNING and before[parent].state != RUNNING:
+                return Result.Err(Fault.State)
+            return Result.Ok(parent)
+
+
+def end_of(value: Json, created: int64, state: int64) -> Result[int64, Fault]:
+    """When a run ended. A running one must have no such time."""
+    match value:
+        case Json.Null:
+            return Result.Ok(created)
+        case _:
+            if state == RUNNING:
+                return Result.Err(Fault.Type)
+            ended = try whole_of(value)
+            if ended < created:
+                return Result.Err(Fault.Order)
+            return Result.Ok(ended)
+
+
+def check_name(name: str) -> Result[None, Fault]:
+    if is_name(name):
+        return Result.Ok(None)
+    return Result.Err(Fault.Type)
+
+
+def parameters_of(value: own Json) -> Result[list[NamedParameter], Fault]:
+    mut found: list[NamedParameter] = []
+    members = try members_of(value)
+    for name in members.keys():
+        try check_name(name)
+        match members[name]:
+            case Json.Number(text):
+                units = try units_of(text)
+                found.append(
+                    NamedParameter(name=name.clone(), value=Parameter.Number(units))
+                )
+            case Json.Text(text):
+                copied = Parameter.Text(text.clone())
+                found.append(NamedParameter(name=name.clone(), value=copied))
+            case Json.Flag(flag):
+                found.append(
+                    NamedParameter(name=name.clone(), value=Parameter.Flag(flag))
+                )
+            case _:
+                return Result.Err(Fault.Type)
+    return Result.Ok(found)
+
+
+def tags_of(value: own Json) -> Result[list[NamedText], Fault]:
+    mut found: list[NamedText] = []
+    members = try members_of(value)
+    for name in members.keys():
+        try check_name(name)
+        match members[name]:
+            case Json.Text(text):
+                found.append(NamedText(name=name.clone(), text=text.clone()))
+            case _:
+                return Result.Err(Fault.Type)
+    return Result.Ok(found)
+
+
+def metrics_of(value: own Json) -> Result[list[NamedPoints], Fault]:
+    """The metrics that have points."""
+    mut found: list[NamedPoints] = []
+    members = try members_of(value)
+    for name in members.keys():
+        try check_name(name)
+        points = try points_of(members[name])
+        if points.len() > 0:
+            found.append(NamedPoints(name=name.clone(), points=points))
+    return Result.Ok(found)
+
+
+def points_of(value: Json) -> Result[Points, Fault]:
+    """Points as pairs of a step and a number or `null`."""
+    mut found = no_points()
+    match value:
+        case Json.Array(items):
+            for item in items:
+                match item:
+                    case Json.Array(pair):
+                        try add_point(found, pair)
+                    case _:
+                        return Result.Err(Fault.Type)
+        case _:
+            return Result.Err(Fault.Type)
+    return Result.Ok(found)
+
+
+def add_point(points: mut Points, pair: list[Json]) -> Result[None, Fault]:
+    if len(pair) != 2:
+        return Result.Err(Fault.Type)
+    step = try whole_of(pair[0])
+    mut units = NAN
+    match pair[1]:
+        case Json.Null:
+            pass
+        case Json.Number(text):
+            units = try units_of(text)
+        case _:
+            return Result.Err(Fault.Type)
+    count = points.len()
+    if count > 0 and points.steps[count - 1] >= step:
+        return Result.Err(Fault.Order)
+    points.add(step, units)
+    return Result.Ok(None)

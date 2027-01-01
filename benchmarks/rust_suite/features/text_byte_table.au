@@ -1,0 +1,24 @@
+# Counts byte pairs of a text, the first step of a tokenizer.
+import sys
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    text = "the cat sat on the mat and the dog sat on the log. ".repeat(
+        n // 51 + 1
+    ).to_bytes()
+    mut pairs = [0] * 65536
+    for i in range(len(text) - 1):
+        pair = text[i] as int64 * 256 + text[i + 1] as int64
+        pairs[pair] += 1
+    mut best = 0
+    mut different = 0
+    for pair in range(65536):
+        if pairs[pair] > 0:
+            different += 1
+        if pairs[pair] > pairs[best]:
+            best = pair
+    print(
+        f"text_byte_table n={n} best={best // 256},{best % 256} count={pairs[best]} different={different}"
+    )

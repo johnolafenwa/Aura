@@ -1,0 +1,157 @@
+# Groups training samples by length so that padded batches waste little space.
+#
+# Samples arrive in a stream. Each goes to the bucket for its length, and a full bucket
+# becomes one padded batch with a mask and targets. Long buckets hold fewer rows, so that
+# every batch has about the same number of tokens. Batches without buckets are made too.
+import sys
+
+BOUNDS = [16, 32, 64, 96, 128, 192, 256, 384, 512]
+BATCH_TOKENS = 8192
+PLAIN_ROWS = 32
+PAD: int32 = 0
+IGNORE: int32 = -100
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Sample:
+    prompt: int64
+    tokens: list[int32]
+
+
+# Most samples are short and a few are long. The first tokens are the prompt.
+def make_sample(rng: mut Rng) -> Sample:
+    limit = BOUNDS[rng.next() % 9]
+    length = 4 + rng.next() % (limit - 3)
+    mut tokens = list[int32].with_capacity(length)
+    for _ in range(length):
+        tokens.append((1 + rng.next() % 31999) as int32)
+    return Sample(prompt=rng.next() % (length // 2), tokens=tokens)
+
+
+class Batch:
+    rows: int64
+    width: int64
+    inputs: Array[int32]
+    mask: Array[int32]
+    targets: Array[int32]
+
+
+# Pads every sample to the longest one. Prompt and padding are not targets.
+def collate(samples: list[Sample]) -> Batch:
+    mut width = 0
+    for sample in samples:
+        width = max(width, sample.tokens.len())
+    shape = [samples.len(), width]
+    mut inputs = Array[int32].full(shape, PAD)
+    mut mask = Array[int32].zeros(shape)
+    mut targets = Array[int32].full(shape, IGNORE)
+    for row, sample in enumerate(samples):
+        for column, token in enumerate(sample.tokens):
+            inputs[row, column] = token
+            mask[row, column] = 1
+            if column > sample.prompt:
+                targets[row, column - 1] = token
+    return Batch(
+        rows=samples.len(),
+        width=width,
+        inputs=inputs,
+        mask=mask,
+        targets=targets,
+    )
+
+
+class Totals:
+    batches: int64
+    tokens: int64
+    cells: int64
+    trained: int64
+    checksum: int64
+
+    def add(mut self, batch: Batch):
+        view inputs = batch.inputs
+        view mask = batch.mask
+        view targets = batch.targets
+        mut sum = 0
+        mut used = 0
+        for row in range(batch.rows):
+            for column in range(batch.width):
+                used += mask[row, column] as int64
+                sum += (inputs[row, column] as int64) * (column + 1)
+                if targets[row, column] != IGNORE:
+                    self.trained += 1
+                    sum += (targets[row, column] as int64) * (row + 1)
+        self.batches += 1
+        self.tokens += used
+        self.cells += batch.rows * batch.width
+        self.checksum = (self.checksum * 31 + sum) % 1000000007
+
+
+def new_totals() -> Totals:
+    return Totals(batches=0, tokens=0, cells=0, trained=0, checksum=0)
+
+
+def bucket_for(length: int64) -> int64:
+    for number, bound in enumerate(BOUNDS):
+        if length <= bound:
+            return number
+    return BOUNDS.len() - 1
+
+
+def bucket_batches(count: int64, rng: mut Rng) -> Totals:
+    mut totals = new_totals()
+    mut buckets: list[list[Sample]] = [[] for _ in BOUNDS]
+    for _ in range(count):
+        sample = make_sample(rng)
+        number = bucket_for(sample.tokens.len())
+        buckets[number].append(sample)
+        if buckets[number].len() * BOUNDS[number] >= BATCH_TOKENS:
+            totals.add(collate(buckets[number]))
+            buckets[number].clear()
+    for bucket in buckets:
+        if not bucket.is_empty():
+            totals.add(collate(bucket))
+    return totals
+
+
+def plain_batches(count: int64, rng: mut Rng) -> Totals:
+    mut totals = new_totals()
+    mut samples: list[Sample] = []
+    for _ in range(count):
+        samples.append(make_sample(rng))
+        if samples.len() == PLAIN_ROWS:
+            totals.add(collate(samples))
+            samples.clear()
+    if not samples.is_empty():
+        totals.add(collate(samples))
+    return totals
+
+
+def fill(totals: Totals) -> float64:
+    return 100.0 * totals.tokens.to_float() / totals.cells.to_float()
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=305)
+    bucketed = bucket_batches(count, rng)
+    rng = Rng(state=305)
+    plain = plain_batches(count, rng)
+    print(
+        f"length_buckets samples={count} tokens={bucketed.tokens} trained={bucketed.trained} batches={bucketed.batches} fill={fill(bucketed):.2f} checksum={bucketed.checksum} plain_batches={plain.batches} plain_fill={fill(plain):.2f} plain_checksum={plain.checksum}"
+    )

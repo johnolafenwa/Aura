@@ -1,0 +1,43 @@
+# Makes whole datasets from a seed, SPEC.md section 14.
+import json
+from binary import text_bytes
+from faults import Fault
+from json_input import object_text
+from json_input import text_value
+from sharder import Layout
+from sharder import Made
+from sharder import write_shards
+from words import Draft
+from words import TextMaker
+from words import new_text_maker
+
+
+public def make_dataset(
+    folder: str,
+    name: str,
+    layout: Layout,
+    style: str,
+    seed: int64,
+    shards: int64,
+    samples: int64,
+) -> Result[Made, Fault]:
+    """Writes a dataset with this many samples in each shard."""
+    requires 1 <= seed and seed < 2147483647
+    requires samples >= 1
+    mut maker: TextMaker = new_text_maker(seed)
+    mut data: list[uint8] = []
+    for i in range(shards * samples):
+        draft: Draft = maker.draft(style)
+        data.extend(text_bytes(draft_line(f"{name}-{i:06}", draft)))
+    return write_shards(folder, name, layout, samples, "", data)
+
+
+def draft_line(key: str, draft: Draft) -> str:
+    """A sample as a line of JSON."""
+    mut values: dict[str, json.Value] = {
+        "id": text_value(key),
+        "text": text_value(draft.text),
+    }
+    if draft.has_prompt:
+        values["prompt"] = text_value(draft.prompt)
+    return object_text(values)

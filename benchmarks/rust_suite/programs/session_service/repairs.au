@@ -1,0 +1,79 @@
+# The repair queue accepts damaged returns and maintenance scheduled by
+# staff. These have the same resolution path but distinct stock movements.
+import faults
+import input
+from desk import Desk
+from faults import Fault
+from input import Form
+
+
+def schedule(store: mut Desk, form: Form) -> Result[str, Fault]:
+    item = try form.row("item", store.items.len())
+    depot = try form.row("depot", 3)
+    quantity = try form.quantity()
+    note = form.word("note")
+    try store.require_stock(item, depot, quantity)
+    store.items[item - 1].depots[depot - 1].free -= quantity
+    store.items[item - 1].depots[depot - 1].repair += quantity
+    store.movement(item, depot, "repair", quantity)
+    id = store.open_ticket(item, depot, quantity, note)
+    return Result.Ok(f"ticket={id}")
+
+
+def open_index(store: Desk, form: Form) -> Result[int64, Fault]:
+    id = try form.row("ticket", store.tickets.len())
+    view ticket = store.tickets[id - 1]
+    if ticket.state != "open":
+        return Result.Err(faults.conflict("state"))
+    try form.revision(ticket.revision)
+    return Result.Ok(id - 1)
+
+
+def update_note(store: mut Desk, form: Form) -> Result[str, Fault]:
+    index = try open_index(store, form)
+    store.tickets[index].note = form.word("note")
+    store.tickets[index].revision += 1
+    return Result.Ok(f"rev={store.tickets[index].revision}")
+
+
+def resolve(store: mut Desk, form: Form, repaired: bool) -> Result[str, Fault]:
+    index = try open_index(store, form)
+    item = store.tickets[index].item
+    depot = store.tickets[index].depot
+    quantity = store.tickets[index].quantity
+    store.items[item - 1].depots[depot - 1].repair -= quantity
+    if repaired:
+        store.items[item - 1].depots[depot - 1].free += quantity
+        store.movement(item, depot, "fix", quantity)
+        store.tickets[index].state = "fixed"
+    else:
+        store.movement(item, depot, "scrap", quantity)
+        store.tickets[index].state = "scrapped"
+    store.tickets[index].revision += 1
+    return Result.Ok("ok")
+
+
+def list_tickets(store: Desk) -> str:
+    mut rows: list[str] = []
+    for i, ticket in enumerate(store.tickets):
+        rows.append(ticket.brief(i + 1))
+    return input.rows(rows)
+
+
+public def handle(store: mut Desk, path: str, form: Form) -> Result[str, Fault]:
+    match path:
+        case "/repair/open":
+            return schedule(store, form)
+        case "/ticket":
+            id = try form.row("ticket", store.tickets.len())
+            return Result.Ok(store.tickets[id - 1].describe(id))
+        case "/tickets":
+            return Result.Ok(list_tickets(store))
+        case "/repair/note":
+            return update_note(store, form)
+        case "/repair/fix":
+            return resolve(store, form, true)
+        case "/repair/scrap":
+            return resolve(store, form, false)
+        case _:
+            return Result.Err(faults.missing("route"))

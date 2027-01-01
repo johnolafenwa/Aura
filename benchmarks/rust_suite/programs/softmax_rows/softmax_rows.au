@@ -1,0 +1,112 @@
+# Finds the temperature that makes a model's scores fit the right answers best, with
+# a stable softmax and log-softmax over every row of scores.
+import sys
+import time
+
+TEMPERATURES = [0.5, 0.8, 1.0, 1.3, 1.7, 2.2]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+class Batch:
+    logits: Array[float32]
+    targets: list[int64]
+
+
+# Every row has its own level, so that exp of a raw score would overflow. The right
+# answer of most rows has a raised score.
+def make_batch(rows: int64, columns: int64, rng: mut Rng) -> Batch:
+    mut logits = list[float32].with_capacity(rows * columns)
+    mut targets: list[int64] = []
+    for row in range(rows):
+        level = rng.unit() * 400.0 - 200.0
+        for _ in range(columns):
+            logits.append((level + rng.unit() * 9.0) as float32)
+        target = rng.next() % columns
+        if rng.next() % 4 != 0:
+            logits[row * columns + target] += 8.0
+        targets.append(target)
+    return Batch(
+        logits=Array[float32].from_list(logits, [rows, columns]),
+        targets=targets,
+    )
+
+
+class Rows:
+    chances: Array[float32]
+    logs: Array[float32]
+
+
+# Softmax and log-softmax. Array has exp and log for float64 only.
+def softmax(logits: Array[float32]) -> Rows:
+    rows = logits.shape()[0]
+    shifted = logits - logits.max(1).reshape([rows, 1])
+    weights = (shifted as Array[float64]).exp() as Array[float32]
+    totals = weights.fast_sum(1).reshape([rows, 1])
+    logs = shifted - ((totals as Array[float64]).log() as Array[float32])
+    return Rows(chances=weights / totals, logs=logs)
+
+
+class Fit:
+    temperature: float64
+    loss: float64
+    entropy: float64
+    sure: int64
+
+
+# The mean loss of the right answers, the mean entropy, and how many rows give one
+# answer more than half of the chance.
+def measure(batch: Batch, temperature: float64) -> Fit:
+    rows = batch.targets.len()
+    result = softmax(batch.logits * ((1.0 / temperature) as float32))
+    mut loss = 0.0
+    for row in range(rows):
+        loss -= result.logs[row, batch.targets[row]] as float64
+    entropy = (result.chances * result.logs).fast_sum(1)
+    return Fit(
+        temperature=temperature,
+        loss=loss / rows.to_float(),
+        entropy=-entropy.mean(),
+        sure=result.chances.max(1).greater(0.5).count(),
+    )
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    rows = to_int(sys.args()[0])
+    columns = to_int(sys.args()[1])
+    mut rng = Rng(state=1009)
+    batch = make_batch(rows, columns, rng)
+    started = time.monotonic()
+    fits = [measure(batch, temperature) for temperature in TEMPERATURES]
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    mut best = 0
+    mut losses = 0.0
+    mut entropy = 0.0
+    mut sure = 0
+    for i in range(fits.len()):
+        losses += fits[i].loss
+        entropy += fits[i].entropy
+        sure += fits[i].sure
+        if fits[i].loss < fits[best].loss:
+            best = i
+    print(
+        f"softmax_rows rows={rows} columns={columns} best={fits[best].temperature:.1f} loss={fits[best].loss:.4f} losses={losses:.3f} entropy={entropy:.3f} sure={sure}"
+    )

@@ -1,0 +1,45 @@
+# Collects different cards, each a copy class with an enum inside.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+enum Suit:
+    Clubs
+    Hearts
+    Spades
+
+
+copy class Card:
+    suit: Suit
+    rank: int64
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    ranks = n // 6 + 1
+    mut seed = 113
+    mut cards: set[Card] = {}
+    for _ in range(n):
+        seed = step(seed)
+        pick = seed // 4096 % 3
+        rank = seed % ranks
+        if pick == 0:
+            cards.add(Card(suit=Suit.Clubs, rank=rank))
+        elif pick == 1:
+            cards.add(Card(suit=Suit.Hearts, rank=rank))
+        else:
+            cards.add(Card(suit=Suit.Spades, rank=rank))
+    mut hearts = 0
+    mut total = 0
+    for card in cards:
+        total += card.rank
+        match card.suit:
+            case Suit.Hearts:
+                hearts += 1
+            case _:
+                pass
+    print(f"set_of_objects n={n} cards={len(cards)} hearts={hearts} total={total}")

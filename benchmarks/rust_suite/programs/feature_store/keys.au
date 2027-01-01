@@ -1,0 +1,148 @@
+# Keys of entities and events: numbers or texts that are looked up, given
+# numbers and put in order.
+from columns import Cells
+from columns import Column
+
+
+public class KeyIndex:
+    """Gives each different key a number, from 0 in the order in which they
+    come. Keys of one index are all numbers or all texts."""
+    wholes: dict[int64, int64]
+    texts: dict[str, int64]
+    public count: int64
+
+    public def add_whole(mut self, key: int64) -> int64:
+        """The number of a key, which is new when the count changes."""
+        match self.wholes.get(key):
+            case Lookup.Found(number):
+                return number
+            case Lookup.Missing:
+                number = self.count
+                self.wholes[key] = number
+                self.count += 1
+                return number
+
+    public def add_text(mut self, key: str) -> int64:
+        match self.texts.get(key):
+            case Lookup.Found(number):
+                return number
+            case Lookup.Missing:
+                number = self.count
+                self.texts[key.clone()] = number
+                self.count += 1
+                return number
+
+    public def add_column(mut self, column: Column) -> list[int64]:
+        """The number of the key in every row."""
+        mut found = list[int64].with_capacity(column.size())
+        match column.cells:
+            case Cells.Whole(values):
+                for value in values:
+                    found.append(self.add_whole(value))
+            case Cells.Texts(values):
+                for value in values:
+                    found.append(self.add_text(value))
+        return found
+
+    public def find_column(self, column: Column) -> list[int64]:
+        """The number of the key in every row, or -1 for one that is not
+        known."""
+        mut found = list[int64].with_capacity(column.size())
+        match column.cells:
+            case Cells.Whole(values):
+                for value in values:
+                    match self.wholes.get(value):
+                        case Lookup.Found(number):
+                            found.append(number)
+                        case Lookup.Missing:
+                            found.append(-1)
+            case Cells.Texts(values):
+                for value in values:
+                    match self.texts.get(value):
+                        case Lookup.Found(number):
+                            found.append(number)
+                        case Lookup.Missing:
+                            found.append(-1)
+        return found
+
+
+public def new_index() -> KeyIndex:
+    return KeyIndex(wholes=dict[int64, int64](), texts=dict[str, int64](), count=0)
+
+
+public class Ordered:
+    """The rows of a table by key and then by time."""
+    public rows: list[int64]
+    # The different keys in ascending order. The rows of key `k` are those from
+    # `starts[k]` up to `starts[k + 1]`.
+    public keys: Column
+    public starts: list[int64]
+
+
+def ranks_of(keys: Column) -> list[int64]:
+    """The place of each key among all, when no key is there twice."""
+    order = sorted_rows(keys)
+    mut ranks = [0] * len(order)
+    for i in range(len(order)):
+        ranks[order[i]] = i
+    return ranks
+
+
+def sorted_rows(keys: Column) -> list[int64]:
+    """The rows of a column in the order of its values."""
+    match keys.cells:
+        case Cells.Whole(values):
+            mut pairs = [(values[i], i) for i in range(len(values))]
+            pairs.sort()
+            return [row for _, row in pairs]
+        case Cells.Texts(values):
+            mut pairs = [(values[i].clone(), i) for i in range(len(values))]
+            pairs.sort()
+            return [row for _, row in pairs]
+
+
+def placed(
+    order: list[int64],
+    numbers: list[int64],
+    ranks: list[int64],
+    starts: list[int64],
+) -> list[int64]:
+    """Puts rows that are in order of time behind each other by key, and keeps
+    that order for each."""
+    mut next = starts.copy()
+    mut rows = [0] * len(numbers)
+    for row in order:
+        rank = ranks[numbers[row]]
+        at = next[rank]
+        rows[at] = row
+        next[rank] += 1
+    return rows
+
+
+public def order_by_key(keys: Column, times: list[int64]) -> Ordered:
+    """Orders rows by key and time. Rows with the same of both stay in their
+    order."""
+    mut index = new_index()
+    numbers = index.add_column(keys)
+    # The row in which each key came first stands for the key.
+    mut firsts: list[int64] = []
+    for row in range(len(numbers)):
+        if numbers[row] == len(firsts):
+            firsts.append(row)
+    different = keys.take(firsts)
+    ranks = ranks_of(different)
+    # First by time, and then a counting sort by key, which keeps that order.
+    mut by_time = [(times[row], row) for row in range(len(times))]
+    by_time.sort()
+    mut starts = [0] * (len(firsts) + 1)
+    for number in numbers:
+        starts[ranks[number] + 1] += 1
+    for i in range(len(firsts)):
+        before = starts[i]
+        starts[i + 1] += before
+    rows = placed([row for _, row in by_time], numbers, ranks, starts)
+    return Ordered(
+        rows=rows,
+        keys=different.take(sorted_rows(different)),
+        starts=starts,
+    )

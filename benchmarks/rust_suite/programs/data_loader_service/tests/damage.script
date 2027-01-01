@@ -1,0 +1,67 @@
+vocab v.txt 4242 800
+make books jsonl prose 11 6 5
+make chat tar chat 12 4 6
+flip books-00002.jsonl 40 1
+cut books-00004.jsonl 100
+remove chat-00001.tar
+verify books.json v.txt
+verify chat.json v.txt
+# A fault each time it is asked for, after the batches before it
+write c.json {"seed":3,"vocab":"v.txt","datasets":[{"manifest":"books.json"},{"manifest":"chat.json"}],"sequence":64,"batch":2,"buffer":4,"workers":2}
+config c.json
+order 0 0
+order 1 0
+show 0 0 99
+serve
+join a 0 begin
+next a 40 0
+next a 1 0
+stats a
+position a 1 p.json
+bye a 1
+join a 0 p.json
+next a 1 1
+leave a
+stop
+# The same without the damaged shards
+write c.json {"seed":3,"vocab":"v.txt","datasets":[{"manifest":"books.json"},{"manifest":"chat.json"}],"sequence":64,"batch":2,"buffer":4,"workers":2,"damaged":"skip"}
+config c.json
+serve
+join a 0 begin
+next a 30 0
+stats a
+position a 30 p.json
+position a 2 p2.json
+next a 5 30
+bye a 35
+join a 0 p.json
+next a 5 30
+stats a
+leave a
+join a 0 p2.json
+next a 3 2
+leave a
+# A shard that breaks between two sessions
+remove books-00000.jsonl
+join a 0 p.json
+next a 9 30
+leave a
+remove books-00001.jsonl
+join a 0 p.json
+next a 9 30
+leave a
+stop
+# Faults inside good checksums
+write w.jsonl {"text":"wai"}\n{"text":1}\n
+write w2.jsonl {"text":"wai"}\n{"text":"1"}\n
+write w.json {"format":"shards-1","name":"w","kind":"jsonl","samples":5,"shards":[{"file":"w.jsonl","bytes":26,"crc32":"78c57b12","samples":2},{"file":"w2.jsonl","bytes":28,"crc32":"44624177","samples":3}]}
+crc w2.jsonl
+verify w.json v.txt
+# A dataset with nothing but damage
+write c.json {"seed":3,"vocab":"v.txt","datasets":[{"manifest":"w.json"}],"sequence":64,"batch":2,"damaged":"skip"}
+config c.json
+show 0 0 1
+serve
+join a 0 begin
+next a 1 0
+stats a

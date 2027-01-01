@@ -1,0 +1,372 @@
+# Editing uses a caret word index. Keep structural ranges independent of
+# wrapping so commands can move between source units across page breaks.
+import display
+import geometry
+
+
+public enum Movement:
+    Left
+    Right
+    Home
+    End
+    Up
+    Down
+    Next
+    Previous
+    PageUp
+    PageDown
+    Link
+    Parent
+
+
+public def movement(text: str) -> Result[Movement, str]:
+    if text == "left":
+        return Result.Ok(Movement.Left)
+    if text == "right":
+        return Result.Ok(Movement.Right)
+    if text == "home":
+        return Result.Ok(Movement.Home)
+    if text == "end":
+        return Result.Ok(Movement.End)
+    if text == "up":
+        return Result.Ok(Movement.Up)
+    if text == "down":
+        return Result.Ok(Movement.Down)
+    if text == "next":
+        return Result.Ok(Movement.Next)
+    if text == "prev":
+        return Result.Ok(Movement.Previous)
+    if text == "pageup":
+        return Result.Ok(Movement.PageUp)
+    if text == "pagedown":
+        return Result.Ok(Movement.PageDown)
+    if text == "link":
+        return Result.Ok(Movement.Link)
+    if text == "parent":
+        return Result.Ok(Movement.Parent)
+    return Result.Err("syntax")
+
+
+public enum Unit:
+    Line
+    Block
+    Column
+    Page
+    Document
+    Cell
+    Sentence
+    Section
+
+
+public def unit(text: str) -> Result[Unit, str]:
+    if text == "line":
+        return Result.Ok(Unit.Line)
+    if text == "block":
+        return Result.Ok(Unit.Block)
+    if text == "column":
+        return Result.Ok(Unit.Column)
+    if text == "page":
+        return Result.Ok(Unit.Page)
+    if text == "document":
+        return Result.Ok(Unit.Document)
+    if text == "cell":
+        return Result.Ok(Unit.Cell)
+    if text == "sentence":
+        return Result.Ok(Unit.Sentence)
+    if text == "section":
+        return Result.Ok(Unit.Section)
+    return Result.Err("syntax")
+
+
+copy class Section:
+    level: int64
+    parent: int64
+    heading: display.Interval
+    extent: display.Interval
+
+
+def title_range(book: display.Book, heading: display.Heading) -> display.Interval:
+    first = book.lines[heading.lines.first].words.first
+    last = book.lines[heading.lines.stop - 1].words.stop
+    return display.Interval(first=first, stop=last)
+
+
+class Outline:
+    nodes: list[Section]
+    # Path of unclosed ancestors during construction.
+    path: list[int64]
+
+    def close(mut self, level: int64, stop: int64):
+        while not self.path.is_empty():
+            last = self.path[self.path.len() - 1]
+            mut node = self.nodes[last]
+            if node.level < level:
+                break
+            _ = self.path.pop()
+            node.extent = display.Interval(first=node.heading.first, stop=stop)
+            self.nodes[last] = node
+
+    def push(mut self, level: int64, heading: display.Interval):
+        self.close(level, heading.first)
+        mut parent = -1
+        if not self.path.is_empty():
+            parent = self.path[self.path.len() - 1]
+        self.path.append(self.nodes.len())
+        self.nodes.append(
+            Section(
+                level=level,
+                parent=parent,
+                heading=heading,
+                extent=heading,
+            )
+        )
+
+    def containing(self, word: int64) -> int64:
+        # Heading starts are increasing even when some sections have no
+        # body. Find the last start no greater than the current position.
+        mut low = 0
+        mut high = self.nodes.len()
+        while low < high:
+            middle = low + (high - low) // 2
+            if self.nodes[middle].heading.first <= word:
+                low = middle + 1
+            else:
+                high = middle
+        return low - 1
+
+    def section(self, word: int64, count: int64) -> display.Interval:
+        if self.nodes.is_empty():
+            return display.Interval(first=0, stop=count)
+        index = self.containing(word)
+        if index < 0:
+            return display.Interval(first=0, stop=self.nodes[0].heading.first)
+        return self.nodes[index].extent
+
+    def parent(self, word: int64) -> int64:
+        index = self.containing(word)
+        if index < 0:
+            return word
+        section = self.nodes[index]
+        if not section.heading.includes(word):
+            return section.heading.first
+        if section.parent < 0:
+            return word
+        return self.nodes[section.parent].heading.first
+
+
+def outline(book: display.Book) -> Outline:
+    mut result = Outline(nodes=[], path=[])
+    for heading in book.headings:
+        span = title_range(book, heading)
+        result.push(heading.level, span)
+    result.close(0, book.words.len())
+    return result
+
+
+def ending(text: str) -> bool:
+    return text.ends_with(".") or text.ends_with("!") or text.ends_with("?")
+
+
+def sentence(
+    book: display.Book,
+    block: display.Interval,
+    position: int64,
+) -> display.Interval:
+    mut first = position
+    while first > block.first:
+        if ending(book.words[first - 1].text):
+            break
+        first -= 1
+    mut stop = position + 1
+    while stop < block.stop:
+        if ending(book.words[stop - 1].text):
+            break
+        stop += 1
+    return display.Interval(first=first, stop=stop)
+
+
+def join(
+    groups: mut dict[int64, display.Interval],
+    key: int64,
+    interval: display.Interval,
+):
+    if key in groups:
+        start = groups[key].first
+        groups[key] = display.Interval(first=start, stop=interval.stop)
+    else:
+        groups[key] = interval
+
+
+def column_number(paper: geometry.Paper, at: display.Location) -> int64:
+    return (at.page - 1) * paper.columns + at.column
+
+
+class Ranges:
+    blocks: dict[int64, display.Interval]
+    columns: dict[int64, display.Interval]
+    cells: dict[int64, display.Interval]
+    sections: Outline
+
+    def include(mut self, paper: geometry.Paper, line: display.Line):
+        join(self.blocks, line.location.block, line.words)
+        col = column_number(paper, line.location)
+        join(self.columns, col, line.words)
+        if line.cell >= 0:
+            join(self.cells, line.cell, line.words)
+
+    def select(
+        self,
+        book: display.Book,
+        position: int64,
+        extent: Unit,
+    ) -> display.Interval:
+        line = book.word_line(position)
+        at = line.location
+        match extent:
+            case Unit.Line:
+                return line.words
+            case Unit.Block:
+                return self.blocks[at.block]
+            case Unit.Column:
+                column = column_number(book.paper, at)
+                return self.columns[column]
+            case Unit.Page:
+                return book.page(at.page).words
+            case Unit.Document:
+                return display.Interval(first=0, stop=book.words.len())
+            case Unit.Cell:
+                if line.cell < 0:
+                    return display.Interval(first=position, stop=position + 1)
+                return self.cells[line.cell]
+            case Unit.Sentence:
+                return sentence(book, self.blocks[at.block], position)
+            case Unit.Section:
+                return self.sections.section(position, book.words.len())
+
+    def adjacent_block(
+        self,
+        book: display.Book,
+        position: int64,
+        forward: bool,
+    ) -> int64:
+        block = self.select(book, position, Unit.Block)
+        if forward:
+            if block.stop == book.words.len():
+                return position
+            return block.stop
+        if block.first == 0:
+            return position
+        prior = book.word_line(block.first - 1)
+        return self.blocks[prior.location.block].first
+
+
+def index(book: display.Book) -> Ranges:
+    mut groups = Ranges(
+        blocks={},
+        columns={},
+        cells={},
+        sections=outline(book),
+    )
+    for line in book.lines:
+        groups.include(book.paper, line)
+    return groups
+
+
+def center(rect: geometry.Rect) -> int64:
+    # Twice the horizontal center preserves half-unit distinctions.
+    return rect.x + rect.right()
+
+
+def distance(x: int64, y: int64) -> int64:
+    if x < y:
+        return y - x
+    return x - y
+
+
+def vertical(book: display.Book, position: int64, delta: int64) -> int64:
+    next = book.words[position].line + delta
+    if next < 0 or next >= book.lines.len():
+        return position
+    goal = center(book.words[position].rect)
+    candidates = book.lines[next].words
+    mut nearest = candidates.first
+    mut gap = distance(goal, center(book.words[nearest].rect))
+    for i in range(candidates.first + 1, candidates.stop):
+        difference = distance(goal, center(book.words[i].rect))
+        if difference < gap:
+            nearest = i
+            gap = difference
+    return nearest
+
+
+def page_move(book: display.Book, position: int64, delta: int64) -> int64:
+    current = book.word_line(position)
+    mut next = current.location.page + delta
+    while book.has_page(next):
+        page = book.page(next)
+        if page.words.size() > 0:
+            return page.words.first
+        next += delta
+    return position
+
+
+def follow(book: display.Book, position: int64) -> int64:
+    if not book.words[position].linked():
+        return position
+    heading = book.destination(book.words[position].target)
+    return heading.words.first
+
+
+def destination(
+    book: display.Book,
+    ranges: Ranges,
+    position: int64,
+    action: Movement,
+) -> int64:
+    match action:
+        case Movement.Left:
+            return max(position - 1, 0)
+        case Movement.Right:
+            return min(position + 1, book.words.len() - 1)
+        case Movement.Home:
+            return book.word_line(position).words.first
+        case Movement.End:
+            return book.word_line(position).words.stop - 1
+        case Movement.Up:
+            return vertical(book, position, -1)
+        case Movement.Down:
+            return vertical(book, position, 1)
+        case Movement.Next:
+            return ranges.adjacent_block(book, position, true)
+        case Movement.Previous:
+            return ranges.adjacent_block(book, position, false)
+        case Movement.PageUp:
+            return page_move(book, position, -1)
+        case Movement.PageDown:
+            return page_move(book, position, 1)
+        case Movement.Link:
+            return follow(book, position)
+        case Movement.Parent:
+            return ranges.sections.parent(position)
+
+
+def describe(book: display.Book, position: int64) -> str:
+    ordinal = position + 1
+    line = book.words[position].line + 1
+    page = book.word_line(position).location.page
+    return f"{ordinal} {page} {line} " + book.words[position].text
+
+
+public def expand(book: display.Book, position: int64, extent: Unit) -> str:
+    groups = index(book)
+    bounds = groups.select(book, position, extent)
+    ordinal = bounds.first + 1
+    return f"{ordinal} {bounds.stop}"
+
+
+public def navigate(book: display.Book, start: int64, route: list[Movement]):
+    groups = index(book)
+    mut position = start
+    for action in route:
+        position = destination(book, groups, position, action)
+        print(describe(book, position))

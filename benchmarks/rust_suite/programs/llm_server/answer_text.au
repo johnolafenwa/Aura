@@ -1,0 +1,74 @@
+# The text of one answer, token by token: what can be sent now, what must wait
+# because it may be part of a stop string, and when to stop, SPEC.md section 7.
+from utf8 import Decoder
+from utf8 import new_decoder
+
+
+public class AnswerText:
+    decoder: Decoder
+    stops: list[str]
+    # The end of the text that has not been sent. What was sent can never be part
+    # of a stop string, so only this part is searched.
+    held: str
+    # Whether a stop string was found.
+    public stopped: bool
+
+    public def add(mut self, data: list[uint8]) -> str:
+        """Adds the bytes of a token and returns the text that can go out."""
+        self.held += self.decoder.add(data)
+        cut = self.first_stop()
+        if cut >= 0:
+            self.stopped = true
+            text = self.held[:cut]
+            self.held = ""
+            return text
+        ready = self.ready()
+        text = self.held[:ready]
+        self.held = self.held[ready:]
+        return text
+
+    public def finish(mut self) -> str:
+        """The rest of the text, when the answer ended without a stop string."""
+        text = self.held + self.decoder.finish()
+        self.held = ""
+        return text
+
+    def first_stop(self) -> int64:
+        """Where the first stop string in the held text starts, or -1."""
+        ensures result >= -1
+        mut first = -1
+        for stop in self.stops:
+            invariant first >= -1
+            match self.held.find(stop):
+                case int64 as place:
+                    if place >= 0 and (first < 0 or place < first):
+                        first = place
+                case None:
+                    pass
+        return first
+
+    def ready(self) -> int64:
+        """How many characters cannot be the start of a stop string."""
+        length = self.held.len()
+        if self.stops.is_empty():
+            return length
+        for start in range(length):
+            if self.may_stop(self.held[start:]):
+                return start
+        return length
+
+    def may_stop(self, end: str) -> bool:
+        for stop in self.stops:
+            if stop.starts_with(end):
+                return true
+        return false
+
+
+public def new_text(stops: list[str]) -> AnswerText:
+    ensures not result.stopped
+    return AnswerText(
+        decoder=new_decoder(),
+        stops=stops.copy(),
+        held="",
+        stopped=false,
+    )

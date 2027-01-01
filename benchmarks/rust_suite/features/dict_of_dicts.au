@@ -1,0 +1,33 @@
+# Counts pairs of numbers in a dictionary of dictionaries.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    outer = n // 100 + 1
+    mut seed = 67
+    mut table: dict[int64, dict[int64, int64]] = {}
+    for _ in range(n):
+        seed = step(seed)
+        a = seed % outer
+        b = seed // 1024 % 64
+        if a not in table:
+            table[a] = {}
+        view mut row = table[a]
+        if b in row:
+            row[b] += 1
+        else:
+            row[b] = 1
+    mut pairs = 0
+    mut most = 0
+    for a in range(outer):
+        if a in table:
+            pairs += len(table[a])
+            for count in table[a].values():
+                most = max(most, count)
+    print(f"dict_of_dicts n={n} rows={len(table)} pairs={pairs} most={most}")

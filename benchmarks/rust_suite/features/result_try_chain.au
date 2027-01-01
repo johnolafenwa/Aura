@@ -1,0 +1,43 @@
+# Passes errors up through three functions with try.
+import sys
+
+
+enum Problem:
+    Negative(int64)
+    TooBig(int64)
+
+
+def check_sign(value: int64) -> Result[int64, Problem]:
+    if value < 0:
+        return Result.Err(Problem.Negative(value))
+    return Result.Ok(value)
+
+
+def check_size(value: int64) -> Result[int64, Problem]:
+    known = try check_sign(value)
+    if known > 900:
+        return Result.Err(Problem.TooBig(known))
+    return Result.Ok(known * 2)
+
+
+def handle(value: int64) -> Result[int64, Problem]:
+    first = try check_size(value)
+    second = try check_size(first // 3)
+    return Result.Ok(first + second)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut good = 0
+    mut negative = 0
+    mut big = 0
+    for i in range(n):
+        match handle(i * 7919 % 1100 - 50):
+            case Result.Ok(value):
+                good += value
+            case Result.Err(Problem.Negative(value)):
+                negative -= value
+            case Result.Err(Problem.TooBig(value)):
+                big += value
+    print(f"result_try_chain n={n} good={good} negative={negative} big={big}")

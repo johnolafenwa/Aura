@@ -1,0 +1,24 @@
+# Builds a page in a text that is a field of an object.
+import sys
+
+
+class Page:
+    body: str
+    rows: int64
+
+    def row(mut self, name: str, value: int64):
+        self.body += "<td>"
+        self.body += name
+        self.body += f"</td>{value}\n"
+        self.rows += 1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut page = Page(body="", rows=0)
+    for i in range(n):
+        page.row("cell", i % 100)
+    print(
+        f"text_field_append n={n} bytes={page.body.byte_len()} rows={page.rows} hits={page.body.count("99")}"
+    )

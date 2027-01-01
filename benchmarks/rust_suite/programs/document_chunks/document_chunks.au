@@ -1,0 +1,304 @@
+# Cuts Markdown documents into overlapping chunks for a search index. A chunk stays in
+# one section, keeps to a number of tokens and starts with the headings above it.
+#
+# Long paragraphs are cut between sentences and long code between lines. The first
+# sentences of a chunk repeat the end of the one before.
+import sys
+
+WORDS: list[str] = [
+    "model",
+    "token",
+    "the",
+    "a",
+    "server",
+    "batch",
+    "memory",
+    "of",
+    "gradient",
+    "is",
+    "configuration",
+    "layer",
+    "and",
+    "request",
+    "to",
+    "throughput",
+]
+
+
+class Rng:
+    state: int64
+
+    # A number from zero up to a limit.
+    def below(mut self, limit: int64) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state % limit
+
+
+enum Kind:
+    Text
+    Items
+    Code
+
+
+impl Eq for Kind
+
+
+# Lines that belong together.
+class Block:
+    kind: Kind
+    lines: list[str]
+
+
+class Section:
+    # The headings above the text, from the highest to the lowest.
+    path: str
+    blocks: list[Block]
+
+
+# The smallest part that a chunk takes, such as a sentence.
+class Piece:
+    # What stands between this piece and the one before it in the same chunk.
+    gap: str
+    text: str
+    tokens: int64
+    can_repeat: bool
+
+
+class Chunk:
+    text: str
+    tokens: int64
+
+
+# Reads headings, paragraphs, lists and code. A # in code is not a heading.
+def parse(text: str) -> list[Section]:
+    mut sections: list[Section] = []
+    mut path: list[str] = []
+    mut blocks: list[Block] = []
+    mut lines: list[str] = []
+    mut kind = Kind.Text
+    for line in text.split("\n"):
+        if kind == Kind.Code:
+            lines.append(line.clone())
+            if line == "```":
+                blocks.append(Block(kind=kind, lines=lines))
+                lines = []
+                kind = Kind.Text
+            continue
+        is_heading = line.starts_with("#")
+        is_code = line.starts_with("```")
+        if (is_heading or is_code or line == "") and lines.len() > 0:
+            blocks.append(Block(kind=kind, lines=lines))
+            lines = []
+        if is_heading:
+            if blocks.len() > 0:
+                sections.append(Section(path=" > ".join(path), blocks=blocks))
+                blocks = []
+            mut level = 0
+            while line[level:].starts_with("#"):
+                level += 1
+            path = path[:min(level - 1, path.len())].copy()
+            path.append(line[level + 1:])
+        elif is_code:
+            kind = Kind.Code
+            lines.append(line.clone())
+        elif line != "":
+            kind = Kind.Items if line.starts_with("- ") else Kind.Text
+            lines.append(line.clone())
+    if lines.len() > 0:
+        blocks.append(Block(kind=kind, lines=lines))
+    if blocks.len() > 0:
+        sections.append(Section(path=" > ".join(path), blocks=blocks))
+    return sections
+
+
+# Four letters of a word are about one token. Every other mark is one.
+def count_tokens(text: str) -> int64:
+    mut tokens = 0
+    mut letters = 0
+    for byte in text.to_bytes():
+        is_letter = (byte >= 97 and byte <= 122) or (byte >= 65 and byte <= 90)
+        if is_letter:
+            if letters % 4 == 0:
+                tokens += 1
+            letters += 1
+        else:
+            letters = 0
+            if byte != 32 and byte != 10:
+                tokens += 1
+    return tokens
+
+
+def make_piece(gap: str, text: str, can_repeat: bool) -> Piece:
+    tokens = count_tokens(text)
+    return Piece(
+        gap=gap.clone(),
+        text=text.clone(),
+        tokens=tokens,
+        can_repeat=can_repeat,
+    )
+
+
+# Cuts code between lines when it is too long. Each part gets its own marks.
+def split_code(lines: list[str], budget: int64) -> list[Piece]:
+    whole = make_piece("\n\n", "\n".join(lines), false)
+    if whole.tokens <= budget:
+        return [whole]
+    marks = count_tokens(lines[0]) + 3
+    mut pieces: list[Piece] = []
+    mut part: list[str] = [lines[0].clone()]
+    mut tokens = marks
+    for line in lines[1:lines.len() - 1]:
+        more = count_tokens(line)
+        if tokens + more > budget and part.len() > 1:
+            part.append("```")
+            pieces.append(make_piece("\n\n", "\n".join(part), false))
+            part = [lines[0].clone()]
+            tokens = marks
+        part.append(line.clone())
+        tokens += more
+    part.append("```")
+    pieces.append(make_piece("\n\n", "\n".join(part), false))
+    return pieces
+
+
+def split_block(block: Block, budget: int64) -> list[Piece]:
+    if block.kind == Kind.Code:
+        return split_code(block.lines, budget)
+    mut pieces: list[Piece] = []
+    if block.kind == Kind.Items:
+        for line in block.lines:
+            gap = "\n\n" if pieces.len() == 0 else "\n"
+            pieces.append(make_piece(gap, line, true))
+        return pieces
+    text = " ".join(block.lines)
+    mut start = 0
+    while start < text.len():
+        end = match text[start:].find(". "):
+            case int64 as place: start + place + 1
+            case _: text.len()
+        gap = "\n\n" if start == 0 else " "
+        pieces.append(make_piece(gap, text[start:end], true))
+        start = end + 1
+    return pieces
+
+
+# Puts the headings and pieces together.
+def make_chunk(path: str, pieces: list[Piece]) -> Chunk:
+    mut text = path.clone()
+    mut tokens = count_tokens(path)
+    for i, piece in enumerate(pieces):
+        if i == 0:
+            text += "\n\n"
+        else:
+            text += piece.gap
+        text += piece.text
+        tokens += piece.tokens
+    return Chunk(text=text, tokens=tokens)
+
+
+# Fills chunks with the pieces of one section.
+def split_section(
+    section: Section,
+    budget: int64,
+    overlap: int64,
+    chunks: mut list[Chunk],
+):
+    limit = budget - count_tokens(section.path)
+    mut held: list[Piece] = []
+    mut tokens = 0
+    for block in section.blocks:
+        for piece in own split_block(block, limit):
+            if tokens + piece.tokens > limit and held.len() > 0:
+                chunks.append(make_chunk(section.path, held))
+                # The last pieces come again if there is room for them.
+                room = min(overlap, limit - piece.tokens)
+                mut first = held.len()
+                tokens = 0
+                while (
+                    first > 0 and held[first - 1].can_repeat and tokens + held[
+                        first - 1
+                    ].tokens <= room
+                ):
+                    first -= 1
+                    tokens += held[first].tokens
+                held = held[first:].copy()
+            tokens += piece.tokens
+            held.append(piece)
+    if held.len() > 0:
+        chunks.append(make_chunk(section.path, held))
+
+
+def make_words(count: int64, rng: mut Rng) -> str:
+    mut words: list[str] = []
+    for _ in range(count):
+        words.append(WORDS[rng.below(16)].clone())
+    return " ".join(words)
+
+
+def make_document(sections: int64, rng: mut Rng) -> str:
+    mut text = "# " + make_words(3, rng) + "\n\n"
+    for _ in range(sections):
+        level = 1 + rng.below(3)
+        for _mark in range(level):
+            text += "#"
+        text += " " + make_words(2, rng) + "\n\n"
+        for _block in range(1 + rng.below(5)):
+            choice = rng.below(6)
+            if choice == 0:
+                text += "```python\n"
+                for line in range(2 + rng.below(12)):
+                    if line % 4 == 0:
+                        text += "# " + make_words(4, rng) + "\n"
+                    else:
+                        text += f"{make_words(1, rng)}_{line} = load({rng.below(1000)})\n"
+                text += "```\n\n"
+            elif choice == 1:
+                for _item in range(2 + rng.below(6)):
+                    words = 3 + rng.below(9)
+                    text += "- " + make_words(words, rng) + "\n"
+                text += "\n"
+            else:
+                for sentence in range(1 + rng.below(9)):
+                    if sentence > 0:
+                        # Long paragraphs go over several lines.
+                        text += "\n" if sentence % 3 == 0 else " "
+                    words = 5 + rng.below(14)
+                    text += make_words(words, rng) + "."
+                text += "\n\n"
+    return text
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    sections = to_int(sys.args()[1])
+    budget = to_int(sys.args()[2])
+    mut rng = Rng(state=8801)
+    mut bytes = 0
+    mut chunk_count = 0
+    mut tokens = 0
+    mut longest = 0
+    mut checksum = 0
+    for _ in range(count):
+        document = make_document(sections, rng)
+        bytes += document.len()
+        mut chunks: list[Chunk] = []
+        for section in parse(document):
+            split_section(section, budget, budget // 5, chunks)
+        for chunk in chunks:
+            chunk_count += 1
+            tokens += chunk.tokens
+            longest = max(longest, chunk.tokens)
+            for byte in chunk.text.to_bytes():
+                checksum = (checksum * 31 + byte as int64) % 1000000007
+    print(
+        f"document_chunks documents={count} bytes={bytes} chunks={chunk_count} tokens={tokens} longest={longest} checksum={checksum}"
+    )
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1

@@ -1,0 +1,217 @@
+# A client-side manifest of the generated articles. Validate the small
+# returned pages against original words, independent of the search index.
+import io
+from generator import Document
+from generator import Pair
+from responses import Facet
+from responses import Ranked
+from responses import Statistics
+from responses import Total
+
+
+def mismatch(detail: str) -> io.Error:
+    return io.Error.Other(message="search consistency check failed: " + detail)
+
+
+class Vocabulary:
+    tokens: int64
+    words: set[str]
+
+    def include(mut self, field: list[str]):
+        self.tokens += field.len()
+        for spelling in field:
+            self.words.add(spelling.to_lower())
+
+
+public class Corpus:
+    public documents: list[Document]
+    public live: int64
+    public versions: int64
+    public categories: dict[str, int64]
+
+    def increase(mut self, category: str):
+        match self.categories.get(category):
+            case Lookup.Missing:
+                self.categories[category.clone()] = 1
+            case Lookup.Found(previous):
+                self.categories[category.clone()] = previous + 1
+
+    def decrease(mut self, index: int64):
+        category = self.documents[index].category.clone()
+        count = self.categories[category]
+        self.categories[category] = count - 1
+
+    public def append(mut self, document: own Document):
+        self.increase(document.category)
+        self.documents.append(document)
+        self.live += 1
+        self.versions += 1
+
+    public def remove(mut self, id: int64):
+        self.decrease(id - 1)
+        self.documents[id - 1].live = false
+        self.live -= 1
+        self.versions += 1
+
+    public def replace(mut self, id: int64, document: own Document):
+        self.decrease(id - 1)
+        self.increase(document.category)
+        self.documents[id - 1] = document
+        self.versions += 1
+
+    public def check(self, report: Statistics) -> Result[None, io.Error]:
+        if report.generation != 1:
+            return Result.Err(mismatch("published generation"))
+        if report.ids != self.documents.len():
+            return Result.Err(mismatch("assigned document IDs"))
+        if report.live != self.live or report.versions != self.versions:
+            return Result.Err(mismatch("active revisions"))
+        mut generated = Vocabulary(tokens=0, words=set[str]())
+        for article in self.documents:
+            if article.live:
+                generated.include(article.title)
+                generated.include(article.body)
+        if report.words != generated.words.len():
+            return Result.Err(mismatch("distinct word count"))
+        if report.tokens != generated.tokens:
+            return Result.Err(mismatch("total position count"))
+        return Result.Ok(None)
+
+    def active(self, hit: Ranked) -> Result[int64, io.Error]:
+        if hit.id <= 0 or hit.id > self.documents.len():
+            return Result.Err(mismatch("unexpected document ID"))
+        index = hit.id - 1
+        if not self.documents[index].live:
+            return Result.Err(mismatch("stale posting"))
+        if hit.score == 0:
+            return Result.Err(mismatch("unscored text match"))
+        return Result.Ok(index)
+
+    def valid_score(
+        self,
+        hit: Ranked,
+        first: int64,
+        second: int64,
+    ) -> Result[None, io.Error]:
+        # Each term in the generated pages has unit weight. Even without
+        # knowing its document frequency the article supplies lower and
+        # upper bounds. A single contribution also fixes the divisibility.
+        amount = first + second
+        if amount <= 0:
+            return Result.Err(mismatch("match without evidence"))
+        if hit.score < 2 * amount:
+            return Result.Err(mismatch("score below minimum"))
+        if hit.score > (1 + self.live) * amount:
+            return Result.Err(mismatch("score above maximum"))
+        if first == 0 or second == 0:
+            if hit.score % amount != 0:
+                return Result.Err(mismatch("nonintegral frequency weight"))
+            factor = hit.score // amount - 1
+            if factor < 1:
+                return Result.Err(mismatch("nonpositive frequency weight"))
+            # At least one positive integral document frequency must
+            # produce this quotient after floor division.
+            largest = self.live // factor
+            if largest < 1 or self.live // largest != factor:
+                return Result.Err(mismatch("impossible document frequency"))
+        return Result.Ok(None)
+
+    public def ranked(
+        self,
+        pair: Pair,
+        rows: list[Ranked],
+    ) -> Result[None, io.Error]:
+        for i, hit in enumerate(rows):
+            index = try self.active(hit)
+            view article = self.documents[index]
+            if not article.includes(pair.first) or not article.includes(pair.second):
+                return Result.Err(mismatch("intersection"))
+            first = article.points(pair.first)
+            second = article.points(pair.second)
+            try self.valid_score(hit, first, second)
+            if pair.first == pair.second and hit.score % (first + second) != 0:
+                return Result.Err(mismatch("asymmetric repeated atom"))
+            if i > 0 and not hit.follows(rows[i - 1]):
+                return Result.Err(mismatch("relevance order"))
+        return Result.Ok(None)
+
+    public def newest(
+        self,
+        pair: Pair,
+        rows: list[Ranked],
+    ) -> Result[None, io.Error]:
+        mut year = 10000
+        for i, hit in enumerate(rows):
+            index = try self.active(hit)
+            view article = self.documents[index]
+            if pair.first not in article.title and pair.second not in article.body:
+                return Result.Err(mismatch("field union"))
+            first = article.title_points(pair.first)
+            second = article.body_points(pair.second)
+            try self.valid_score(hit, first, second)
+            if article.year > year:
+                return Result.Err(mismatch("chronological order"))
+            if i > 0 and article.year == year and not hit.follows(rows[i - 1]):
+                return Result.Err(mismatch("relevance within year"))
+            year = article.year
+        return Result.Ok(None)
+
+    public def filtered(
+        self,
+        pair: Pair,
+        rows: list[Ranked],
+    ) -> Result[None, io.Error]:
+        mut previous = 0
+        for hit in rows:
+            index = try self.active(hit)
+            view article = self.documents[index]
+            if article.category == "c2" or not article.includes(pair.first):
+                return Result.Err(mismatch("negative filter"))
+            points = article.points(pair.first)
+            try self.valid_score(hit, points, 0)
+            if hit.id <= previous:
+                return Result.Err(mismatch("ID order"))
+            previous = hit.id
+        return Result.Ok(None)
+
+    public def facets(self, groups: list[Facet]) -> Result[None, io.Error]:
+        for group in groups:
+            match self.categories.get(group.label):
+                case Lookup.Missing:
+                    return Result.Err(mismatch("unknown category"))
+                case Lookup.Found(available):
+                    if group.count > available:
+                        return Result.Err(mismatch("oversized category"))
+            if group.sum < 2 * group.count:
+                return Result.Err(mismatch("category score"))
+        return Result.Ok(None)
+
+
+public def verify_round(
+    total: Total,
+    ranked: list[Ranked],
+    filtered: list[Ranked],
+    pair: Pair,
+) -> Result[None, io.Error]:
+    # Every live article contains the exact phrase "old road" once
+    # in its body. The phrase contributes four points to the total.
+    # Both the intersection and filtered page are subsets of this set.
+    if total.points < total.hits * 6:
+        return Result.Err(mismatch("phrase contribution"))
+    if ranked.len() > total.hits or filtered.len() > total.hits:
+        return Result.Err(mismatch("page larger than underlying set"))
+    if pair.first == pair.second:
+        count = total.hits if total.hits < 5 else 5
+        if ranked.len() != count:
+            return Result.Err(mismatch("self intersection"))
+        if total.hits <= 5:
+            mut score = 0
+            for hit in ranked:
+                score += hit.score
+            if score != (total.points - 4 * total.hits) * 2:
+                return Result.Err(mismatch("duplicate atom score"))
+    return Result.Ok(None)
+
+
+public def empty() -> Corpus:
+    return Corpus(documents=[], live=0, versions=0, categories={})

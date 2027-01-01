@@ -1,0 +1,202 @@
+# Finds groups of nearly equal documents, as is done before training on web text.
+#
+# Each document becomes the set of its three-word runs. MinHash turns the set into
+# 128 numbers, and documents that share four numbers in a row are compared. Only
+# this search is timed as work, not the making of the documents.
+import sys
+import time
+
+NUMBERS = 128
+BAND = 4
+WORDS_IN_RUN = 3
+SIMILAR = 0.7
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+# Copies of earlier documents have a few words changed. The others are new.
+def make_documents(count: int64, rng: mut Rng) -> list[str]:
+    mut documents: list[list[str]] = []
+    for i in range(count):
+        if i > 0 and rng.next() % 10 < 4:
+            mut words = documents[rng.next() % i].copy()
+            for _ in range(rng.next() % 12):
+                place = rng.next() % words.len()
+                words[place] = f"w{rng.next() % 5000}"
+            documents.append(words)
+        else:
+            documents.append(
+                [
+                    f"w{rng.next() % (1 + rng.next() % 5000)}" for _ in range(
+                        80 + rng.next() % 120
+                    )
+                ]
+            )
+    return [" ".join(words) for words in documents]
+
+
+def crc_table() -> list[uint32]:
+    mut table: list[uint32] = []
+    for byte in range(256):
+        mut value = byte as uint32
+        for _ in range(8):
+            value = (value >> 1) ^ 0xEDB88320 if value & 1 == 1 else value >> 1
+        table.append(value)
+    return table
+
+
+def crc32(table: list[uint32], text: str) -> uint32:
+    mut value: uint32 = 0xFFFFFFFF
+    for byte in text.to_bytes():
+        value = table[(value ^ byte as uint32) & 0xFF] ^ (value >> 8)
+    return value ^ 0xFFFFFFFF
+
+
+# Spreads the bits of a hash, as MurmurHash3 does at its end.
+def spread(hash: uint32) -> uint32:
+    mut value = hash ^ (hash >> 16)
+    value = value.wrapping_mul(0x85EBCA6B)
+    value = value ^ (value >> 13)
+    value = value.wrapping_mul(0xC2B2AE35)
+    return value ^ (value >> 16)
+
+
+class MinHasher:
+    table: list[uint32]
+    factors: list[uint32]
+    offsets: list[uint32]
+
+    # The least value of each of the 128 mixed hashes over all runs of words.
+    def signature(self, text: str) -> list[uint32]:
+        words = text.split(" ")
+        mut runs: set[str] = {}
+        for i in range(words.len() - WORDS_IN_RUN + 1):
+            runs.add(" ".join(words[i:i + WORDS_IN_RUN]))
+        mut least: list[uint32] = [0xFFFFFFFF] * NUMBERS
+        for run in runs:
+            hash = spread(crc32(self.table, run))
+            for i in range(NUMBERS):
+                value = hash.wrapping_mul(self.factors[i]).wrapping_add(self.offsets[i])
+                if value < least[i]:
+                    least[i] = value
+        return least
+
+
+copy class BandKey:
+    a: uint32
+    b: uint32
+    c: uint32
+    d: uint32
+
+
+impl Eq for BandKey
+
+
+impl Hash for BandKey
+
+
+class BandIndex:
+    # One table for each band of four numbers: the documents that have them.
+    tables: list[dict[BandKey, list[int64]]]
+
+    # Adds a document and returns the earlier ones that share a band with it.
+    def add(mut self, document: int64, signature: list[uint32]) -> set[int64]:
+        mut found: set[int64] = {}
+        for band in range(self.tables.len()):
+            at = band * BAND
+            key = BandKey(
+                a=signature[at],
+                b=signature[at + 1],
+                c=signature[at + 2],
+                d=signature[at + 3],
+            )
+            view mut table = self.tables[band]
+            match mut table.lookup(key):
+                case Lookup.Found(documents):
+                    for earlier in documents:
+                        found.add(earlier)
+                    documents.append(document)
+                case Lookup.Missing:
+                    table[key] = [document]
+        return found
+
+
+def similarity(left: list[uint32], right: list[uint32]) -> float64:
+    mut same = 0
+    for i in range(NUMBERS):
+        if left[i] == right[i]:
+            same += 1
+    return same.to_float() / NUMBERS.to_float()
+
+
+class Groups:
+    parents: list[int64]
+
+    def root(mut self, item: int64) -> int64:
+        mut at = item
+        while self.parents[at] != at:
+            next = self.parents[self.parents[at]]
+            self.parents[at] = next
+            at = next
+        return at
+
+    # The lower number stays the root, so the first copy of a document is the one kept.
+    def join(mut self, left: int64, right: int64):
+        a = self.root(left)
+        b = self.root(right)
+        self.parents[max(a, b)] = min(a, b)
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=337)
+    documents = make_documents(count, rng)
+    mut hasher = MinHasher(table=crc_table(), factors=[], offsets=[])
+    for _ in range(NUMBERS):
+        hasher.factors.append((rng.next() * 2 + 1) as uint32)
+        hasher.offsets.append(rng.next() as uint32)
+
+    started = time.monotonic()
+    signatures = [hasher.signature(document) for document in documents]
+    mut index = BandIndex(tables=[])
+    for _ in range(NUMBERS // BAND):
+        index.tables.append({})
+    mut groups = Groups(parents=list(range(count)))
+    mut compared = 0
+    mut similar = 0
+    for i in range(count):
+        for earlier in index.add(i, signatures[i]):
+            compared += 1
+            if similarity(signatures[i], signatures[earlier]) >= SIMILAR:
+                similar += 1
+                groups.join(i, earlier)
+    mut kept = 0
+    mut checksum = 0
+    for i in range(count):
+        root = groups.root(i)
+        if root == i:
+            kept += 1
+        checksum = (checksum * 31 + root) % 1000000007
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+
+    for signature in signatures:
+        for value in signature:
+            checksum = (checksum * 31 + value as int64) % 1000000007
+    print(
+        f"near_duplicates documents={count} compared={compared} similar={similar} kept={kept} checksum={checksum}"
+    )

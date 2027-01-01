@@ -1,0 +1,30 @@
+# Serves requests in turn from a deque of objects.
+import sys
+from collections import Deque
+
+
+class Request:
+    name: str
+    left: int64
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut waiting = Deque[Request]()
+    mut turns = 0
+    mut done = 0
+    mut letters = 0
+    for i in range(n):
+        waiting.push_back(Request(name=f"r{i}", left=i % 4 + 1))
+        if waiting.len() >= 32:
+            while waiting.len() > 0:
+                mut request = waiting.pop_front()
+                turns += 1
+                request.left -= 1
+                if request.left == 0:
+                    done += 1
+                    letters += request.name.byte_len()
+                else:
+                    waiting.push_back(request)
+    print(f"deque_of_objects n={n} turns={turns} done={done} letters={letters}")

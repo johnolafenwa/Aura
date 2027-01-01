@@ -1,0 +1,232 @@
+# Validate a restored branch independently of the state machine that
+# executed it. Reconstruct publication identities, receipt order and
+# cumulative counters directly from recorded commands and replies.
+import syntax
+from engine import Broker
+from faults import Fault
+from syntax import Reader
+
+
+def keyword(reader: mut Reader, expected: str) -> Result[None, Fault]:
+    word = try reader.word()
+    if word != expected:
+        return Result.Err(Fault.Inconsistent)
+    return Result.Ok(None)
+
+
+def end(reader: Reader) -> Result[None, Fault]:
+    if not reader.empty():
+        return Result.Err(Fault.Inconsistent)
+    return Result.Ok(None)
+
+
+def clock_value(reader: mut Reader) -> Result[int64, Fault]:
+    # TICK arguments are bounded at 10^9, but recovered timestamps may
+    # sum a million such arguments and exceed the command parser's limit.
+    text = try reader.word()
+    mut value = 0
+    for byte in text.to_bytes():
+        if byte < 48 or byte > 57:
+            return Result.Err(Fault.Inconsistent)
+        value = value * 10 + (byte as int64) - 48
+        if value > 1000000000000000:
+            return Result.Err(Fault.Inconsistent)
+    return Result.Ok(value)
+
+
+class Source:
+    sequence: int64
+    id: int64
+
+    def description(self) -> str:
+        return f"PRODUCER {self.sequence} {self.id}"
+
+
+class Identity:
+    topic: str
+    key: str
+    payload: str
+
+    def matches(self, fields: list[str]) -> bool:
+        if fields.len() != 6:
+            return false
+        if self.topic != fields[3] or self.key != fields[4]:
+            return false
+        return self.payload == fields[5]
+
+
+def published_identity(command: mut Reader) -> Result[Identity, Fault]:
+    topic = try command.topic()
+    key = try command.identifier()
+    _ = try command.priority()
+    _ = try command.amount()
+    _ = try command.amount()
+    _ = try command.bit()
+    body = try command.identifier()
+    try end(command)
+    return Result.Ok(Identity(topic=topic, key=key, payload=body))
+
+
+public class Ledger:
+    now: int64
+    inserted: int64
+    skipped: int64
+    acked: int64
+    expired: int64
+    issued: int64
+    timed_out: int64
+    moved: int64
+    cancelled: int64
+    senders: dict[str, Source]
+    published: dict[int64, Identity]
+
+    def publish(
+        mut self,
+        command: mut Reader,
+        reply: mut Reader,
+    ) -> Result[None, Fault]:
+        try keyword(reply, "PUB")
+        id = try reply.positive()
+        if id != self.published.len() + 1:
+            return Result.Err(Fault.Inconsistent)
+        self.inserted += try reply.amount()
+        self.skipped += try reply.amount()
+        name = try command.identifier()
+        sequence = try command.positive()
+        if name in self.senders:
+            if sequence <= self.senders[name].sequence:
+                return Result.Err(Fault.Inconsistent)
+        self.senders[name] = Source(sequence=sequence, id=id)
+        self.published[id] = try published_identity(command)
+        return end(reply)
+
+    def tick(
+        mut self,
+        command: mut Reader,
+        reply: mut Reader,
+    ) -> Result[None, Fault]:
+        delta = try command.amount()
+        self.now += delta
+        try keyword(reply, "TIME")
+        recorded = try clock_value(reply)
+        if recorded != self.now:
+            return Result.Err(Fault.Inconsistent)
+        self.expired += try reply.amount()
+        self.timed_out += try reply.amount()
+        return end(reply)
+
+    def deliver(mut self, row: str) -> Result[None, Fault]:
+        parts = row.split(":")
+        if parts.len() != 6:
+            return Result.Err(Fault.Inconsistent)
+        receipt = try syntax.number(parts[0])
+        id = try syntax.number(parts[1])
+        attempt = try syntax.number(parts[2])
+        if receipt != self.issued + 1 or attempt < 1:
+            return Result.Err(Fault.Inconsistent)
+        if not (id in self.published):
+            return Result.Err(Fault.Inconsistent)
+        if not self.published[id].matches(parts):
+            return Result.Err(Fault.Inconsistent)
+        self.issued = receipt
+        return Result.Ok(None)
+
+    def fetch(mut self, reply: mut Reader) -> Result[None, Fault]:
+        try keyword(reply, "DATA")
+        list_text = try reply.word()
+        if list_text == "-":
+            return Result.Err(Fault.Inconsistent)
+        for row in list_text.split(","):
+            try self.deliver(row)
+        return end(reply)
+
+    def replay(mut self, reply: mut Reader) -> Result[None, Fault]:
+        try keyword(reply, "REPLAY")
+        self.inserted += try reply.amount()
+        _ = try reply.amount()
+        self.skipped += try reply.amount()
+        return end(reply)
+
+    def update(mut self, verb: str, reply: mut Reader) -> Result[None, Fault]:
+        if verb == "ACKTO":
+            try keyword(reply, "ACKED")
+            self.acked += try reply.amount()
+            return end(reply)
+        if verb == "PURGE":
+            try keyword(reply, "PURGED")
+            self.cancelled += try reply.amount()
+            return end(reply)
+        if verb == "ACK":
+            self.acked += 1
+        elif verb == "CANCEL":
+            self.cancelled += 1
+        elif verb == "COPY":
+            self.inserted += 1
+        elif verb == "MOVE":
+            self.inserted += 1
+            self.moved += 1
+        return Result.Ok(None)
+
+    public def record(
+        mut self,
+        request: str,
+        response: str,
+    ) -> Result[None, Fault]:
+        mut command = syntax.read(request)
+        mut reply = syntax.read(response)
+        verb = try command.word()
+        if verb == "PUB":
+            return self.publish(command, reply)
+        if verb == "TICK":
+            return self.tick(command, reply)
+        if verb == "FETCH":
+            return self.fetch(reply)
+        if verb == "REPLAY":
+            return self.replay(reply)
+        return self.update(verb, reply)
+
+    def senders_match(self, broker: Broker) -> bool:
+        for name in self.senders.keys():
+            expected = self.senders[name].description()
+            if broker.producers.watermark(name) != expected:
+                return false
+        return true
+
+    public def valid(self, broker: Broker) -> bool:
+        if broker.now != self.now:
+            return false
+        if broker.totals.accepted != self.published.len():
+            return false
+        if broker.totals.copies != self.inserted:
+            return false
+        if broker.totals.dropped != self.skipped:
+            return false
+        if broker.totals.acked != self.acked:
+            return false
+        if broker.totals.expired != self.expired:
+            return false
+        if broker.totals.delivered != self.issued:
+            return false
+        if broker.totals.timed_out != self.timed_out:
+            return false
+        if broker.totals.cancelled != self.cancelled:
+            return false
+        if broker.totals.moved != self.moved:
+            return false
+        return self.senders_match(broker)
+
+
+public def ledger() -> Ledger:
+    return Ledger(
+        now=0,
+        inserted=0,
+        skipped=0,
+        acked=0,
+        expired=0,
+        issued=0,
+        timed_out=0,
+        moved=0,
+        cancelled=0,
+        senders={},
+        published={},
+    )

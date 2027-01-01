@@ -1,0 +1,248 @@
+# Learns the merges of a byte-pair tokenizer from a text, as GPT-style tokenizers are trained.
+#
+# It counts the words, then joins the most common pair of symbols again and
+# again. Pair counts are updated after each merge instead of being counted anew.
+import sys
+from collections import Heap
+
+STARTS = [
+    "b",
+    "br",
+    "c",
+    "d",
+    "f",
+    "gl",
+    "h",
+    "k",
+    "l",
+    "m",
+    "n",
+    "p",
+    "s",
+    "st",
+    "t",
+    "w",
+]
+MIDDLES = ["a", "e", "i", "o", "u", "ai", "ee", "ou"]
+ENDS = ["", "n", "r", "s", "ng", "ck", "ly", "tion"]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def make_word(rng: mut Rng) -> str:
+    mut word = ""
+    for _ in range(1 + rng.next() % 4):
+        r = rng.next()
+        word += STARTS[r % 16] + MIDDLES[r // 16 % 8]
+    return word + ENDS[rng.next() % 8]
+
+
+# Early words of the pool are common and late ones are rare.
+def make_text(count: int64, rng: mut Rng) -> str:
+    pool = [make_word(rng) for _ in range(count // 8 + 1)]
+    mut parts = list[str].with_capacity(count)
+    for _ in range(count):
+        parts.append(pool[rng.next() % (1 + rng.next() % pool.len())].clone())
+    return " ".join(parts)
+
+
+copy class Pair:
+    left: int64
+    right: int64
+
+
+impl Eq for Pair
+
+
+impl Hash for Pair
+
+
+impl Ord for Pair
+
+
+# The least candidate is the best: the highest count, then the smaller pair.
+copy class Candidate:
+    minus_count: int64
+    pair: Pair
+
+
+impl Ord for Candidate
+
+
+copy class Change:
+    pair: Pair
+    delta: int64
+
+
+class Word:
+    symbols: list[int64]
+    count: int64
+
+    # Joins every `pair` into `joined`, and lists the pairs that went away or appeared.
+    def merge(mut self, pair: Pair, joined: int64) -> list[Change]:
+        mut changes: list[Change] = []
+        mut result: list[int64] = []
+        mut i = 0
+        while i < self.symbols.len():
+            symbol = self.symbols[i]
+            if (
+                symbol != pair.left or i + 1 == self.symbols.len() or self.symbols[
+                    i + 1
+                ] != pair.right
+            ):
+                result.append(symbol)
+                i += 1
+                continue
+            if result.len() > 0:
+                before = result[-1]
+                changes.append(
+                    Change(pair=Pair(left=before, right=pair.left), delta=-1)
+                )
+                changes.append(Change(pair=Pair(left=before, right=joined), delta=1))
+            if i + 2 < self.symbols.len():
+                after = self.symbols[i + 2]
+                changes.append(
+                    Change(pair=Pair(left=pair.right, right=after), delta=-1)
+                )
+                changes.append(Change(pair=Pair(left=joined, right=after), delta=1))
+            result.append(joined)
+            i += 2
+        self.symbols = result
+        return changes
+
+
+class Trainer:
+    words: list[Word]
+    counts: dict[Pair, int64]
+    # The words that hold each pair, or held it once.
+    places: dict[Pair, set[int64]]
+
+    def add(mut self, pair: Pair, count: int64, word: int64):
+        match mut self.counts.lookup(pair):
+            case Lookup.Found(total):
+                total += count
+            case Lookup.Missing:
+                self.counts[pair] = count
+        if count > 0:
+            match mut self.places.lookup(pair):
+                case Lookup.Found(words):
+                    words.add(word)
+                case Lookup.Missing:
+                    self.places[pair] = {word}
+
+    def count_pairs(mut self):
+        for index in range(self.words.len()):
+            count = self.words[index].count
+            symbols = self.words[index].symbols.copy()
+            for i in range(symbols.len() - 1):
+                self.add(Pair(left=symbols[i], right=symbols[i + 1]), count, index)
+
+    def learn(mut self, merges: int64) -> list[Candidate]:
+        self.count_pairs()
+        mut queue = Heap[Candidate]()
+        for pair, count in self.counts.items():
+            queue.push(Candidate(minus_count=-count, pair=pair))
+        mut learned: list[Candidate] = []
+        while learned.len() < merges and queue.len() > 0:
+            best = queue.pop()
+            count = self.count_of(best.pair)
+            if count != -best.minus_count:
+                # The count fell since the pair was queued.
+                if count > 0:
+                    queue.push(Candidate(minus_count=-count, pair=best.pair))
+                continue
+            if count == 0:
+                break
+            joined = 256 + learned.len()
+            learned.append(best)
+            mut touched: set[Pair] = {}
+            match own self.places.remove(best.pair):
+                case Lookup.Found(places):
+                    for index in own places:
+                        changes = self.words[index].merge(best.pair, joined)
+                        times = self.words[index].count
+                        for change in changes:
+                            self.add(change.pair, change.delta * times, index)
+                            if change.delta > 0:
+                                touched.add(change.pair)
+                case Lookup.Missing:
+                    pass
+            _ = self.counts.remove(best.pair)
+            for pair in touched:
+                queue.push(Candidate(minus_count=-self.count_of(pair), pair=pair))
+        return learned
+
+    def count_of(self, pair: Pair) -> int64:
+        match self.counts.lookup(pair):
+            case Lookup.Found(count):
+                return count
+            case Lookup.Missing:
+                return 0
+
+
+def count_words(text: str) -> Trainer:
+    mut counts: dict[str, int64] = {}
+    for word in text.split(" "):
+        match mut counts.lookup(word):
+            case Lookup.Found(count):
+                count += 1
+            case Lookup.Missing:
+                counts[word.clone()] = 1
+    mut words: list[Word] = []
+    for word, count in counts.items():
+        mut symbols: list[int64] = []
+        for byte in word.to_bytes():
+            symbols.append(byte as int64)
+        words.append(Word(symbols=symbols, count=count))
+    return Trainer(words=words, counts={}, places={})
+
+
+# Spells out every token, to report the longest one.
+def longest_token(learned: list[Candidate]) -> str:
+    mut spelled = [[byte as uint8] for byte in range(256)]
+    mut longest = 0
+    for candidate in learned:
+        token = spelled[candidate.pair.left] + spelled[candidate.pair.right]
+        spelled.append(token)
+        if spelled[-1].len() > spelled[longest].len():
+            longest = spelled.len() - 1
+    match own str.from_bytes(spelled[longest]):
+        case Result.Ok(text):
+            return text
+        case Result.Err(_):
+            return "?"
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    args = sys.args()
+    count = to_int(args[0])
+    mut rng = Rng(state=307)
+    text = make_text(count, rng)
+    mut trainer = count_words(text)
+    learned = trainer.learn(to_int(args[1]))
+    mut checksum = 0
+    for candidate in learned:
+        checksum = (checksum * 31 + candidate.pair.left) % 1000000007
+        checksum = (checksum * 31 + candidate.pair.right) % 1000000007
+        checksum = (checksum * 31 - candidate.minus_count) % 1000000007
+    mut tokens = 0
+    for word in trainer.words:
+        tokens += word.symbols.len() * word.count
+    print(
+        f"bpe_train words={count} different={trainer.words.len()} merges={learned.len()} tokens={tokens} longest={longest_token(learned)} checksum={checksum}"
+    )

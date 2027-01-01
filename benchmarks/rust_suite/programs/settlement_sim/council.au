@@ -1,0 +1,122 @@
+# Resolve instructions against live state. Every error path precedes
+# state changes. Preview and prospect use separate campaign snapshots.
+import base
+import calendar
+import caravan
+import construction
+import market
+import planning
+from charter import Charter
+from orders import Administration, Exchange, Project
+from town import Town
+
+
+public def administer(
+    world: mut Town,
+    rules: Charter,
+    action: Administration,
+) -> Result[str, str]:
+    match action:
+        case Administration.Automate(enabled):
+            world.governor = enabled
+        case Administration.Policy(index):
+            world.policy = index
+        case Administration.Weather(index):
+            world.forecast = index
+        case Administration.Step(days):
+            calendar.play(world, rules, days)
+            return Result.Ok(world.status(rules))
+        case Administration.Preview(days):
+            return Result.Ok(calendar.forecast(world, rules, days))
+        case Administration.Prospect(days):
+            return Result.Ok(calendar.prospect(world, rules, days))
+        case Administration.Fund(coins):
+            world.money += coins
+        case Administration.Study(science):
+            world.science += science
+        case Administration.Learn(topic):
+            try planning.learn(world, rules, topic)
+        case Administration.Plan(topic):
+            return Result.Ok(planning.plan(world, rules, topic))
+    return Result.Ok("ok")
+
+
+def quote(
+    world: Town,
+    rules: Charter,
+    cell: int64,
+    kind: int64,
+) -> Result[str, str]:
+    cost = try construction.quote(world, rules, cell, kind)
+    return Result.Ok(base.comma([cost.timber, cost.stone, cost.coins]))
+
+
+def zone(world: Town, rules: Charter, kind: int64, count: int64) -> str:
+    ranked = construction.sites(world, rules, kind)
+    length = min(count, len(ranked))
+    return base.comma(ranked[:length])
+
+
+public def construction_request(
+    world: mut Town,
+    rules: Charter,
+    action: Project,
+) -> Result[str, str]:
+    match action:
+        case Project.Build(cell, kind):
+            try construction.build(world, rules, cell, kind)
+        case Project.Quote(cell, kind):
+            return quote(world, rules, cell, kind)
+        case Project.Improve(cell):
+            try construction.modify(world, rules, cell, "improve", 0)
+        case Project.Repair(cell):
+            try construction.modify(world, rules, cell, "repair", 0)
+        case Project.Remove(cell):
+            try construction.modify(world, rules, cell, "remove", 0)
+        case Project.Toggle(cell):
+            try construction.modify(world, rules, cell, "toggle", 0)
+        case Project.Priority(cell, priority):
+            try construction.modify(world, rules, cell, "priority", priority)
+        case Project.Zone(kind, count):
+            return Result.Ok(zone(world, rules, kind, count))
+        case Project.Inspect(kind):
+            return Result.Ok(rules.inspect(kind))
+    return Result.Ok("ok")
+
+
+def stock(world: Town, item: int64) -> str:
+    return base.comma([
+        world.stock[item],
+        world.price[item],
+        world.demand[item],
+    ])
+
+
+public def trade(
+    world: mut Town,
+    rules: Charter,
+    action: Exchange,
+) -> Result[str, str]:
+    match action:
+        case Exchange.Stock(item):
+            return Result.Ok(stock(world, item))
+        case Exchange.Buy(item, units):
+            try market.buy(world, rules, item, units)
+        case Exchange.Sell(item, units):
+            try market.sell(world, rules, item, units)
+        case Exchange.Grant(item, units):
+            world.stock[item] += units
+        case Exchange.Supply(item, units):
+            return Result.Ok(planning.supply(world, rules, item, units))
+        case Exchange.Order(item, units, days):
+            try market.post(world, item, units, days)
+        case Exchange.Cancel:
+            try market.cancel(world)
+        case Exchange.Port(key):
+            prices = caravan.port(world, rules, key)
+            return Result.Ok(base.comma(prices))
+        case Exchange.Offer(key, capacity):
+            return Result.Ok(caravan.ship(world, rules, key, capacity, false))
+        case Exchange.Export(key, capacity):
+            return Result.Ok(caravan.ship(world, rules, key, capacity, true))
+    return Result.Ok("ok")

@@ -1,0 +1,6 @@
+# The epoch of the snapshot is now above that of the log, which is ignored.
+collections;
+insert into a 1 [1];
+reopen;
+collections;
+damage "snapshot.vdb" 30;

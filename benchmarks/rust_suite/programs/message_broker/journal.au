@@ -1,0 +1,182 @@
+# Named snapshots and the opening of a transaction hold positions in a
+# branching command log. Restoring an older position must not invalidate
+# another snapshot which still points into a newer branch.
+import branches
+import engine
+import recovery
+from branches import Record
+import faults
+import protocol
+import syntax
+from engine import Broker
+from faults import Fault
+
+
+def replay_one(broker: mut Broker, entry: Record) -> Result[None, Fault]:
+    """Validate the recorded response as well as the mutation. This also
+    checks receipt numbering and the order observed by a restored client."""
+    mut request = try protocol.parse(entry.command)
+    if not request.record:
+        return Result.Err(Fault.Inconsistent)
+    response = try protocol.apply(broker, request)
+    if response != entry.reply:
+        return Result.Err(Fault.Inconsistent)
+    return Result.Ok(None)
+
+
+public class History:
+    records: list[Record]
+    # Position zero is the empty broker. Every other position encodes the
+    # index of its own last command plus one.
+    tip: int64
+    snapshots: dict[str, int64]
+    # Negative while no transaction is open.
+    start: int64
+
+    public def active(self) -> bool:
+        ensures result == (self.start >= 0)
+        return self.start >= 0
+
+    public def append(mut self, command: str, reply: str):
+        # A duplicate publish acknowledges an already committed sequence.
+        if reply.starts_with("DUP ") or reply == "DATA -":
+            return
+        self.records.append(
+            Record(
+                parent=self.tip,
+                command=command.clone(),
+                reply=reply.clone(),
+            )
+        )
+        self.tip = self.records.len()
+
+    public def begin(mut self) -> Result[str, Fault]:
+        if self.active():
+            return Result.Err(Fault.Transaction)
+        self.start = self.tip
+        return faults.ok()
+
+    public def commit(mut self) -> Result[str, Fault]:
+        if not self.active():
+            return Result.Err(Fault.Transaction)
+        self.start = -1
+        return faults.ok()
+
+    public def snapshot(mut self, name: str) -> Result[str, Fault]:
+        if self.active():
+            return Result.Err(Fault.Transaction)
+        if name in self.snapshots:
+            return Result.Err(Fault.Exists)
+        self.snapshots[name.clone()] = self.tip
+        return faults.ok()
+
+    public def list_snapshots(self) -> Result[str, Fault]:
+        if self.active():
+            return Result.Err(Fault.Transaction)
+        names = faults.listed(sorted(self.snapshots.keys()))
+        return Result.Ok("SNAPS " + names)
+
+    public def forget(mut self, name: str) -> Result[str, Fault]:
+        if self.active():
+            return Result.Err(Fault.Transaction)
+        if not (name in self.snapshots):
+            return Result.Err(Fault.Missing)
+        _ = self.snapshots.remove(name)
+        try self.reclaim()
+        return faults.ok()
+
+    def reclaim(mut self) -> Result[None, Fault]:
+        """Release commands whose last branch has gone away. Only call
+        between transactions, when no extra rollback position is live."""
+        if self.active():
+            return Result.Err(Fault.Transaction)
+        match own try branches.collect(self.records, self.tip, self.snapshots):
+            case branches.Collection.Unchanged:
+                return Result.Ok(None)
+            case branches.Collection.Changed(update):
+                self.tip = update.tip
+                self.records = update.records
+                self.snapshots = update.names
+                return Result.Ok(None)
+
+    def lineage(self, tip: int64) -> Result[list[int64], Fault]:
+        mut branch: list[int64] = []
+        mut position = tip
+        while position > 0:
+            if position > self.records.len():
+                return Result.Err(Fault.Inconsistent)
+            index = position - 1
+            parent = self.records[index].parent
+            if parent >= position or parent < 0:
+                return Result.Err(Fault.Inconsistent)
+            branch.append(index)
+            position = parent
+        return Result.Ok(branch)
+
+    def recover(self, position: int64) -> Result[Broker, Fault]:
+        mut path = try self.lineage(position)
+        mut state = engine.fresh()
+        mut ledger = recovery.ledger()
+        while not path.is_empty():
+            index = path.pop()
+            try ledger.record(self.records[index].command, self.records[index].reply)
+            try replay_one(state, self.records[index])
+        if not ledger.valid(state):
+            return Result.Err(Fault.Inconsistent)
+        return Result.Ok(state)
+
+    public def abort(mut self) -> Result[Broker, Fault]:
+        if not self.active():
+            return Result.Err(Fault.Transaction)
+        state = try self.recover(self.start)
+        # Snapshots cannot refer to uncommitted commands. The appended
+        # transaction records form a contiguous suffix, even after RESTORE.
+        mut removed = self.tip
+        while removed != self.start:
+            previous = self.records[removed - 1].parent
+            _ = self.records.pop()
+            removed = previous
+        self.tip = self.start
+        self.start = -1
+        return Result.Ok(state)
+
+    public def restore(mut self, name: str) -> Result[Broker, Fault]:
+        if self.active():
+            return Result.Err(Fault.Transaction)
+        if not (name in self.snapshots):
+            return Result.Err(Fault.Missing)
+        position = self.snapshots[name]
+        state = try self.recover(position)
+        self.tip = position
+        try self.reclaim()
+        return Result.Ok(state)
+
+    public def valid(self) -> bool:
+        if self.tip < 0 or self.tip > self.records.len():
+            return false
+        if self.start < -1 or self.start > self.tip:
+            return false
+        for name in self.snapshots.keys():
+            if not syntax.name(name):
+                return false
+            position = self.snapshots[name]
+            if position < 0 or position > self.records.len():
+                return false
+        for i in range(self.records.len()):
+            if not self.records[i].valid(i + 1):
+                return false
+        if self.active():
+            mut cursor = self.tip
+            while cursor > self.start:
+                cursor = self.records[cursor - 1].parent
+            return cursor == self.start
+        return true
+
+
+public def empty() -> History:
+    return History(
+        records=[],
+        tip=0,
+        snapshots={},
+        start=-1,
+    )

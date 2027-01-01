@@ -1,0 +1,28 @@
+# Replaces texts inside a list by longer ones.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut names = [f"n{i}" for i in range(n // 8 + 1)]
+    mut seed = 13
+    for _ in range(n):
+        seed = step(seed)
+        at = seed % len(names)
+        if names[at].byte_len() > 20:
+            names[at] = f"n{seed % 100}"
+        else:
+            view mut name = names[at]
+            name += "+"
+    mut letters = 0
+    mut long = 0
+    for name in names:
+        letters += name.byte_len()
+        if name.ends_with("++"):
+            long += 1
+    print(f"list_of_text_edit n={n} letters={letters} long={long}")

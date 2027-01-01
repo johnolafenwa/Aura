@@ -1,0 +1,122 @@
+# The whole state in one record, SPEC.md section 8.
+from binary import Cursor
+from binary import append_count
+from binary import append_text
+from binary import append_zigzag
+from binary import corrupt
+from faults import Fault
+from records import Batch
+from records import CHECKPOINT
+from records import DataFile
+from records import OnlineFile
+from records import append_batch
+from records import append_file
+from records import append_parts
+from records import read_file
+from records import read_parts
+from records import read_texts
+from state import SourceState
+from state import State
+from state import ViewState
+from state import define
+from state import new_state
+
+
+public def state_body(state: State) -> list[uint8]:
+    mut data = [CHECKPOINT as uint8]
+    append_count(data, max(state.count, 0))
+    texts = state.registry.texts()
+    append_count(data, len(texts))
+    for text in texts:
+        append_text(data, text)
+    for source in state.sources:
+        append_source(data, source)
+    for view_state in state.views:
+        append_view_state(data, view_state)
+    for files in state.services:
+        append_count(data, len(files))
+        for file in files:
+            append_file(data, file)
+    return data
+
+
+def append_source(data: mut list[uint8], source: SourceState):
+    append_count(data, len(source.batches))
+    for batch in source.batches:
+        append_batch(data, batch)
+        append_text(data, batch.file.name)
+        append_count(data, max(batch.file.size, 0))
+    append_zigzag(data, source.watermark)
+
+
+def append_view_state(data: mut list[uint8], state: ViewState):
+    append_zigzag(data, state.boundary)
+    append_count(data, max(state.epoch, 0))
+    append_count(data, max(state.absorbed, 0))
+    append_parts(data, state.parts)
+    data.append(len(state.online) as uint8)
+    for online in state.online:
+        append_zigzag(data, online.boundary)
+        append_count(data, max(online.epoch, 0))
+        append_file(data, online.file)
+
+
+public def read_state(cursor: mut Cursor) -> Result[State, Fault]:
+    """The state behind the kind of the record."""
+    mut state = new_state()
+    count = try cursor.count()
+    for text in try read_texts(cursor):
+        try define(state, text)
+    for i in range(len(state.sources)):
+        state.sources[i] = try read_source(cursor)
+    for i in range(len(state.views)):
+        state.views[i] = try read_view_state(cursor)
+    for i in range(len(state.services)):
+        size = try cursor.items()
+        for _ in range(size):
+            file = try read_file(cursor)
+            state.services[i].append(file)
+    state.count = count
+    return Result.Ok(state)
+
+
+def read_source(cursor: mut Cursor) -> Result[SourceState, Fault]:
+    count = try cursor.items()
+    mut batches: list[Batch] = []
+    for _ in range(count):
+        name = try cursor.text()
+        rows = try cursor.count()
+        late = try cursor.count()
+        file_name = try cursor.text()
+        size = try cursor.count()
+        file = DataFile(name=file_name, rows=rows, size=size)
+        batches.append(Batch(name=name, late=late, file=file))
+    watermark = try cursor.zigzag()
+    if watermark < -1:
+        return Result.Err(corrupt())
+    return Result.Ok(SourceState(batches=batches, watermark=watermark))
+
+
+def read_view_state(cursor: mut Cursor) -> Result[ViewState, Fault]:
+    boundary = try cursor.zigzag()
+    epoch = try cursor.count()
+    absorbed = try cursor.count()
+    parts = try read_parts(cursor)
+    flag = try cursor.byte()
+    if boundary < -1 or flag > 1:
+        return Result.Err(corrupt())
+    mut online: list[OnlineFile] = []
+    if flag == 1:
+        at = try cursor.zigzag()
+        of_epoch = try cursor.count()
+        file = try read_file(cursor)
+        online.append(OnlineFile(boundary=at, epoch=of_epoch, file=file))
+    return Result.Ok(
+        ViewState(
+            boundary=boundary,
+            epoch=epoch,
+            absorbed=absorbed,
+            parts=parts,
+            online=online,
+        )
+    )

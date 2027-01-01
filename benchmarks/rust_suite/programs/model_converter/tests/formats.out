@@ -1,0 +1,105 @@
+> list "mixed.safetensors"
+format=safetensors files=1 tensors=7 elements=164 bytes=354
+none f32 0x4 0
+one f32 scalar 4
+weight f32 3x5 60
+brain bf16 2x2x3 24
+größe "x"	/\ f16 2 4
+half f16 4x32 256
+codes i8 6 6
+> keys "mixed.safetensors"
+keys=1
+title str "a \"b\"\nü"
+> check "mixed.safetensors"
+mixed.safetensors bytes=834 crc32=d238ad54
+ok tensors=7 files=1 sealed=no
+> stats "mixed.safetensors"
+none f32 0x4 min=- max=- mean=- zeros=0.0000 nonfinite=0
+one f32 scalar min=2.50000e+00 max=2.50000e+00 mean=2.50000e+00 zeros=0.0000 nonfinite=0
+weight f32 3x5 min=-1.32436e+00 max=1.63478e+00 mean=1.47816e-02 zeros=0.0000 nonfinite=0
+brain bf16 2x2x3 min=-1.81250e+00 max=1.94531e+00 mean=1.94499e-01 zeros=0.0000 nonfinite=0
+größe "x"	/\ f16 2 min=1.00000e+00 max=2.00000e+00 mean=1.50000e+00 zeros=0.0000 nonfinite=0
+half f16 4x32 min=-1.99805e+00 max=2.43164e+00 mean=-1.35788e-01 zeros=0.0000 nonfinite=0
+codes i8 6 min=-1.17000e+02 max=1.22000e+02 mean=-1.88333e+01 zeros=0.0000 nonfinite=0
+total tensors=7 elements=164 zeros=0
+> list "mixed.safetensors" like "?o*", "{x}"
+format=safetensors files=1 tensors=7 elements=164 bytes=354
+none f32 0x4 0
+one f32 scalar 4
+weight f32 3x5 60
+brain bf16 2x2x3 24
+größe "x"	/\ f16 2 4
+half f16 4x32 256
+codes i8 6 6
+> list "mixed.safetensors" like "?o*"
+format=safetensors files=1 tensors=2 elements=6 bytes=6
+none f32 0x4 0
+codes i8 6 6
+> convert "mixed.safetensors" to "copy.safetensors" rules "unformat.rules"
+tensors=7 files=1 bytes=834 clipped=0 fallback=0
+> check "copy.safetensors"
+copy.safetensors bytes=834 crc32=d238ad54
+ok tensors=7 files=1 sealed=no
+> list "mixed.gguf"
+format=gguf files=1 tensors=6 elements=619 bytes=1298
+full f32 2x3x32 768
+eight q8_0 3x64 204
+four q4_0 3x32 54
+half f16 4x32 256
+brain bf16 5x1 10
+codes i8 6 6
+> keys "mixed.gguf"
+keys=19
+general.architecture str "test"
+general.type str "model"
+general.name str "Tiny"
+a.u8 u8 255
+a.i8 i8 -128
+a.u16 u16 65535
+a.i16 i16 -3
+a.u32 u32 4294967295
+a.i32 i32 -2147483648
+a.f32 f32 1.000000e-01
+a.u64 u64 18446744073709551615
+a.i64 i64 -9223372036854775808
+a.f64 f64 -1.500000e-300
+a.yes bool true
+a.no bool false
+a.texts str[5] "x", "ä b", "", "y", ...
+a.numbers i32[3] 1, -2, 3
+a.reals f32[2] 5.000000e-01, 2.000000e+00
+a.long str "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"...
+> check "mixed.gguf"
+mixed.gguf bytes=2368 crc32=354da04d
+ok tensors=6 files=1 sealed=no
+> stats "mixed.gguf"
+full f32 2x3x32 min=-2.61134e+00 max=2.77363e+00 mean=-8.23297e-03 zeros=0.0000 nonfinite=0
+eight q8_0 3x64 min=-2.94556e+00 max=2.01782e+00 mean=3.30884e-02 zeros=0.0000 nonfinite=0
+four q4_0 3x32 min=-3.28320e+00 max=2.45117e+00 mean=2.25194e-02 zeros=0.1354 nonfinite=0
+half f16 4x32 min=-1.99805e+00 max=2.43164e+00 mean=-1.35788e-01 zeros=0.0000 nonfinite=0
+brain bf16 5x1 min=-1.98438e+00 max=3.10938e+00 mean=2.24609e-03 zeros=0.0000 nonfinite=0
+codes i8 6 min=-1.17000e+02 max=1.22000e+02 mean=-1.88333e+01 zeros=0.0000 nonfinite=0
+total tensors=6 elements=619 zeros=13
+> convert "mixed.gguf" to "copy.gguf"
+tensors=6 files=1 bytes=2432 clipped=0 fallback=0
+> check "copy.gguf"
+copy.gguf bytes=2432 crc32=ed5bf3f6
+ok tensors=6 files=1 sealed=no
+> convert "mixed.gguf" to "plain.safetensors"
+tensors=6 files=1 bytes=2624 clipped=0 fallback=0
+> check "plain.safetensors"
+plain.safetensors bytes=2624 crc32=a275ddec
+ok tensors=6 files=1 sealed=no
+> keys "plain.safetensors"
+keys=1
+format str "pt"
+> convert "mixed.gguf" to "wide.gguf" align 256 name "Wide"
+tensors=6 files=1 bytes=3328 clipped=0 fallback=0
+> check "wide.gguf"
+wide.gguf bytes=3328 crc32=ed830d96
+ok tensors=6 files=1 sealed=no
+> convert "wide.gguf" to "narrow.gguf" name "Tiny"
+tensors=6 files=1 bytes=2432 clipped=0 fallback=0
+> check "narrow.gguf"
+narrow.gguf bytes=2432 crc32=ed5bf3f6
+ok tensors=6 files=1 sealed=no

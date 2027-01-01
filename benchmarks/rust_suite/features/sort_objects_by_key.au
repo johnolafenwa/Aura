@@ -1,0 +1,30 @@
+# Sorts objects by one of their number fields.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Job:
+    name: str
+    priority: int64
+    cost: float64
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 7
+    mut jobs: list[Job] = []
+    for i in range(n):
+        seed = step(seed)
+        jobs.append(
+            Job(name=f"job{i}", priority=seed % 1000, cost=(seed % 77).to_float())
+        )
+    jobs.sort(key=lambda job: job.priority)
+    mut check = 0
+    for i, job in enumerate(jobs):
+        check = (check * 31 + job.priority * i + job.name.byte_len()) % 1000000007
+    jobs.sort(key=lambda job: job.cost, reverse=true)
+    print(f"sort_objects_by_key n={n} check={check} first={jobs[0].name}")

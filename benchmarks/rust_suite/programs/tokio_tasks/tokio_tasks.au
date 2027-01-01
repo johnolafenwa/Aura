@@ -1,0 +1,74 @@
+# Starts, switches and wakes many small tasks: the spawn_many, yield_many and
+# ping_pong jobs of Tokio's scheduler benchmarks.
+import sync
+import sys
+
+YIELDERS = 200
+
+
+def mix(value: int64) -> int64:
+    return (value * 48271 + 11) % 2147483647
+
+
+def spawned(seed: int64, sum: sync.AtomicInt):
+    _ = sum.add(mix(seed))
+
+
+def yielder(seed: int64, rounds: int64, sum: sync.AtomicInt):
+    mut value = seed
+    for _ in range(rounds):
+        value = mix(value)
+        yield_now()
+    _ = sum.add(value)
+
+
+def pong(ping: Queue[int64], reply: Queue[int64]):
+    match ping.get():
+        case QueueReceive.Item(value):
+            _ = reply.put(mix(value))
+        case _:
+            pass
+
+
+# Starts a partner task, sends it one value and waits for the answer.
+def ping(seed: int64, sum: sync.AtomicInt):
+    with group = TaskGroup():
+        request = Queue[int64](capacity=1)
+        reply = Queue[int64](capacity=1)
+        group.start_soon(pong, request, reply)
+        _ = request.put(seed)
+        match reply.get():
+            case QueueReceive.Item(value):
+                _ = sum.add(value)
+            case _:
+                pass
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = to_int(sys.args()[0])
+    spawn_sum = sync.AtomicInt(0)
+    with group = TaskGroup():
+        for i in range(n):
+            group.start_soon(spawned, i, spawn_sum)
+    rounds = n // 100
+    yield_sum = sync.AtomicInt(0)
+    with group = TaskGroup():
+        for i in range(YIELDERS):
+            group.start_soon(yielder, i, rounds, yield_sum)
+    pairs = n // 10
+    ping_sum = sync.AtomicInt(0)
+    with group = TaskGroup():
+        for i in range(pairs):
+            group.start_soon(ping, i, ping_sum)
+    print(
+        f"tokio_tasks spawned={n} spawn_sum={spawn_sum.load()} rounds={rounds} yield_sum={yield_sum.load()} pairs={pairs} ping_sum={ping_sum.load()}"
+    )

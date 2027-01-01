@@ -1,0 +1,336 @@
+# The benchmark, SPEC.md section 13.
+import fs
+from binary import crc32
+from changes import Change
+from faults import Fault
+from faults import stored
+from points import Points
+from points import no_points
+from random_numbers import Generator
+from segments import segment_name
+from session import Session
+from session import new_session
+from units import NAN
+from units import UNIT
+from units import number_text
+from values import Parameter
+
+FIRST_TIME: int64 = 1700000000
+BATCH: int64 = 50
+FNV_START: uint64 = 14695981039346656037
+FNV_PRIME: uint64 = 1099511628211
+OUTPUT_FILES: list[str] = [
+    "loss.svg",
+    "accuracy.svg",
+    "vision.json",
+    "language.csv",
+    "report.html",
+]
+
+
+public class Totals:
+    """What the result line says."""
+    public runs: int64
+    public points: int64
+    public stored: int64
+    public files: uint32
+    public checksum: uint64
+
+
+class Bench:
+    """The session under test, the random numbers, and a hash of all output."""
+    directory: str
+    session: Session
+    random: Generator
+    checksum: uint64
+
+    def run(mut self, script: str) -> str:
+        """Runs statements and returns what they print."""
+        output = self.session.run_script(script.to_bytes())
+        for byte in output.to_bytes():
+            self.checksum = (self.checksum ^ byte as uint64).wrapping_mul(FNV_PRIME)
+        return output
+
+    def new_run(mut self, script: str) -> Result[int64, Fault]:
+        """Runs a statement that starts a run, and returns its number."""
+        output = self.run(script)
+        word = output.trim().split(" ")[0].clone()
+        match parse_int64(word.replace("run=", "")):
+            case Result.Ok(number):
+                return Result.Ok(number)
+            case Result.Err(_):
+                return Result.Err(Fault.NoRun)
+
+    def parameter(self, run: int64, name: str) -> Result[int64, Fault]:
+        """The units of a parameter of a run."""
+        match self.session.store.tracker.runs[run].parameters[name]:
+            case Parameter.Number(units):
+                return Result.Ok(units)
+            case _:
+                return Result.Err(Fault.Type)
+
+
+public def run_workload(size: int64, directory: str) -> Result[Totals, Fault]:
+    """Fills a new store with `size` runs, asks it questions, and changes it."""
+    if fs.exists(f"{directory}/store"):
+        try stored(fs.remove_dir_all(f"{directory}/store"))
+    mut bench = Bench(
+        directory=directory.clone(),
+        session=try new_session(directory),
+        random=Generator(state=2718),
+        checksum=FNV_START,
+    )
+    runs = try train(bench, size)
+    try store_artefacts(bench, runs)
+    middle = max(7 * size // 10, 1)
+    _ = bench.run("checkpoint;")
+    _ = bench.run("reopen;")
+    ask(bench, middle)
+    try halve(bench)
+    return finish(bench, size, middle)
+
+
+# Training runs.
+
+
+def train(bench: mut Bench, size: int64) -> Result[list[int64], Fault]:
+    """A sweep whose runs log their points. Returns the runs."""
+    _ = bench.run("project vision; project language;")
+    rates = "lr from 1e-5 to 1e-1 log, layers from 2 to 12 whole, dropout from 0 to 0.5"
+    choices = "optimizer in (\"adam\", \"sgd\", \"lion\"), warmup in (true, false)"
+    plan = f"tune on vision random {size} seed 4242"
+    _ = bench.run(f"sweep {plan} over {rates}, {choices};")
+    mut runs: list[int64] = []
+    for i in range(size):
+        number = bench.random.next()
+        time = FIRST_TIME + 100 * i
+        run = try bench.new_run(f"trial tune at {time};")
+        runs.append(run)
+        tags = f"team = \"{team(number % 4)}\", host = \"node {number // 4 % 16}\""
+        _ = bench.run(f"set {run} tag {tags};")
+        if i % 10 == 9:
+            try add_child(bench, run, i, number)
+        has_failed = try log_run(bench, run, 400 + number // 64 % 1200)
+        state = "failed " if has_failed else ""
+        _ = bench.run(f"finish {run} {state}at {time + 60};")
+        if i == size // 2:
+            _ = bench.run("checkpoint;")
+    return Result.Ok(runs)
+
+
+def team(number: int64) -> str:
+    return match number:
+        case 0: "red"
+        case 1: "blue"
+        case 2: "green"
+        case _: "gold"
+
+
+def add_child(
+    bench: mut Bench,
+    parent: int64,
+    position: int64,
+    number: int64,
+) -> Result[None, Fault]:
+    """A run below another one, with a single point."""
+    child = try bench.new_run(f"start vision \"eval {position}\" in {parent};")
+    split = "test" if number % 3 == 0 else "dev"
+    accuracy = f"0.{number // 64 % 900 + 100}"
+    first = f"set {child} param split = \"{split}\""
+    _ = bench.run(f"{first}; log {child} step 0 accuracy = {accuracy}; finish {child};")
+    return Result.Ok(None)
+
+
+class Course:
+    """What decides the points of a run."""
+    run: int64
+    steps: int64
+    rate: int64
+    speed: int64
+    floor: int64
+
+    def rate_at(self, step: int64) -> int64:
+        """The learning rate, which warms up first and is halved later."""
+        if step < 100:
+            return self.rate * (step + 1) // 100
+        if step < self.steps // 2:
+            return self.rate
+        return self.rate // 2
+
+    def fails_at(self, step: int64) -> bool:
+        return self.rate > 30000000 and step > self.steps - 20
+
+
+class Batch:
+    """Points that are not logged yet."""
+    loss: Points
+    accuracy: Points
+    grad_norm: Points
+    epoch: Points
+    learning_rate: Points
+
+    def add(mut self, course: Course, step: int64, random: int64):
+        """The points of a step."""
+        base = 20000 * 200 // (200 + step * course.speed)
+        loss = (course.floor + base + random % 201) * 100000
+        missed = (course.floor + base) * 9000 // 26000 + random // 201 % 91
+        self.loss.add(step, NAN if course.fails_at(step) else loss)
+        self.accuracy.add(step, (9900 - missed) * 100000)
+        self.grad_norm.add(step, (random // 1000 % 100000 + base) * 1000)
+        if step % 5 == 0:
+            self.epoch.add(step, step // 100 * UNIT)
+            self.learning_rate.add(step, course.rate_at(step))
+
+    def changes(own self, run: int64) -> list[Change]:
+        return [
+            Change.Points(run, "accuracy", self.accuracy),
+            Change.Points(run, "epoch", self.epoch),
+            Change.Points(run, "grad_norm", self.grad_norm),
+            Change.Points(run, "learning_rate", self.learning_rate),
+            Change.Points(run, "loss", self.loss),
+        ]
+
+
+def new_batch() -> Batch:
+    return Batch(
+        loss=no_points(),
+        accuracy=no_points(),
+        grad_norm=no_points(),
+        epoch=no_points(),
+        learning_rate=no_points(),
+    )
+
+
+def log_run(bench: mut Bench, run: int64, steps: int64) -> Result[bool, Fault]:
+    """Logs all points of a run. Returns whether its loss had a `nan`."""
+    rate = try bench.parameter(run, "lr")
+    layers = (try bench.parameter(run, "layers")) // UNIT
+    dropout = try bench.parameter(run, "dropout")
+    course = Course(
+        run=run,
+        steps=steps,
+        rate=rate,
+        speed=1 + rate // 1000000 + 2 * layers,
+        floor=800 + 40 * (12 - layers) + dropout // 1000000,
+    )
+    mut batch = new_batch()
+    for step in range(steps):
+        batch.add(course, step, bench.random.next())
+        if step % BATCH == BATCH - 1 or step == steps - 1:
+            try bench.session.store.commit(batch.changes(run))
+            batch = new_batch()
+    return Result.Ok(course.fails_at(steps - 1))
+
+
+# Artefacts and questions.
+
+
+def store_artefacts(bench: mut Bench, runs: list[int64]) -> Result[None, Fault]:
+    for i in range(0, len(runs), 4):
+        run = runs[i]
+        text = f"model {i % 24}\n".repeat(2000 + i % 24)
+        try stored(fs.write_string(f"{bench.directory}/model.txt", text))
+        model = f"artefact {run} \"model\" from \"model.txt\""
+        _ = bench.run(f"{model}; artefact {run} \"notes\" text \"seen {i}\";")
+    return Result.Ok(None)
+
+
+def ask(bench: mut Bench, middle: int64):
+    """Queries, comparisons, series and charts."""
+    low = "where metric.loss.min < 0.2 and tag.team != \"gold\""
+    tail = "metric.loss.tail(50)"
+    facts = f"id, name, param.lr, metric.loss.min, metric.loss.std, {tail}"
+    _ = bench.run(f"runs vision {low} select {facts} order {tail}, id limit 20;")
+    keys = "param.optimizer, param.warmup"
+    means = "mean(metric.accuracy.max) as top, median(metric.loss.median) as middle"
+    spread = "std(metric.loss.last) as spread"
+    items = f"{keys}, count() as runs, {means}, {spread}"
+    _ = bench.run(
+        f"runs vision where depth == 0 group {keys} select {items} order top desc;"
+    )
+    sevens = "name ~ \"tune-*7\" and not (state == \"failed\" or param.dropout > 0.4)"
+    heavy = "metric.grad_norm.p95 as heavy, metric.loss.slope * 1000 as slope"
+    level = "metric.accuracy.area / metric.accuracy.last_step as level"
+    shown = f"id, name, {heavy}, {level}"
+    _ = bench.run(
+        f"runs vision where {sevens} select {shown} order heavy desc limit 15;"
+    )
+    best = "count(metric.loss) as runs, min(metric.loss.min) as best"
+    early = "max(metric.accuracy.at(300)) as early"
+    hosts = f"tag.host as host, {best}, {early}"
+    _ = bench.run(f"runs vision group tag.host select {hosts} order best, host;")
+    children = "where parent is not missing group param.split"
+    score = "param.split, count() as runs, mean(metric.accuracy) as score"
+    _ = bench.run(f"runs vision {children} select {score} order param.split;")
+    _ = bench.run("count vision where state == \"failed\" and log10(param.lr) > -1.6;")
+    _ = bench.run("importance vision of metric.loss.min;")
+    done = "where depth == 0 and state == \"finished\""
+    _ = bench.run(f"importance vision of metric.accuracy.tail(20) {done};")
+    _ = bench.run(f"compare 1, 2, 3, {middle};")
+    _ = bench.run("series 1 loss smooth ema 0.95 points 60;")
+    _ = bench.run("series 2 grad_norm smooth median 9 points 40;")
+    _ = bench.run(f"series {middle} accuracy smooth mean 25 points 50;")
+    host = "where tag.host == \"node 5\" smooth ema 0.9 points 150 log"
+    _ = bench.run(f"chart vision metric loss to \"loss.svg\" {host};")
+    band = "band param.optimizer smooth mean 20 size 900 500"
+    title = "title \"Accuracy by optimizer\""
+    _ = bench.run(f"chart vision metric accuracy to \"accuracy.svg\" {band} {title};")
+
+
+# Successive halving.
+
+
+def halve(bench: mut Bench) -> Result[None, Fault]:
+    """A sweep that gives its best trials more steps, three times."""
+    plan = "halve on language halving 27 seed 99 rounds 3 keep 3"
+    axes = "width in (64, 128, 256), scale from 0.1 to 2"
+    _ = bench.run(f"sweep {plan} by metric.score.max highest over {axes};")
+    mut budget = 1
+    for count in [27, 9, 3]:
+        for _ in range(count):
+            run = try bench.new_run("trial halve;")
+            width = (try bench.parameter(run, "width")) // UNIT
+            for step in range(9 * budget):
+                reached = width * 1000 + bench.random.next() % 50000
+                score = number_text(reached * (step + 1) // (step + 3) * 1000)
+                _ = bench.run(f"log {run} step {step} score = {score};")
+            _ = bench.run(f"finish {run};")
+        _ = bench.run("advance halve;")
+        budget *= 3
+    _ = bench.run("trials halve;")
+    return Result.Ok(None)
+
+
+# The end.
+
+
+def finish(bench: mut Bench, size: int64, middle: int64) -> Result[Totals, Fault]:
+    """Copies runs through files, deletes some, cleans up and counts."""
+    _ = bench.run(f"export vision to \"vision.json\" where id <= {size // 10 + 5};")
+    _ = bench.run("import \"vision.json\" into language;")
+    _ = bench.run("export language to \"language.csv\";")
+    _ = bench.run("import \"language.csv\" into language;")
+    _ = bench.run(f"delete {middle};")
+    _ = bench.run("delete 1;")
+    _ = bench.run("tear 5; reopen; compact; gc; checkpoint; status;")
+    page = "\"report.html\" title \"Vision\" by metric.loss.min"
+    _ = bench.run(f"report vision to {page};")
+    means = "mean(metric.accuracy.mean) as accuracy, sum(metric.epoch.count) as epochs"
+    items = f"state, count() as runs, {means}"
+    _ = bench.run(f"runs language group state select {items} order state;")
+    view store = bench.session.store
+    mut files: uint32 = 0
+    for name in OUTPUT_FILES:
+        files = crc32(try stored(fs.read_bytes(f"{bench.directory}/{name}")), files)
+    for segment in store.segments:
+        path = f"{bench.directory}/store/{segment_name(segment.number)}"
+        files = crc32(try stored(fs.read_bytes(path)), files)
+    return Result.Ok(
+        Totals(
+            runs=len(store.tracker.runs),
+            points=store.points_count(),
+            stored=store.stored_size(),
+            files=files,
+            checksum=bench.checksum,
+        )
+    )

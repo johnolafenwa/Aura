@@ -1,0 +1,104 @@
+# Chooses the dataset of each sample by weight, SPEC.md section 7.
+from minstd import Rng
+from minstd import new_rng
+
+
+public class Mixer:
+    """The weights of the datasets that have not ended yet, and what decides
+    between them."""
+    is_even: bool
+    rng: Rng
+    weights: list[int64]
+    credits: list[int64]
+    is_live: list[bool]
+    # The number of datasets that are left.
+    live: int64
+
+    public def is_done(self) -> bool:
+        ensures result == (self.live == 0)
+        return self.live == 0
+
+    public def choose(mut self) -> int64:
+        """The dataset of the next sample, or -1 when none is left."""
+        ensures -1 <= result and result < len(self.is_live)
+        ensures len(self.is_live) == len(old(self.is_live))
+        if self.live == 0:
+            return -1
+        if self.is_even:
+            return self.choose_evenly()
+        return self.choose_by_chance()
+
+    def choose_by_chance(mut self) -> int64:
+        ensures -1 <= result and result < len(self.is_live)
+        ensures len(self.is_live) == len(old(self.is_live))
+        total = self.live_weight()
+        if total <= 0:
+            return -1
+        mut rest = self.rng.below(total)
+        for i in range(len(self.is_live)):
+            if self.is_live[i]:
+                if rest < self.weights[i]:
+                    return i
+                rest -= self.weights[i]
+        return -1
+
+    def choose_evenly(mut self) -> int64:
+        """Every dataset earns its weight each time, and the one that is chosen
+        pays for all."""
+        ensures -1 <= result and result < len(self.is_live)
+        ensures len(self.is_live) == len(old(self.is_live))
+        total = self.live_weight()
+        count = len(self.is_live)
+        mut best = -1
+        for i in range(count):
+            invariant -1 <= best and best < i
+            invariant len(self.is_live) == count
+            if self.is_live[i]:
+                self.credits[i] += self.weights[i]
+                if best < 0 or self.credits[i] > self.credits[best]:
+                    best = i
+        if best >= 0:
+            self.credits[best] -= total
+        return best
+
+    def live_weight(self) -> int64:
+        mut total = 0
+        for i in range(len(self.is_live)):
+            if self.is_live[i]:
+                total += self.weights[i]
+        return total
+
+    public def end(mut self, dataset: int64):
+        """Leaves a dataset out from now on."""
+        ensures len(self.is_live) == len(old(self.is_live))
+        if self.is_live[dataset] and self.live > 0:
+            self.is_live[dataset] = false
+            self.credits[dataset] = 0
+            self.live -= 1
+
+    public def generator(self) -> int64:
+        """The state of the generator."""
+        return self.rng.saved()
+
+    public def saved_credits(self) -> list[int64]:
+        return self.credits.copy()
+
+
+public def new_mixer(
+    is_even: bool,
+    weights: list[int64],
+    credits: list[int64],
+    generator: int64,
+) -> Mixer:
+    """A mixer in which all datasets are live."""
+    ensures len(result.is_live) == len(weights)
+    ensures result.live == len(result.is_live)
+    count = len(weights)
+    return Mixer(
+        is_even=is_even,
+        rng=new_rng(generator),
+        weights=weights.copy(),
+        credits=credits.copy(),
+        is_live=[true] * count,
+        live=count,
+    )

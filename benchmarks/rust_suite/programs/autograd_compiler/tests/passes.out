@@ -1,0 +1,815 @@
+> program
+ok dims=9 constants=0 functions=16
+> lower folds
+lowered folds nodes=29
+> pass fold
+pass fold changed=19 nodes=29
+> graph
+graph folds nodes=29
+%0 = input x : [2, 3]
+%1 = const 2.0 : []
+%2 = const 3.0 : []
+%3 = const 6.0 : []
+%4 = const 1.0 : []
+%5 = const 5.0 : []
+%6 = const 5.0 : [3, 1]
+%7 = const 5.0 : [1, 3]
+%8 = const 5.0 : [3]
+%9 = const 0.5 : []
+%10 = const 0.5 : [2, 3]
+%11 = const 1.0 : [3]
+%12 = const 0.0 : []
+%13 = const 1.0 : []
+%14 = const 1.0 : [2, 3]
+%15 = const 1.0 : [3]
+%16 = const 2.0 : [3]
+%17 = const 7.0 : [3]
+%18 = const 4.0 : []
+%19 = const 4.0 : [2, 3]
+%20 = const 4.0 : [6]
+%21 = const 7.0 : [2, 3]
+%22 = mul %0 %21 : [2, 3]
+%23 = const 24.0 : []
+%24 = const 4.8989797 : []
+%25 = const 0.0 : []
+%26 = const inf : []
+%27 = const inf : [2, 3]
+%28 = add %22 %27 : [2, 3]
+output value %28
+> pass dead
+pass dead changed=24 nodes=5
+> graph
+graph folds nodes=5
+%0 = input x : [2, 3]
+%1 = const 7.0 : [2, 3]
+%2 = mul %0 %1 : [2, 3]
+%3 = const inf : [2, 3]
+%4 = add %2 %3 : [2, 3]
+output value %4
+> lower adds
+lowered adds nodes=25
+> pass fold
+pass fold changed=4 nodes=25
+> pass simplify
+pass simplify changed=7 nodes=25
+> graph
+graph adds nodes=25
+%0 = input x : [3]
+%1 = input y : [3]
+%2 = const 0.0 : []
+%3 = const 0.0 : [3]
+%4 = const 0.0 : []
+%5 = const 0.0 : [3]
+%6 = add %0 %1 : [3]
+%7 = const 1.0 : []
+%8 = const 1.0 : [3]
+%9 = add %0 %8 : [3]
+%10 = const 2.0 : []
+%11 = const 2.0 : [3]
+%12 = const 3.0 : [3]
+%13 = add %0 %12 : [3]
+%14 = neg %1 : [3]
+%15 = sub %0 %1 : [3]
+%16 = neg %0 : [3]
+%17 = sub %1 %0 : [3]
+%18 = const 2.0 : [3]
+%19 = mul %0 %18 : [3]
+%20 = mul %6 %9 : [3]
+%21 = mul %20 %13 : [3]
+%22 = mul %21 %15 : [3]
+%23 = mul %22 %17 : [3]
+%24 = mul %23 %19 : [3]
+output value %24
+> pass simplify
+pass simplify changed=0 nodes=25
+> pass dead
+pass dead changed=9 nodes=16
+> graph
+graph adds nodes=16
+%0 = input x : [3]
+%1 = input y : [3]
+%2 = add %0 %1 : [3]
+%3 = const 1.0 : [3]
+%4 = add %0 %3 : [3]
+%5 = const 3.0 : [3]
+%6 = add %0 %5 : [3]
+%7 = sub %0 %1 : [3]
+%8 = sub %1 %0 : [3]
+%9 = const 2.0 : [3]
+%10 = mul %0 %9 : [3]
+%11 = mul %2 %4 : [3]
+%12 = mul %11 %6 : [3]
+%13 = mul %12 %7 : [3]
+%14 = mul %13 %8 : [3]
+%15 = mul %14 %10 : [3]
+output value %15
+> lower subs
+lowered subs nodes=15
+> pass fold
+pass fold changed=2 nodes=15
+> pass simplify
+pass simplify changed=5 nodes=13
+> pass dead
+pass dead changed=6 nodes=7
+> graph
+graph subs nodes=7
+%0 = input x : [3]
+%1 = input y : [3]
+%2 = neg %1 : [3]
+%3 = mul %0 %2 : [3]
+%4 = mul %3 %1 : [3]
+%5 = add %0 %1 : [3]
+%6 = mul %4 %5 : [3]
+output value %6
+> lower muls
+lowered muls nodes=38
+> pass fold
+pass fold changed=9 nodes=38
+> pass simplify
+pass simplify changed=11 nodes=35
+> graph
+graph muls nodes=35
+%0 = input x : [3]
+%1 = input y : [3]
+%2 = const 1.0 : []
+%3 = const 1.0 : [3]
+%4 = const 1.0 : []
+%5 = const 1.0 : [3]
+%6 = add %0 %1 : [3]
+%7 = const 0.0 : []
+%8 = const 0.0 : [3]
+%9 = const 0.0 : [3]
+%10 = const 0.0 : []
+%11 = const 0.0 : [3]
+%12 = const 0.0 : [3]
+%13 = const 3.0 : []
+%14 = const 3.0 : [3]
+%15 = mul %0 %14 : [3]
+%16 = add %6 %15 : [3]
+%17 = const 0.0 : []
+%18 = const 1.0 : []
+%19 = const -1.0 : []
+%20 = const -1.0 : [3]
+%21 = neg %0 : [3]
+%22 = sub %16 %0 : [3]
+%23 = neg %0 : [3]
+%24 = neg %1 : [3]
+%25 = mul %0 %1 : [3]
+%26 = add %22 %25 : [3]
+%27 = const 2.0 : []
+%28 = const 2.0 : [3]
+%29 = mul %0 %28 : [3]
+%30 = const 4.0 : []
+%31 = const 4.0 : [3]
+%32 = const 8.0 : [3]
+%33 = mul %0 %32 : [3]
+%34 = add %26 %33 : [3]
+output value %34
+> pass fold
+pass fold changed=0 nodes=35
+> pass simplify
+pass simplify changed=0 nodes=35
+> pass simplify
+pass simplify changed=0 nodes=35
+> pass dead
+pass dead changed=23 nodes=12
+> graph
+graph muls nodes=12
+%0 = input x : [3]
+%1 = input y : [3]
+%2 = add %0 %1 : [3]
+%3 = const 3.0 : [3]
+%4 = mul %0 %3 : [3]
+%5 = add %2 %4 : [3]
+%6 = sub %5 %0 : [3]
+%7 = mul %0 %1 : [3]
+%8 = add %6 %7 : [3]
+%9 = const 8.0 : [3]
+%10 = mul %0 %9 : [3]
+%11 = add %8 %10 : [3]
+output value %11
+> lower divs
+lowered divs nodes=25
+> pass fold
+pass fold changed=6 nodes=25
+> pass simplify
+pass simplify changed=5 nodes=25
+> pass dead
+pass dead changed=11 nodes=14
+> graph
+graph divs nodes=14
+%0 = input x : [3]
+%1 = input y : [3]
+%2 = const 0.125 : [3]
+%3 = mul %0 %2 : [3]
+%4 = add %0 %3 : [3]
+%5 = const 0.33333334 : [3]
+%6 = mul %1 %5 : [3]
+%7 = add %4 %6 : [3]
+%8 = const 0.0 : [3]
+%9 = div %0 %8 : [3]
+%10 = add %7 %9 : [3]
+%11 = const 1e-40 : [3]
+%12 = div %0 %11 : [3]
+%13 = add %10 %12 : [3]
+output value %13
+> lower units
+lowered units nodes=23
+> pass simplify
+pass simplify changed=8 nodes=17
+> pass dead
+pass dead changed=4 nodes=13
+> graph
+graph units nodes=13
+%0 = input x : [3]
+%1 = input y : [3]
+%2 = sub %1 %0 : [3]
+%3 = add %0 %2 : [3]
+%4 = add %3 %0 : [3]
+%5 = relu %1 : [3]
+%6 = add %4 %5 : [3]
+%7 = abs %0 : [3]
+%8 = add %6 %7 : [3]
+%9 = abs %1 : [3]
+%10 = add %8 %9 : [3]
+%11 = add %10 %0 : [3]
+%12 = add %11 %1 : [3]
+output value %12
+> pass simplify
+pass simplify changed=0 nodes=13
+> pass dead
+pass dead changed=0 nodes=13
+> graph
+graph units nodes=13
+%0 = input x : [3]
+%1 = input y : [3]
+%2 = sub %1 %0 : [3]
+%3 = add %0 %2 : [3]
+%4 = add %3 %0 : [3]
+%5 = relu %1 : [3]
+%6 = add %4 %5 : [3]
+%7 = abs %0 : [3]
+%8 = add %6 %7 : [3]
+%9 = abs %1 : [3]
+%10 = add %8 %9 : [3]
+%11 = add %10 %0 : [3]
+%12 = add %11 %1 : [3]
+output value %12
+> lower spreads
+lowered spreads nodes=14
+> pass simplify
+pass simplify changed=1 nodes=15
+> pass dead
+pass dead changed=1 nodes=14
+> graph
+graph spreads nodes=14
+%0 = input x : [3]
+%1 = input y : []
+%2 = const 8.0 : [3]
+%3 = mul %0 %2 : [3]
+%4 = broadcast %1 keep=[] : [3, 4]
+%5 = sum %4 axes=[0] : [4]
+%6 = pick %5 axis=0 at=0 : []
+%7 = broadcast %6 keep=[] : [3]
+%8 = mul %3 %7 : [3]
+%9 = sum %8 axes=[0] : []
+%10 = broadcast %0 keep=[1] : [2, 3]
+%11 = sum %10 axes=[1] : [2]
+%12 = pick %11 axis=0 at=0 : []
+%13 = add %9 %12 : []
+output value %13
+> lower moves
+lowered moves nodes=19
+> pass layout
+pass layout changed=6 nodes=18
+> graph
+graph moves nodes=18
+%0 = input x : [2, 3, 1]
+%1 = input y : [2, 3]
+%2 = permute %0 order=[1, 2, 0] : [3, 1, 2]
+%3 = permute %0 order=[0, 1, 2] : [2, 3, 1]
+%4 = permute %0 order=[1, 2, 0] : [3, 1, 2]
+%5 = permute %0 order=[2, 0, 1] : [1, 2, 3]
+%6 = pick %5 axis=0 at=0 : [2, 3]
+%7 = reshape %1 : [6]
+%8 = reshape %1 : [3, 2]
+%9 = reshape %1 : [2, 3]
+%10 = reshape %0 : [2, 1, 3]
+%11 = pick %10 axis=1 at=0 : [2, 3]
+%12 = pick %3 axis=2 at=0 : [2, 3]
+%13 = add %12 %6 : [2, 3]
+%14 = add %13 %9 : [2, 3]
+%15 = add %14 %11 : [2, 3]
+%16 = add %15 %1 : [2, 3]
+%17 = permute %16 order=[1, 0] : [3, 2]
+output value %17
+> pass layout
+pass layout changed=3 nodes=16
+> pass dead
+pass dead changed=4 nodes=12
+> graph
+graph moves nodes=12
+%0 = input x : [2, 3, 1]
+%1 = input y : [2, 3]
+%2 = reshape %0 : [1, 2, 3]
+%3 = pick %2 axis=0 at=0 : [2, 3]
+%4 = reshape %0 : [2, 1, 3]
+%5 = pick %4 axis=1 at=0 : [2, 3]
+%6 = pick %0 axis=2 at=0 : [2, 3]
+%7 = add %6 %3 : [2, 3]
+%8 = add %7 %1 : [2, 3]
+%9 = add %8 %5 : [2, 3]
+%10 = add %9 %1 : [2, 3]
+%11 = permute %10 order=[1, 0] : [3, 2]
+output value %11
+> lower groups
+lowered groups nodes=20
+> pass layout
+pass layout changed=4 nodes=20
+> graph
+graph groups nodes=20
+%0 = input x : [2, 3, 1]
+%1 = input y : [3]
+%2 = broadcast %1 keep=[1] : [4, 3]
+%3 = broadcast %1 keep=[2] : [2, 4, 3]
+%4 = pick %3 axis=1 at=1 : [2, 3]
+%5 = broadcast %0 keep=[0, 1, 2] : [2, 3, 1, 4]
+%6 = sum %5 axes=[3] : [2, 3, 1]
+%7 = reshape %6 : [2, 3]
+%8 = broadcast %0 keep=[0, 2, 3] : [2, 1, 3, 1, 4]
+%9 = max_over %8 axes=[0] : [1, 3, 1, 4]
+%10 = max_over %8 axes=[0, 4] : [1, 3, 1]
+%11 = pick %10 axis=0 at=0 : [3, 1]
+%12 = pick %11 axis=1 at=0 : [3]
+%13 = add %4 %7 : [2, 3]
+%14 = broadcast %12 keep=[1] : [2, 3]
+%15 = add %13 %14 : [2, 3]
+%16 = reshape %0 : [2, 3]
+%17 = add %15 %16 : [2, 3]
+%18 = pick %0 axis=2 at=0 : [2, 3]
+%19 = add %17 %18 : [2, 3]
+output value %19
+> pass layout
+pass layout changed=0 nodes=20
+> pass dead
+pass dead changed=2 nodes=18
+> graph
+graph groups nodes=18
+%0 = input x : [2, 3, 1]
+%1 = input y : [3]
+%2 = broadcast %1 keep=[2] : [2, 4, 3]
+%3 = pick %2 axis=1 at=1 : [2, 3]
+%4 = broadcast %0 keep=[0, 1, 2] : [2, 3, 1, 4]
+%5 = sum %4 axes=[3] : [2, 3, 1]
+%6 = reshape %5 : [2, 3]
+%7 = broadcast %0 keep=[0, 2, 3] : [2, 1, 3, 1, 4]
+%8 = max_over %7 axes=[0, 4] : [1, 3, 1]
+%9 = pick %8 axis=0 at=0 : [3, 1]
+%10 = pick %9 axis=1 at=0 : [3]
+%11 = add %3 %6 : [2, 3]
+%12 = broadcast %10 keep=[1] : [2, 3]
+%13 = add %11 %12 : [2, 3]
+%14 = reshape %0 : [2, 3]
+%15 = add %13 %14 : [2, 3]
+%16 = pick %0 axis=2 at=0 : [2, 3]
+%17 = add %15 %16 : [2, 3]
+output value %17
+> lower products
+lowered products nodes=20
+> pass layout
+pass layout changed=5 nodes=20
+> graph
+graph products nodes=20
+%0 = input x : [2, 3]
+%1 = input y : [2, 3, 4]
+%2 = input z : [2, 3, 4]
+%3 = permute %0 order=[1, 0] : [3, 2]
+%4 = matmul %0' %0 : [3, 3]
+%5 = permute %1 order=[0, 2, 1] : [2, 4, 3]
+%6 = matmul %1' %2 : [2, 4, 4]
+%7 = permute %1 order=[0, 2, 1] : [2, 4, 3]
+%8 = permute %1 order=[0, 2, 1] : [2, 4, 3]
+%9 = permute %1 order=[0, 1, 2] : [2, 3, 4]
+%10 = matmul %1' %9 : [2, 4, 4]
+%11 = permute %2 order=[0, 2, 1] : [2, 4, 3]
+%12 = matmul %1 %2' : [2, 3, 3]
+%13 = sum %4 axes=[0, 1] : []
+%14 = sum %6 axes=[0, 1, 2] : []
+%15 = add %13 %14 : []
+%16 = sum %10 axes=[0, 1, 2] : []
+%17 = add %15 %16 : []
+%18 = sum %12 axes=[0, 1, 2] : []
+%19 = add %17 %18 : []
+output value %19
+> pass layout
+pass layout changed=1 nodes=19
+> pass dead
+pass dead changed=5 nodes=14
+> graph
+graph products nodes=14
+%0 = input x : [2, 3]
+%1 = input y : [2, 3, 4]
+%2 = input z : [2, 3, 4]
+%3 = matmul %0' %0 : [3, 3]
+%4 = matmul %1' %2 : [2, 4, 4]
+%5 = matmul %1' %1 : [2, 4, 4]
+%6 = matmul %1 %2' : [2, 3, 3]
+%7 = sum %3 axes=[0, 1] : []
+%8 = sum %4 axes=[0, 1, 2] : []
+%9 = add %7 %8 : []
+%10 = sum %5 axes=[0, 1, 2] : []
+%11 = add %9 %10 : []
+%12 = sum %6 axes=[0, 1, 2] : []
+%13 = add %11 %12 : []
+output value %13
+> lower repeats
+lowered repeats nodes=45
+> pass cse
+pass cse changed=12 nodes=33
+> graph
+graph repeats nodes=33
+%0 = input x : [3]
+%1 = input y : [3]
+%2 = add %0 %1 : [3]
+%3 = mul %2 %2 : [3]
+%4 = max %0 %1 : [3]
+%5 = mul %4 %4 : [3]
+%6 = add %3 %5 : [3]
+%7 = min %0 %1 : [3]
+%8 = div %7 %7 : [3]
+%9 = sub %6 %8 : [3]
+%10 = sub %0 %1 : [3]
+%11 = sub %1 %0 : [3]
+%12 = mul %10 %11 : [3]
+%13 = div %0 %1 : [3]
+%14 = div %1 %0 : [3]
+%15 = mul %13 %14 : [3]
+%16 = add %12 %15 : [3]
+%17 = greater %0 %1 : [3]
+%18 = greater %1 %0 : [3]
+%19 = mul %17 %18 : [3]
+%20 = add %16 %19 : [3]
+%21 = equal %0 %1 : [3]
+%22 = mul %21 %21 : [3]
+%23 = add %20 %22 : [3]
+%24 = const 2.0 : []
+%25 = broadcast %24 keep=[] : [3]
+%26 = mul %9 %25 : [3]
+%27 = mul %23 %25 : [3]
+%28 = add %26 %27 : [3]
+%29 = mul %0 %25 : [3]
+%30 = exp %29 : [3]
+%31 = mul %30 %30 : [3]
+%32 = add %28 %31 : [3]
+output value %32
+> pass fold
+pass fold changed=1 nodes=33
+> pass cse
+pass cse changed=0 nodes=33
+> pass dead
+pass dead changed=1 nodes=32
+> graph
+graph repeats nodes=32
+%0 = input x : [3]
+%1 = input y : [3]
+%2 = add %0 %1 : [3]
+%3 = mul %2 %2 : [3]
+%4 = max %0 %1 : [3]
+%5 = mul %4 %4 : [3]
+%6 = add %3 %5 : [3]
+%7 = min %0 %1 : [3]
+%8 = div %7 %7 : [3]
+%9 = sub %6 %8 : [3]
+%10 = sub %0 %1 : [3]
+%11 = sub %1 %0 : [3]
+%12 = mul %10 %11 : [3]
+%13 = div %0 %1 : [3]
+%14 = div %1 %0 : [3]
+%15 = mul %13 %14 : [3]
+%16 = add %12 %15 : [3]
+%17 = greater %0 %1 : [3]
+%18 = greater %1 %0 : [3]
+%19 = mul %17 %18 : [3]
+%20 = add %16 %19 : [3]
+%21 = equal %0 %1 : [3]
+%22 = mul %21 %21 : [3]
+%23 = add %20 %22 : [3]
+%24 = const 2.0 : [3]
+%25 = mul %9 %24 : [3]
+%26 = mul %23 %24 : [3]
+%27 = add %25 %26 : [3]
+%28 = mul %0 %24 : [3]
+%29 = exp %28 : [3]
+%30 = mul %29 %29 : [3]
+%31 = add %27 %30 : [3]
+output value %31
+> lower unused
+lowered unused nodes=8
+> pass dead
+pass dead changed=1 nodes=7
+> graph
+graph unused nodes=7
+%0 = input x : [3]
+%1 = input y : [3]
+%2 = exp %0 : [3]
+%3 = const 2.0 : []
+%4 = broadcast %3 keep=[] : [3]
+%5 = mul %2 %4 : [3]
+%6 = sum %5 axes=[0] : []
+output value %6
+> lower fuses
+lowered fuses nodes=27
+> pass fuse
+pass fuse changed=5 nodes=19
+> graph
+graph fuses nodes=19
+%0 = input x : [3]
+%1 = input y : [2, 3]
+%2 = input w : [3, 3]
+%3 = const 0.5 : []
+%4 = broadcast %3 keep=[] : [3]
+%5 = const 1.0 : []
+%6 = broadcast %5 keep=[] : [3]
+%7 = fused %0 %4 %6 { t0 = mul a0 a1; t1 = add t0 a2 } : [3]
+%8 = fused %7 { t0 = exp a0; t1 = mul t0 a0 } : [3]
+%9 = matmul %1 %2 : [2, 3]
+%10 = const 3.0 : []
+%11 = broadcast %10 keep=[] : [2, 3]
+%12 = sum %8 axes=[0] : []
+%13 = fused %1 { t0 = tanh a0; t1 = mul t0 t0; t2 = sub t1 a0 } : [2, 3]
+%14 = sum %13 axes=[0, 1] : []
+%15 = fused %9 %11 { t0 = relu a0; t1 = div t0 a1; t2 = mul t1 t1 } : [2, 3]
+%16 = sum %15 axes=[0, 1] : []
+%17 = const 2.0 : []
+%18 = fused %12 %14 %16 { t0 = add a0 a1; t1 = mul a2 2.0; t2 = add t0 t1 } : []
+output value %18
+> pass fold
+pass fold changed=3 nodes=19
+> pass fuse
+pass fuse changed=0 nodes=19
+> graph
+graph fuses nodes=19
+%0 = input x : [3]
+%1 = input y : [2, 3]
+%2 = input w : [3, 3]
+%3 = const 0.5 : []
+%4 = const 0.5 : [3]
+%5 = const 1.0 : []
+%6 = const 1.0 : [3]
+%7 = fused %0 %4 %6 { t0 = mul a0 a1; t1 = add t0 a2 } : [3]
+%8 = fused %7 { t0 = exp a0; t1 = mul t0 a0 } : [3]
+%9 = matmul %1 %2 : [2, 3]
+%10 = const 3.0 : []
+%11 = const 3.0 : [2, 3]
+%12 = sum %8 axes=[0] : []
+%13 = fused %1 { t0 = tanh a0; t1 = mul t0 t0; t2 = sub t1 a0 } : [2, 3]
+%14 = sum %13 axes=[0, 1] : []
+%15 = fused %9 %11 { t0 = relu a0; t1 = div t0 a1; t2 = mul t1 t1 } : [2, 3]
+%16 = sum %15 axes=[0, 1] : []
+%17 = const 2.0 : []
+%18 = fused %12 %14 %16 { t0 = add a0 a1; t1 = mul a2 2.0; t2 = add t0 t1 } : []
+output value %18
+> pass dead
+pass dead changed=4 nodes=15
+> graph
+graph fuses nodes=15
+%0 = input x : [3]
+%1 = input y : [2, 3]
+%2 = input w : [3, 3]
+%3 = const 0.5 : [3]
+%4 = const 1.0 : [3]
+%5 = fused %0 %3 %4 { t0 = mul a0 a1; t1 = add t0 a2 } : [3]
+%6 = fused %5 { t0 = exp a0; t1 = mul t0 a0 } : [3]
+%7 = matmul %1 %2 : [2, 3]
+%8 = const 3.0 : [2, 3]
+%9 = sum %6 axes=[0] : []
+%10 = fused %1 { t0 = tanh a0; t1 = mul t0 t0; t2 = sub t1 a0 } : [2, 3]
+%11 = sum %10 axes=[0, 1] : []
+%12 = fused %7 %8 { t0 = relu a0; t1 = div t0 a1; t2 = mul t1 t1 } : [2, 3]
+%13 = sum %12 axes=[0, 1] : []
+%14 = fused %9 %11 %13 { t0 = add a0 a1; t1 = mul a2 2.0; t2 = add t0 t1 } : []
+output value %14
+> pass fuse
+pass fuse changed=0 nodes=15
+> lower alone
+lowered alone nodes=7
+> pass fold
+pass fold changed=0 nodes=7
+> pass fuse
+pass fuse changed=1 nodes=7
+> pass dead
+pass dead changed=1 nodes=6
+> graph
+graph alone nodes=6
+%0 = input x : [3]
+%1 = input y : [3]
+%2 = mul %0 %1 : [3]
+%3 = sum %2 axes=[0] : []
+%4 = fused %3 { t0 = mul a0 3.0 } : []
+%5 = broadcast %4 keep=[] : [3]
+output value %5
+> lower constants
+lowered constants nodes=4
+> pass fuse
+pass fuse changed=1 nodes=3
+> graph
+graph constants nodes=3
+%0 = const 1.0 : []
+%1 = const 2.0 : []
+%2 = fused { t0 = exp 1.0; t1 = add t0 2.0 } : []
+output value %2
+> run
+value []
+  4.7183
+> lower kept
+lowered kept nodes=1
+> pass fold
+pass fold changed=0 nodes=1
+> pass simplify
+pass simplify changed=0 nodes=1
+> pass layout
+pass layout changed=0 nodes=1
+> pass cse
+pass cse changed=0 nodes=1
+> pass dead
+pass dead changed=0 nodes=1
+> pass fuse
+pass fuse changed=0 nodes=1
+> graph
+graph kept nodes=1
+%0 = input x : [3]
+output value %0
+> lower fuses
+lowered fuses nodes=27
+> fill x 5 -1 1
+> fill y 6 -1 1
+> fill w 7 -1 1
+> run
+value []
+  9.9872
+> optimize
+round 1 fold=3 simplify=1 layout=0 cse=0 dead=4 nodes=24
+round 2 fold=0 simplify=0 layout=0 cse=0 dead=0 nodes=24
+fuse=5 nodes=12
+> graph
+graph fuses nodes=12
+%0 = input x : [3]
+%1 = input y : [2, 3]
+%2 = input w : [3, 3]
+%3 = fused %0 { t0 = mul a0 0.5; t1 = add t0 1.0 } : [3]
+%4 = fused %3 { t0 = exp a0; t1 = mul t0 a0 } : [3]
+%5 = matmul %1 %2 : [2, 3]
+%6 = sum %4 axes=[0] : []
+%7 = fused %1 { t0 = tanh a0; t1 = mul t0 t0; t2 = sub t1 a0 } : [2, 3]
+%8 = sum %7 axes=[0, 1] : []
+%9 = fused %5 { t0 = relu a0; t1 = mul t0 0.33333334; t2 = mul t1 t1 } : [2, 3]
+%10 = sum %9 axes=[0, 1] : []
+%11 = fused %6 %8 %10 { t0 = add a0 a1; t1 = mul a2 2.0; t2 = add t0 t1 } : []
+output value %11
+> run
+value []
+  9.9872
+> lower moves
+lowered moves nodes=19
+> fill x 5 -1 1
+> fill y 6 -1 1
+> run
+value [3, 2]
+  -0.4375 -0.8828
+  1.6172 3.9219
+  0.6250 3.7188
+> optimize
+round 1 fold=0 simplify=0 layout=6 cse=1 dead=3 nodes=14
+round 2 fold=0 simplify=0 layout=3 cse=0 dead=0 nodes=12
+round 3 fold=0 simplify=0 layout=0 cse=0 dead=0 nodes=12
+fuse=1 nodes=9
+> graph
+graph moves nodes=9
+%0 = input x : [2, 3, 1]
+%1 = input y : [2, 3]
+%2 = reshape %0 : [1, 2, 3]
+%3 = pick %2 axis=0 at=0 : [2, 3]
+%4 = reshape %0 : [2, 1, 3]
+%5 = pick %4 axis=1 at=0 : [2, 3]
+%6 = pick %0 axis=2 at=0 : [2, 3]
+%7 = fused %6 %3 %1 %5 { t0 = add a0 a1; t1 = add t0 a2; t2 = add t1 a3; t3 = add t2 a2 } : [2, 3]
+%8 = permute %7 order=[1, 0] : [3, 2]
+output value %8
+> run
+value [3, 2]
+  -0.4375 -0.8828
+  1.6172 3.9219
+  0.6250 3.7188
+> lower groups
+lowered groups nodes=20
+> fill x 5 -1 1
+> fill y 6 -1 1
+> run
+value [2, 3]
+  -4.0547 5.3750 2.1953
+  -2.3203 5.7031 4.7266
+> optimize
+round 1 fold=0 simplify=1 layout=4 cse=0 dead=3 nodes=18
+round 2 fold=0 simplify=0 layout=0 cse=0 dead=0 nodes=18
+fuse=2 nodes=14
+> graph
+graph groups nodes=14
+%0 = input x : [2, 3, 1]
+%1 = input y : [3]
+%2 = broadcast %1 keep=[2] : [2, 4, 3]
+%3 = pick %2 axis=1 at=1 : [2, 3]
+%4 = fused %0 { t0 = mul a0 4.0 } : [2, 3, 1]
+%5 = reshape %4 : [2, 3]
+%6 = broadcast %0 keep=[0, 2, 3] : [2, 1, 3, 1, 4]
+%7 = max_over %6 axes=[0, 4] : [1, 3, 1]
+%8 = pick %7 axis=0 at=0 : [3, 1]
+%9 = pick %8 axis=1 at=0 : [3]
+%10 = broadcast %9 keep=[1] : [2, 3]
+%11 = reshape %0 : [2, 3]
+%12 = pick %0 axis=2 at=0 : [2, 3]
+%13 = fused %3 %5 %10 %11 %12 { t0 = add a0 a1; t1 = add t0 a2; t2 = add t1 a3; t3 = add t2 a4 } : [2, 3]
+output value %13
+> run
+value [2, 3]
+  -4.0547 5.3750 2.1953
+  -2.3203 5.7031 4.7266
+> lower products
+lowered products nodes=20
+> fill x 5 -1 1
+> fill y 6 -1 1
+> fill z 7 -1 1
+> run
+value []
+  9.9066
+> optimize
+round 1 fold=0 simplify=0 layout=5 cse=2 dead=3 nodes=15
+round 2 fold=0 simplify=0 layout=1 cse=0 dead=0 nodes=14
+round 3 fold=0 simplify=0 layout=0 cse=0 dead=0 nodes=14
+fuse=1 nodes=12
+> graph
+graph products nodes=12
+%0 = input x : [2, 3]
+%1 = input y : [2, 3, 4]
+%2 = input z : [2, 3, 4]
+%3 = matmul %0' %0 : [3, 3]
+%4 = matmul %1' %2 : [2, 4, 4]
+%5 = matmul %1' %1 : [2, 4, 4]
+%6 = matmul %1 %2' : [2, 3, 3]
+%7 = sum %3 axes=[0, 1] : []
+%8 = sum %4 axes=[0, 1, 2] : []
+%9 = sum %5 axes=[0, 1, 2] : []
+%10 = sum %6 axes=[0, 1, 2] : []
+%11 = fused %7 %8 %9 %10 { t0 = add a0 a1; t1 = add t0 a2; t2 = add t1 a3 } : []
+output value %11
+> run
+value []
+  9.9066
+> lower spreads
+lowered spreads nodes=14
+> fill x 5 -1 1
+> set y 2
+> run
+value []
+  16.4609
+> optimize
+round 1 fold=0 simplify=1 layout=0 cse=0 dead=1 nodes=14
+round 2 fold=0 simplify=0 layout=0 cse=0 dead=0 nodes=14
+fuse=1 nodes=12
+> graph
+graph spreads nodes=12
+%0 = input x : [3]
+%1 = input y : []
+%2 = broadcast %1 keep=[] : [3, 4]
+%3 = sum %2 axes=[0] : [4]
+%4 = pick %3 axis=0 at=0 : []
+%5 = broadcast %4 keep=[] : [3]
+%6 = fused %0 %5 { t0 = mul a0 8.0; t1 = mul t0 a1 } : [3]
+%7 = sum %6 axes=[0] : []
+%8 = broadcast %0 keep=[1] : [2, 3]
+%9 = sum %8 axes=[1] : [2]
+%10 = pick %9 axis=0 at=0 : []
+%11 = add %7 %10 : []
+output value %11
+> run
+value []
+  16.4609
+> lower units
+lowered units nodes=23
+> fill x 5 -1 1
+> fill y 6 -1 1
+> run
+value [3]
+  2.8750 2.0391 0.7109
+> optimize
+round 1 fold=0 simplify=8 layout=0 cse=0 dead=4 nodes=13
+round 2 fold=0 simplify=0 layout=0 cse=0 dead=0 nodes=13
+fuse=1 nodes=3
+> graph
+graph units nodes=3
+%0 = input x : [3]
+%1 = input y : [3]
+%2 = fused %1 %0 { t0 = sub a0 a1; t1 = add a1 t0; t2 = add t1 a1; t3 = relu a0; t4 = add t2 t3; t5 = abs a1; t6 = add t4 t5; t7 = abs a0; t8 = add t6 t7; t9 = add t8 a1; t10 = add t9 a0 } : [3]
+output value %2
+> run
+value [3]
+  2.8750 2.0391 0.7109

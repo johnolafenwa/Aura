@@ -1,0 +1,117 @@
+# Expressions after their names and types are known. Every operator says what
+# it works on, and conversions between number types are written out as calls.
+from columns import Cell
+from columns import Type
+from syntax import Operator
+from syntax import Relation
+
+
+public enum Function:
+    Year
+    Month
+    Day
+    Weekday
+    MonthStart
+    Length
+    Lower
+    Upper
+    Substr
+    Contains
+    StartsWith
+    EndsWith
+    Replace
+    ToText
+    ToInt
+    ToDec
+    ToFloat
+    Negate
+    Abs
+    Sqrt
+    Least
+    Greatest
+
+
+public class Typed:
+    """An expression and the type of its values."""
+    public type: Type
+    public form: Form
+
+
+public enum Form:
+    Constant(cell: Cell)
+    # The position of a column in the table.
+    Column(position: int64)
+    Not(operand: indirect Typed)
+    And(sides: indirect Sides)
+    Or(sides: indirect Sides)
+    Arithmetic(operator: Operator, sides: indirect Sides)
+    Compare(relation: Relation, sides: indirect Sides)
+    Between(interval: indirect Bounds)
+    In(test: indirect Choices)
+    IsNull(operand: indirect Typed)
+    Function(function: Function, arguments: list[Typed])
+    If(choice: indirect Choice)
+    Coalesce(arguments: list[Typed])
+
+
+public class Sides:
+    public left: Typed
+    public right: Typed
+
+
+public class Bounds:
+    public operand: Typed
+    public low: Typed
+    public high: Typed
+
+
+public class Choices:
+    """`operand` in a list of values of its type."""
+    public operand: Typed
+    public values: list[Cell]
+
+
+public class Choice:
+    public condition: Typed
+    public first: Typed
+    public second: Typed
+
+
+public enum Summary:
+    """What an aggregate computes."""
+    Rows
+    Count
+    Distinct
+    Sum
+    Average
+    Least
+    Greatest
+    First
+    Last
+
+
+public class Aggregate:
+    public name: str
+    public summary: Summary
+    # Missing for `count()`.
+    public operand: Typed | None
+    public type: Type
+
+
+public enum Motion:
+    """What a window function computes."""
+    RowNumber
+    Rank
+    RunningSum
+    # `lag(e, n)` is a shift of `-n` rows and `lead(e, n)` one of `n`.
+    Shift
+    Total
+
+
+public class WindowColumn:
+    public name: str
+    public motion: Motion
+    # Missing for `row_number()` and `rank()`.
+    public operand: Typed | None
+    public shift: int64
+    public type: Type

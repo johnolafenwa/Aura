@@ -1,0 +1,115 @@
+# Follows a stream of events through steps that pass on one event at a time: read, parse,
+# keep some, join them into sessions, and sum up.
+import sys
+from iter import Generator
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Event:
+    time: int64
+    user: int64
+    kind: str
+    amount: int64
+
+
+copy class Session:
+    user: int64
+    start: int64
+    end: int64
+    spent: int64
+    events: int64
+
+
+def lines(count: int64) -> Generator[str]:
+    mut rng = Rng(state=199)
+    mut time = 0
+    for _ in range(count):
+        time += rng.next() % 3
+        kind = ["view", "click", "buy", "ping"][rng.next() % 4].clone()
+        yield f"{time} {rng.next() % 50} {kind} {rng.next() % 500}"
+
+
+def parsed(source: own Generator[str]) -> Generator[Event]:
+    for line in source:
+        match line.split(" "):
+            case [time, user, kind, amount]:
+                yield Event(
+                    time=to_int(time),
+                    user=to_int(user),
+                    kind=kind.clone(),
+                    amount=to_int(amount),
+                )
+            case _:
+                pass
+
+
+# A session ends when its user has been away for more than 60 seconds.
+def sessions(source: own Generator[Event]) -> Generator[Session]:
+    mut open: dict[int64, Session] = {}
+    for event in source:
+        if event.kind == "ping":
+            continue
+        spent = event.amount if event.kind == "buy" else 0
+        fresh = Session(
+            user=event.user,
+            start=event.time,
+            end=event.time,
+            spent=spent,
+            events=1,
+        )
+        match open.get(event.user):
+            case Lookup.Found(session):
+                if event.time - session.end > 60:
+                    yield session
+                    open[event.user] = fresh
+                else:
+                    open[event.user] = Session(
+                        user=session.user,
+                        start=session.start,
+                        end=event.time,
+                        spent=session.spent + spent,
+                        events=session.events + 1,
+                    )
+            case Lookup.Missing:
+                open[event.user] = fresh
+    for session in open.values():
+        yield session
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut kept = 0
+    mut spent = 0
+    mut longest = 0
+    mut checksum = 0
+    stream = sessions(parsed(lines(count)))
+    for score in stream.filter(lambda s: s.events > 1).map(
+        lambda s: (s.spent, s.end - s.start, s.user)
+    ):
+        kept += 1
+        spent += score[0]
+        longest = max(longest, score[1])
+        checksum = (checksum * 31 + score[0] + score[1] * 7 + score[2]) % 1000000007
+    squares = lines(count).take(count // 2).map(lambda line: line.len()).fold(
+        0,
+        lambda sum, length: sum + length * length,
+    )
+    print(
+        f"event_stream count={count} sessions={kept} spent={spent} longest={longest} checksum={checksum} squares={squares}"
+    )

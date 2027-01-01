@@ -1,0 +1,134 @@
+# Link a bytecode image. Keep the byte stream for transport between the
+# compiler and loader. Decoded procedure addresses are instruction indices.
+import encoding
+import opcodes
+from opcodes import Op
+from symbols import Directory
+from syntax import Type
+
+
+public class Object:
+    public data: list[uint8]
+    public parameters: int64
+    public variables: int64
+    public capacity: int64
+    public output: Type
+
+
+public class Compiled:
+    public directory: Directory
+    public executable: Executable
+    public declarations: int64
+
+
+public class Operation:
+    public op: Op
+    public operand: int64
+
+
+public class Routine:
+    public instructions: list[Operation]
+    public parameters: int64
+    public variables: int64
+    public capacity: int64
+    public output: Type
+
+
+public class Executable:
+    public routines: list[Routine]
+
+
+def header(object: Object, directory: Directory, index: int64) -> Result[None, str]:
+    if object.parameters != directory.signatures[index].parameters.len():
+        return Result.Err("arity")
+    if object.output != directory.signatures[index].output:
+        return Result.Err("type")
+    if object.variables < object.parameters:
+        return Result.Err("layout")
+    if object.capacity < 1:
+        return Result.Err("stack")
+    if object.data.is_empty():
+        return Result.Err("empty")
+    return Result.Ok(None)
+
+
+class Relocation:
+    origin: int64
+    address: int64
+
+
+class Decoder:
+    instructions: list[Operation]
+    starts: dict[int64, int64]
+    branches: list[Relocation]
+
+    def define(mut self, address: int64):
+        self.starts[address] = len(self.instructions)
+
+    def instruction(
+        mut self,
+        op: Op,
+        operand: int64,
+        variables: int64,
+        count: int64,
+    ) -> Result[None, str]:
+        if op == Op.Read or op == Op.Write:
+            if operand < 0 or operand >= variables:
+                return Result.Err("slot")
+        if op == Op.Call:
+            if operand < 0 or operand >= count:
+                return Result.Err("callee")
+        if opcodes.has_target(op):
+            position = len(self.instructions)
+            self.branches.append(Relocation(origin=position, address=operand))
+        self.instructions.append(Operation(op=op, operand=operand))
+        return Result.Ok(None)
+
+    def decode(mut self, object: Object, count: int64) -> Result[None, str]:
+        mut address = 0
+        while address < len(object.data):
+            invariant 0 <= address and address <= len(object.data)
+            decreases len(object.data) - address
+            self.define(address)
+            decoded = try encoding.read(object.data, address)
+            if decoded.next_pc <= address or decoded.next_pc > len(object.data):
+                return Result.Err("truncated")
+            try self.instruction(decoded.op, decoded.value, object.variables, count)
+            address = decoded.next_pc
+        return Result.Ok(None)
+
+    def relocate(mut self) -> Result[None, str]:
+        """A jump into the middle of a long operand is invalid."""
+        for branch in self.branches:
+            match self.starts.get(branch.address):
+                case Lookup.Found(index):
+                    self.instructions[branch.origin].operand = index
+                case Lookup.Missing:
+                    return Result.Err("address")
+        return Result.Ok(None)
+
+
+def load_routine(object: Object, count: int64) -> Result[Routine, str]:
+    mut decoder = Decoder(instructions=[], starts={}, branches=[])
+    try decoder.decode(object, count)
+    try decoder.relocate()
+    return Result.Ok(
+        Routine(
+            instructions=decoder.instructions,
+            parameters=object.parameters,
+            variables=object.variables,
+            capacity=object.capacity,
+            output=object.output,
+        )
+    )
+
+
+public def link(
+    object: Object,
+    directory: Directory,
+    index: int64,
+) -> Result[Routine, str]:
+    if index < 0 or index >= directory.signatures.len():
+        return Result.Err("link")
+    try header(object, directory, index)
+    return load_routine(object, directory.signatures.len())

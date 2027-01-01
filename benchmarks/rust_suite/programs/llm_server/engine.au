@@ -1,0 +1,398 @@
+# Runs many requests at once. Each step takes a few tokens of every running request
+# through the model together, and requests come and go between the steps,
+# SPEC.md section 10.
+import pages
+import sampler
+from config import Config
+from fairness import Work
+from fairness import new_work
+from faults import Fault
+from jobs import Job
+from jobs import Made
+from jobs import Order
+from jobs import new_job
+from monitor import Load
+from monitor import Stats
+from monitor import new_stats
+from pages import FIRST_HASH
+from pages import PAGE_TOKENS
+from pages import Pool
+from tokenizer import Tokenizer
+from transformer import Run
+from transformer import forward
+from weights import Weights
+
+
+public copy class Settings:
+    public pages: int64
+    # The most requests that run at once.
+    public batch: int64
+    # The most tokens of one step.
+    public tokens: int64
+    # The most requests that wait, in all and of one user.
+    public waiting: int64
+    public user_waiting: int64
+
+    public def fits(self, config: Config) -> bool:
+        """Whether a server can run with these. The pages must hold the
+        longest request, so that at least one can always go on."""
+        if self.pages < 1 or self.pages > 1000000 or self.batch < 1:
+            return false
+        if self.waiting < 1 or self.user_waiting < 1 or self.tokens < self.batch:
+            return false
+        return self.pages * PAGE_TOKENS >= config.context
+
+
+public enum Entry:
+    """What happens to a request that arrives."""
+    Accepted
+    QueueFull
+    UserQueueFull
+
+
+impl Eq for Entry
+
+
+# What the cache has for the start of a request.
+class Start:
+    pages: list[int64]
+    hash: uint64
+
+
+public class Engine:
+    public weights: Weights
+    public tokenizer: Tokenizer
+    settings: Settings
+    pool: Pool
+    jobs: dict[int64, Job]
+    # The numbers of the requests that wait, the oldest first.
+    waiting: list[int64]
+    # The numbers of the running ones in the order in which they started.
+    running: list[int64]
+    work: Work
+    public stats: Stats
+
+    public def has_work(self) -> bool:
+        return len(self.waiting) + len(self.running) > 0
+
+    public def load(self) -> Load:
+        return Load(
+            running=len(self.running),
+            waiting=len(self.waiting),
+            used=self.pool.used_count(),
+            cached=self.pool.cached_count(),
+            free=self.pool.free_count(),
+        )
+
+    public def running_numbers(self) -> list[int64]:
+        return self.running.copy()
+
+    public def waiting_numbers(self) -> list[int64]:
+        return self.waiting.copy()
+
+    public def work_counts(self) -> list[(str, int64)]:
+        """The count of work of each user, by name."""
+        return [(user.clone(), self.work.count(user)) for user in self.work.users()]
+
+    public def restart(mut self, settings: Settings) -> Result[None, Fault]:
+        """Drops all requests and starts again with an empty cache."""
+        if not settings.fits(self.weights.config) or settings.pages < 1:
+            return Result.Err(Fault.Settings)
+        self.settings = settings
+        self.pool = pages.new_pool(self.weights.config, settings.pages)
+        self.jobs = {}
+        self.waiting = []
+        self.running = []
+        self.work = new_work()
+        self.stats = new_stats()
+        return Result.Ok(None)
+
+    # Coming and going.
+
+    public def submit(mut self, number: int64, order: Order, now: int64) -> Entry:
+        """Lets a request wait, if there is room. Numbers only go up."""
+        requires order.seed >= 0
+        if len(self.waiting) >= self.settings.waiting:
+            return Entry.QueueFull
+        mut same_user = 0
+        for other in self.waiting:
+            if self.jobs[other].user == order.user:
+                same_user += 1
+        if same_user >= self.settings.user_waiting:
+            return Entry.UserQueueFull
+        busy = self.busy_users()
+        self.work.arrive(order.user, busy)
+        self.jobs[number] = new_job(number, order, now)
+        self.waiting.append(number)
+        return Entry.Accepted
+
+    def busy_users(self) -> list[str]:
+        mut users: list[str] = []
+        for number in self.waiting + self.running:
+            users.append(self.jobs[number].user.clone())
+        return users
+
+    public def cancel(mut self, number: int64) -> bool:
+        """Drops a request. False if it does not wait or run."""
+        if number not in self.jobs:
+            return false
+        self.leave(number)
+        self.stats.answered(499)
+        return true
+
+    def leave(mut self, number: int64):
+        """Removes every trace of a request."""
+        self.release(number)
+        self.waiting = [other for other in self.waiting if other != number]
+        self.running = [other for other in self.running if other != number]
+        _ = self.jobs.remove(number)
+
+    def release(mut self, number: int64):
+        """Lets go of a request's pages, the last one first. Then the start of
+        a text is forgotten after what follows it."""
+        held = self.jobs[number].give_up_pages()
+        for page in reversed(held):
+            self.pool.let_go(page)
+
+    # One step.
+
+    public def step(mut self, now: int64) -> list[Made]:
+        """Takes the running requests a little further. The result has what
+        each new token brought, in the order of the requests."""
+        if not self.has_work():
+            return []
+        self.stats.steps += 1
+        if not self.grow():
+            self.admit()
+        counts = self.plan()
+        batch = self.make_batch(counts)
+        scores = forward(self.weights, self.pool, batch)
+        self.stats.step_tokens.add(sum(counts))
+        return self.finish(counts, scores, now)
+
+    def grow(mut self) -> bool:
+        """Gives each running request the page that its newest token needs.
+        Returns whether a request had to stop to make room."""
+        mut has_stopped = false
+        mut i = 0
+        while i < len(self.running):
+            invariant i >= 0
+            number = self.running[i]
+            if self.lacks_page(number):
+                while self.pool.free_count() + self.pool.cached_count() == 0 and len(
+                    self.running
+                ) > i:
+                    self.stop_last()
+                    has_stopped = true
+                if len(self.running) <= i:
+                    break
+                self.give_page(number)
+            i += 1
+        return has_stopped
+
+    def lacks_page(self, number: int64) -> bool:
+        view job = self.jobs[number]
+        return len(job.pages) * PAGE_TOKENS < len(job.tokens)
+
+    def give_page(mut self, number: int64):
+        match self.pool.take():
+            case int64 as page:
+                self.jobs[number].pages.append(page)
+            case None:
+                pass
+
+    def stop_last(mut self):
+        """Puts the request that started last back in the line."""
+        if self.running.is_empty():
+            return
+        number = self.running.pop()
+        self.release(number)
+        mut place = 0
+        while place < len(self.waiting) and self.waiting[place] < number:
+            invariant place >= 0
+            decreases len(self.waiting) - place
+            place += 1
+        self.waiting.insert(place, number)
+        self.stats.stopped += 1
+
+    def admit(mut self):
+        """Starts waiting requests while there is room."""
+        while len(self.running) < self.settings.batch and not self.waiting.is_empty():
+            number = self.next_waiting()
+            start = self.find_start(self.jobs[number])
+            wanted = pages.pages_for(len(self.jobs[number].tokens)) - len(start.pages)
+            if wanted > self.spare_pages(start.pages):
+                return
+            self.start_job(number, start, wanted)
+
+    def next_waiting(self) -> int64:
+        """The oldest request of the user who got the least work so far."""
+        requires len(self.waiting) > 0
+        mut chosen = self.waiting[0]
+        mut least = self.work.count(self.jobs[chosen].user)
+        for number in self.waiting:
+            count = self.work.count(self.jobs[number].user)
+            if count < least:
+                chosen = number
+                least = count
+        return chosen
+
+    def find_start(self, job: Job) -> Start:
+        """The pages in the cache that hold the start of a request. The last
+        token is always worked out again, because its scores are needed."""
+        mut found: list[int64] = []
+        mut hash = FIRST_HASH
+        for index in range((len(job.tokens) - 1) // PAGE_TOKENS):
+            tokens = job.page_tokens(index)
+            next = pages.next_hash(hash, tokens)
+            page = self.pool.find(next, tokens)
+            if page < 0:
+                break
+            found.append(page)
+            hash = next
+        return Start(pages=found, hash=hash)
+
+    def spare_pages(self, wanted: list[int64]) -> int64:
+        """How many pages can be taken without those that were just found."""
+        mut spare = self.pool.free_count() + self.pool.cached_count()
+        for page in wanted:
+            if not self.pool.is_held(page):
+                spare -= 1
+        return spare
+
+    def start_job(mut self, number: int64, start: Start, wanted: int64):
+        """Moves a request into the batch with all the pages it needs."""
+        for page in start.pages:
+            self.pool.hold(page)
+            self.jobs[number].pages.append(page)
+        for _ in range(wanted):
+            self.give_page(number)
+        self.waiting = [other for other in self.waiting if other != number]
+        self.running.append(number)
+        view mut job = self.jobs[number]
+        job.full = len(start.pages)
+        job.hash = start.hash
+        job.done = len(start.pages) * PAGE_TOKENS
+        if not job.was_admitted:
+            job.was_admitted = true
+            job.cached = job.done
+            self.stats.prompt_tokens += job.prompt_length
+            self.stats.cached_tokens += job.done
+            self.stats.add_user_tokens(job.user, job.prompt_length)
+            self.work.add(job.user, job.prompt_length - job.done)
+
+    def plan(self) -> list[int64]:
+        """How many tokens each running request gets in this step. Those that
+        wait for one token come first, so that long prompts do not hold up
+        the answers of others."""
+        ensures len(result) == len(self.running)
+        size = len(self.running)
+        mut budget = self.settings.tokens
+        mut counts: list[int64] = []
+        for i in range(size):
+            invariant len(counts) == i and size == len(self.running)
+            if self.jobs[self.running[i]].left() == 1:
+                counts.append(1)
+                budget -= 1
+            else:
+                counts.append(0)
+        for i in range(size):
+            invariant len(counts) == size and size == len(self.running)
+            left = self.jobs[self.running[i]].left()
+            if left > 1:
+                count = max(0, min(left, budget))
+                counts[i] = count
+                budget -= count
+        return counts
+
+    def make_batch(self, counts: list[int64]) -> list[Run]:
+        mut batch: list[Run] = []
+        for i, number in enumerate(self.running):
+            if counts[i] > 0:
+                view job = self.jobs[number]
+                end = job.done + counts[i]
+                batch.append(
+                    Run(
+                        pages=job.pages.copy(),
+                        start=job.done,
+                        tokens=job.tokens[job.done:end],
+                        is_last=end == len(job.tokens),
+                    )
+                )
+        return batch
+
+    def finish(
+        mut self,
+        counts: list[int64],
+        scores: Array[float32],
+        now: int64,
+    ) -> list[Made]:
+        """Notes what was worked out and chooses the new tokens."""
+        mut found: list[Made] = []
+        mut row = 0
+        for i, number in enumerate(self.running.copy()):
+            if counts[i] == 0:
+                continue
+            self.jobs[number].done += counts[i]
+            self.enter_pages(number)
+            if self.jobs[number].left() > 0:
+                continue
+            made = self.add_token(number, sampler.rounded(scores, row), now)
+            row += 1
+            if made.reason is not None:
+                self.leave(number)
+                self.stats.answered(200)
+            found.append(made)
+        return found
+
+    def enter_pages(mut self, number: int64):
+        """Lets other requests find the pages that this step filled."""
+        while self.jobs[number].full < self.jobs[number].done // PAGE_TOKENS:
+            view mut job = self.jobs[number]
+            page = job.pages[job.full]
+            tokens = job.fill_page()
+            self.pool.enter(page, job.hash, tokens)
+
+    def add_token(
+        mut self,
+        number: int64,
+        scores: own list[float64],
+        now: int64,
+    ) -> Made:
+        view mut job = self.jobs[number]
+        mut token = 0
+        if not scores.is_empty():
+            token = job.add_token(scores)
+        self.stats.generated_tokens += 1
+        self.stats.add_user_tokens(job.user, 1)
+        self.work.add(job.user, 2)
+        data = self.tokenizer.bytes_of(max(0, token))
+        made = job.add_text(data, token == self.tokenizer.end())
+        if made.is_first:
+            self.stats.first_tokens.add(now - job.arrived)
+        return made
+
+
+public def new_engine(
+    weights: own Weights,
+    tokenizer: own Tokenizer,
+    settings: Settings,
+) -> Result[Engine, Fault]:
+    if not settings.fits(weights.config) or settings.pages < 1:
+        return Result.Err(Fault.Settings)
+    if tokenizer.size() != weights.config.vocab:
+        return Result.Err(Fault.Vocab)
+    pool = pages.new_pool(weights.config, settings.pages)
+    return Result.Ok(
+        Engine(
+            weights=weights,
+            tokenizer=tokenizer,
+            settings=settings,
+            pool=pool,
+            jobs={},
+            waiting=[],
+            running=[],
+            work=new_work(),
+            stats=new_stats(),
+        )
+    )

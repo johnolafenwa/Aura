@@ -1,0 +1,273 @@
+# Bytecode values are stable across compilations. Short constants and
+# frequently used slots fit into a single byte. Larger operands follow
+# their opcode in little-endian order.
+from intrinsics import Builtin
+from syntax import Binary
+from syntax import Type
+from syntax import Unary
+
+
+public enum Op:
+    Constant
+    Read
+    Write
+    Negate
+    Invert
+    Identity
+    Add
+    Sub
+    Mul
+    Div
+    Rem
+    Equal
+    NotEqual
+    Less
+    Greater
+    AtMost
+    AtLeast
+    And
+    Or
+    Jump
+    TrueJump
+    FalseJump
+    EqualJump
+    NotEqualJump
+    LessJump
+    GreaterJump
+    AtMostJump
+    AtLeastJump
+    Call
+    Abs
+    Min
+    Max
+    Clamp
+    Sign
+    Gcd
+    Pow
+    Even
+    Number
+    PrintInteger
+    PrintBoolean
+    Assert
+    Return
+
+
+public def prefix(op: Unary) -> Op:
+    return match op:
+        case Unary.Negate: Op.Negate
+        case Unary.Positive: Op.Identity
+        case Unary.Invert: Op.Invert
+
+
+public def infix(op: Binary) -> Op:
+    return match op:
+        case Binary.Plus: Op.Add
+        case Binary.Minus: Op.Sub
+        case Binary.Times: Op.Mul
+        case Binary.Divide: Op.Div
+        case Binary.Remainder: Op.Rem
+        case Binary.Same: Op.Equal
+        case Binary.Different: Op.NotEqual
+        case Binary.Less: Op.Less
+        case Binary.Greater: Op.Greater
+        case Binary.AtMost: Op.AtMost
+        case Binary.AtLeast: Op.AtLeast
+        case Binary.Both: Op.And
+        case Binary.Either: Op.Or
+
+
+public def primitive(op: Builtin) -> Op:
+    return match op:
+        case Builtin.Abs: Op.Abs
+        case Builtin.Min: Op.Min
+        case Builtin.Max: Op.Max
+        case Builtin.Clamp: Op.Clamp
+        case Builtin.Sign: Op.Sign
+        case Builtin.Gcd: Op.Gcd
+        case Builtin.Pow: Op.Pow
+        case Builtin.Even: Op.Even
+        case Builtin.Number: Op.Number
+
+
+public def comparison(op: Binary) -> Result[Op, str]:
+    match op:
+        case Binary.Same:
+            return Result.Ok(Op.EqualJump)
+        case Binary.Different:
+            return Result.Ok(Op.NotEqualJump)
+        case Binary.Less:
+            return Result.Ok(Op.LessJump)
+        case Binary.Greater:
+            return Result.Ok(Op.GreaterJump)
+        case Binary.AtMost:
+            return Result.Ok(Op.AtMostJump)
+        case Binary.AtLeast:
+            return Result.Ok(Op.AtLeastJump)
+        case _:
+            return Result.Err("comparison")
+
+
+public def printing(kind: Type) -> Op:
+    return match kind:
+        case Type.Integer: Op.PrintInteger
+        case Type.Boolean: Op.PrintBoolean
+
+
+public def has_target(op: Op) -> bool:
+    match op:
+        case Op.Jump:
+            return true
+        case Op.TrueJump:
+            return true
+        case Op.FalseJump:
+            return true
+        case Op.EqualJump:
+            return true
+        case Op.NotEqualJump:
+            return true
+        case Op.LessJump:
+            return true
+        case Op.GreaterJump:
+            return true
+        case Op.AtMostJump:
+            return true
+        case Op.AtLeastJump:
+            return true
+        case _:
+            return false
+
+
+public def tag(op: Op) -> uint8:
+    return match op:
+        case Op.Constant: 1
+        case Op.Read: 2
+        case Op.Write: 3
+        case Op.Negate: 4
+        case Op.Invert: 5
+        case Op.Identity: 6
+        case Op.Add: 7
+        case Op.Sub: 8
+        case Op.Mul: 9
+        case Op.Div: 10
+        case Op.Rem: 11
+        case Op.Equal: 12
+        case Op.NotEqual: 13
+        case Op.Less: 14
+        case Op.Greater: 15
+        case Op.AtMost: 16
+        case Op.AtLeast: 17
+        case Op.And: 18
+        case Op.Or: 19
+        case Op.Jump: 20
+        case Op.TrueJump: 21
+        case Op.FalseJump: 22
+        case Op.EqualJump: 23
+        case Op.NotEqualJump: 24
+        case Op.LessJump: 25
+        case Op.GreaterJump: 26
+        case Op.AtMostJump: 27
+        case Op.AtLeastJump: 28
+        case Op.Call: 29
+        case Op.Abs: 30
+        case Op.Min: 31
+        case Op.Max: 32
+        case Op.Clamp: 33
+        case Op.Sign: 34
+        case Op.Gcd: 35
+        case Op.Pow: 36
+        case Op.Even: 37
+        case Op.Number: 38
+        case Op.PrintInteger: 39
+        case Op.PrintBoolean: 40
+        case Op.Assert: 41
+        case Op.Return: 42
+
+
+public def decode(byte: uint8) -> Result[Op, str]:
+    match byte:
+        case 1:
+            return Result.Ok(Op.Constant)
+        case 2:
+            return Result.Ok(Op.Read)
+        case 3:
+            return Result.Ok(Op.Write)
+        case 4:
+            return Result.Ok(Op.Negate)
+        case 5:
+            return Result.Ok(Op.Invert)
+        case 6:
+            return Result.Ok(Op.Identity)
+        case 7:
+            return Result.Ok(Op.Add)
+        case 8:
+            return Result.Ok(Op.Sub)
+        case 9:
+            return Result.Ok(Op.Mul)
+        case 10:
+            return Result.Ok(Op.Div)
+        case 11:
+            return Result.Ok(Op.Rem)
+        case 12:
+            return Result.Ok(Op.Equal)
+        case 13:
+            return Result.Ok(Op.NotEqual)
+        case 14:
+            return Result.Ok(Op.Less)
+        case 15:
+            return Result.Ok(Op.Greater)
+        case 16:
+            return Result.Ok(Op.AtMost)
+        case 17:
+            return Result.Ok(Op.AtLeast)
+        case 18:
+            return Result.Ok(Op.And)
+        case 19:
+            return Result.Ok(Op.Or)
+        case 20:
+            return Result.Ok(Op.Jump)
+        case 21:
+            return Result.Ok(Op.TrueJump)
+        case 22:
+            return Result.Ok(Op.FalseJump)
+        case 23:
+            return Result.Ok(Op.EqualJump)
+        case 24:
+            return Result.Ok(Op.NotEqualJump)
+        case 25:
+            return Result.Ok(Op.LessJump)
+        case 26:
+            return Result.Ok(Op.GreaterJump)
+        case 27:
+            return Result.Ok(Op.AtMostJump)
+        case 28:
+            return Result.Ok(Op.AtLeastJump)
+        case 29:
+            return Result.Ok(Op.Call)
+        case 30:
+            return Result.Ok(Op.Abs)
+        case 31:
+            return Result.Ok(Op.Min)
+        case 32:
+            return Result.Ok(Op.Max)
+        case 33:
+            return Result.Ok(Op.Clamp)
+        case 34:
+            return Result.Ok(Op.Sign)
+        case 35:
+            return Result.Ok(Op.Gcd)
+        case 36:
+            return Result.Ok(Op.Pow)
+        case 37:
+            return Result.Ok(Op.Even)
+        case 38:
+            return Result.Ok(Op.Number)
+        case 39:
+            return Result.Ok(Op.PrintInteger)
+        case 40:
+            return Result.Ok(Op.PrintBoolean)
+        case 41:
+            return Result.Ok(Op.Assert)
+        case 42:
+            return Result.Ok(Op.Return)
+        case _:
+            return Result.Err("opcode")

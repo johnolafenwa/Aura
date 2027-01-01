@@ -1,0 +1,381 @@
+# Renders a Markdown document to HTML, giving the same bytes as pulldown-cmark.
+import sys
+
+NEWLINE: uint8 = 10
+STAR: uint8 = 42
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+# The document
+
+
+def words(rng: mut Rng, count: int64) -> str:
+    plain = [
+        "the",
+        "build",
+        "reads",
+        "every",
+        "module",
+        "once",
+        "and",
+        "keeps",
+        "its",
+        "types",
+        "in",
+        "memory",
+    ]
+    mut parts: list[str] = []
+    for _ in range(count):
+        r = rng.next()
+        view word = plain[r % 12]
+        style = r // 12 % 16
+        if style == 0:
+            parts.append(f"**{word} *very* much**")
+        elif style == 1:
+            parts.append(f"*{word} it*")
+        elif style == 2:
+            parts.append(f"`{word}<T> && x`")
+        elif style == 3:
+            parts.append(f"[{word} **page**](https://example.com/{word}?a={r % 9}&b=2)")
+        elif style == 4:
+            parts.append(f"{word} < {r % 100} & up")
+        elif style == 5:
+            parts.append(f"\\*{word}\\*")
+        else:
+            parts.append(word.clone())
+    return " ".join(parts)
+
+
+def generate(rng: mut Rng, blocks: int64) -> str:
+    mut lines: list[str] = []
+    for block in range(blocks):
+        r = rng.next()
+        size = r // 8 % 4
+        match r % 8:
+            case 0:
+                lines.append(f"{"#".repeat(size + 1)} {words(rng, 4)}")
+            case 1:
+                for _ in range(size + 2):
+                    lines.append(f"- {words(rng, 5)}")
+                    if rng.next() % 3 == 0:
+                        lines.append(f"  - {words(rng, 3)}")
+                        lines.append(f"  - {words(rng, 3)}")
+            case 2:
+                for number in range(size + 2):
+                    lines.append(f"{number + 1}. {words(rng, 5)}")
+            case 3:
+                lines.append("```rust")
+                for number in range(size + 2):
+                    lines.append(
+                        f"let x{number} = if a < b && c {{ \"yes\" }} else {{ 'n' }};"
+                    )
+                lines.append("```")
+            case 4:
+                lines.append("| name | count |")
+                lines.append("|------|------:|")
+                for _ in range(size + 2):
+                    lines.append(f"| {words(rng, 2)} | {rng.next() % 1000} |")
+            case 5:
+                lines.append(f"> {words(rng, 8)}")
+                lines.append(f"> {words(rng, 8)}")
+            case _:
+                for _ in range(size + 1):
+                    lines.append(words(rng, 10))
+        lines.append("")
+        if block % 40 == 39:
+            lines.append("---")
+            lines.append("")
+    return "\n".join(lines)
+
+
+# The renderer
+
+
+def write(out: mut list[uint8], text: str):
+    out.extend(text.to_bytes())
+
+
+def write_escaped(out: mut list[uint8], byte: uint8):
+    if byte == 38:
+        write(out, "&amp;")
+    elif byte == 60:
+        write(out, "&lt;")
+    elif byte == 62:
+        write(out, "&gt;")
+    else:
+        out.append(byte)
+
+
+# The position of the closing run of stars, or -1. A single star skips double ones.
+def find_stars(text: Span[uint8], start: int64, count: int64) -> int64:
+    mut at = start
+    while at < text.len():
+        if text[at] == 92 or text[at] == 96:
+            # Skip an escaped character, or a code span.
+            mut end = at + 1
+            if text[at] == 96:
+                while end < text.len() and text[end] != 96:
+                    end += 1
+            at = end + 1
+            continue
+        if text[at] == STAR:
+            mut run = 1
+            while at + run < text.len() and text[at + run] == STAR:
+                run += 1
+            if run == count:
+                return at
+            at += run
+            continue
+        at += 1
+    return -1
+
+
+def find_byte(text: Span[uint8], start: int64, wanted: uint8) -> int64:
+    for at in range(start, text.len()):
+        if text[at] == wanted:
+            return at
+    return -1
+
+
+def is_punctuation(byte: uint8) -> bool:
+    return (byte >= 33 and byte <= 47) or (byte >= 58 and byte <= 64) or (
+        byte >= 91 and byte <= 96
+    ) or (byte >= 123 and byte <= 126)
+
+
+def render_inline(out: mut list[uint8], text: Span[uint8]):
+    mut at = 0
+    while at < text.len():
+        byte = text[at]
+        if byte == 92 and at + 1 < text.len() and is_punctuation(text[at + 1]):
+            write_escaped(out, text[at + 1])
+            at += 2
+            continue
+        if byte == STAR:
+            count = 2 if at + 1 < text.len() and text[at + 1] == STAR else 1
+            end = find_stars(text, at + count, count)
+            if end >= 0:
+                write(out, "<strong>" if count == 2 else "<em>")
+                render_inline(out, text[at + count:end])
+                write(out, "</strong>" if count == 2 else "</em>")
+                at = end + count
+                continue
+        elif byte == 96:
+            end = find_byte(text, at + 1, 96)
+            if end >= 0:
+                write(out, "<code>")
+                for inner in text[at + 1:end]:
+                    write_escaped(out, inner)
+                write(out, "</code>")
+                at = end + 1
+                continue
+        elif byte == 91:
+            label = find_byte(text, at + 1, 93)
+            if label >= 0 and label + 1 < text.len() and text[label + 1] == 40:
+                end = find_byte(text, label + 2, 41)
+                if end >= 0:
+                    write(out, "<a href=\"")
+                    for inner in text[label + 2:end]:
+                        write_escaped(out, inner)
+                    write(out, "\">")
+                    render_inline(out, text[at + 1:label])
+                    write(out, "</a>")
+                    at = end + 1
+                    continue
+        write_escaped(out, byte)
+        at += 1
+
+
+# The width of a list marker such as "- " or "12. ", or 0.
+def marker_width(line: str) -> int64:
+    if line.starts_with("- "):
+        return 2
+    text = line.to_bytes()
+    mut digits = 0
+    while digits < text.len() and text[digits] >= 48 and text[digits] <= 57:
+        digits += 1
+    if digits > 0 and digits + 1 < text.len() and text[digits] == 46 and text[
+        digits + 1
+    ] == 32:
+        return digits + 2
+    return 0
+
+
+def starts_block(line: str) -> bool:
+    return (
+        line == "" or line.starts_with(
+            "#"
+        ) or line.starts_with("```") or line.starts_with(">") or line.starts_with(
+            "|"
+        ) or line == "---" or marker_width(line) > 0
+    )
+
+
+# Whether a list goes on after the blank lines at `at`.
+def list_goes_on(lines: list[str], at: int64, bullets: bool) -> bool:
+    mut next = at
+    while next < lines.len() and lines[next] == "":
+        next += 1
+    # One `and` chain would do, but 0.19.0 does not build it.
+    if next == lines.len() or marker_width(lines[next]) == 0:
+        return false
+    return lines[next].starts_with("- ") == bullets
+
+
+def render_list(out: mut list[uint8], lines: list[str], first: int64) -> int64:
+    bullets = lines[first].starts_with("- ")
+    mut items: list[list[str]] = []
+    # A blank line between two items makes the list loose, and its items get paragraphs.
+    mut loose = false
+    mut at = first
+    while at < lines.len():
+        if lines[at] == "":
+            if not list_goes_on(lines, at, bullets):
+                break
+            loose = true
+            at += 1
+            continue
+        width = marker_width(lines[at])
+        if width == 0 or lines[at].starts_with("- ") != bullets:
+            break
+        mut item = [lines[at][width:]]
+        at += 1
+        indent = " ".repeat(width)
+        while at < lines.len():
+            match own lines[at].strip_prefix(indent):
+                case str as inner:
+                    item.append(inner)
+                case None:
+                    break
+            at += 1
+        items.append(item)
+    write(out, "<ul>\n" if bullets else "<ol>\n")
+    for item in items:
+        write(out, "<li>\n" if loose else "<li>")
+        render_blocks(out, item, not loose)
+        write(out, "</li>\n")
+    write(out, "</ul>\n" if bullets else "</ol>\n")
+    return at
+
+
+def cells(row: str) -> list[str]:
+    inner = row.trim()
+    return [cell.trim() for cell in inner[1:-1].split("|")]
+
+
+def render_row(out: mut list[uint8], row: str, tag: str, right: list[bool]):
+    write(out, "<tr>")
+    for column, cell in enumerate(cells(row)):
+        if right[column]:
+            write(out, f"<{tag} style=\"text-align: right\">")
+        else:
+            write(out, f"<{tag}>")
+        render_inline(out, cell.to_bytes())
+        write(out, f"</{tag}>")
+    write(out, "</tr>")
+
+
+def render_table(out: mut list[uint8], lines: list[str], first: int64) -> int64:
+    right = [cell.ends_with(":") for cell in cells(lines[first + 1])]
+    write(out, "<table><thead>")
+    render_row(out, lines[first], "th", right)
+    write(out, "</thead><tbody>\n")
+    mut at = first + 2
+    while at < lines.len() and lines[at].starts_with("|"):
+        render_row(out, lines[at], "td", right)
+        out.append(NEWLINE)
+        at += 1
+    write(out, "</tbody></table>\n")
+    return at
+
+
+# Renders lines of blocks. Paragraphs in a tight list item get no <p>.
+def render_blocks(out: mut list[uint8], lines: list[str], tight: bool):
+    mut at = 0
+    while at < lines.len():
+        view line = lines[at]
+        if line == "":
+            at += 1
+        elif line.starts_with("#"):
+            mut level = 1
+            while line[level] == "#":
+                level += 1
+            write(out, f"<h{level}>")
+            render_inline(out, line[level + 1:].to_bytes())
+            write(out, f"</h{level}>\n")
+            at += 1
+        elif line.starts_with("```"):
+            write(out, f"<pre><code class=\"language-{line[3:]}\">")
+            at += 1
+            while at < lines.len() and lines[at] != "```":
+                for byte in lines[at].to_bytes():
+                    write_escaped(out, byte)
+                out.append(NEWLINE)
+                at += 1
+            write(out, "</code></pre>\n")
+            at += 1
+        elif line == "---":
+            write(out, "<hr />\n")
+            at += 1
+        elif line.starts_with(">"):
+            mut quoted: list[str] = []
+            while at < lines.len() and lines[at].starts_with(">"):
+                quoted.append(lines[at][1:].trim_start())
+                at += 1
+            write(out, "<blockquote>\n")
+            render_blocks(out, quoted, false)
+            write(out, "</blockquote>\n")
+        elif line.starts_with("|"):
+            at = render_table(out, lines, at)
+        elif marker_width(line) > 0:
+            if tight:
+                out.append(NEWLINE)
+            at = render_list(out, lines, at)
+        else:
+            mut paragraph = [line.clone()]
+            at += 1
+            while at < lines.len() and not starts_block(lines[at]):
+                paragraph.append(lines[at].trim_start())
+                at += 1
+            if not tight:
+                write(out, "<p>")
+            render_inline(out, "\n".join(paragraph).to_bytes())
+            if not tight:
+                write(out, "</p>\n")
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=109)
+    documents = [generate(rng, 200) for _ in range(10)]
+    mut read = 0
+    mut written = 0
+    mut checksum = 0
+    for turn in range(count):
+        view text = documents[turn % 10]
+        read += text.byte_len()
+        mut html: list[uint8] = []
+        render_blocks(html, text.split("\n"), false)
+        written += html.len()
+        if turn < 10:
+            for byte in html:
+                checksum = (checksum * 31 + (byte as int64)) % 1000000007
+    print(
+        f"markdown_html documents={count} read={read} written={written} checksum={checksum}"
+    )

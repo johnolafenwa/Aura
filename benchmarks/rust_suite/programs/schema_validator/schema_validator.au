@@ -1,0 +1,405 @@
+# Checks many JSON requests against a JSON Schema and lists what is wrong with each.
+#
+# The schema is read from JSON as well. Reading the requests and checking them is
+# timed as work.
+import json
+import regex
+import sys
+import time
+
+SCHEMA = """{
+  "type": "object",
+  "required": ["id", "model", "messages"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {"type": "string", "pattern": "^[a-z]+-[0-9]{3}$"},
+    "model": {"enum": ["small", "medium", "large"]},
+    "temperature": {"type": "number", "minimum": 0, "maximum": 2},
+    "max_tokens": {"type": ["integer", "null"], "minimum": 1},
+    "stop": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "maxItems": 4,
+      "uniqueItems": true
+    },
+    "messages": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/message"}}
+  },
+  "$defs": {
+    "message": {
+      "type": "object",
+      "required": ["role", "content"],
+      "properties": {
+        "role": {"enum": ["system", "user", "assistant", "tool"]},
+        "content": {
+          "anyOf": [
+            {"type": "string", "maxLength": 80},
+            {"type": "array", "items": {"$ref": "#/$defs/part"}}
+          ]
+        },
+        "name": {"type": "string", "maxLength": 12}
+      }
+    },
+    "part": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {"enum": ["text", "image"]},
+        "text": {"type": "string"},
+        "size": {"type": "integer", "minimum": 0}
+      }
+    }
+  }
+}"""
+WORDS = [
+    "please",
+    "write",
+    "a",
+    "short",
+    "note",
+    "about",
+    "the",
+    "café",
+    "and",
+    "its",
+    "menu",
+    "for",
+    "every",
+    "day",
+    "of",
+    "spring",
+]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # True once in `times`.
+    def rarely(mut self, times: int64) -> bool:
+        return self.next() % times == 0
+
+
+def make_text(count: int64, rng: mut Rng) -> str:
+    words = [WORDS[rng.next() % 16].clone() for _ in range(count)]
+    return "\"" + " ".join(words) + "\""
+
+
+def make_content(rng: mut Rng) -> str:
+    if rng.rarely(40):
+        return "null"
+    if not rng.rarely(4):
+        length = 2 + rng.next() % 14
+        return make_text(length, rng)
+    mut parts: list[str] = []
+    for _ in range(rng.next() % 4):
+        kind = "video" if rng.rarely(30) else "image" if rng.rarely(3) else "text"
+        length = 1 + rng.next() % 8
+        parts.append(
+            f"{{\"type\": \"{kind}\", \"text\": {make_text(length, rng)}, \"size\": {rng.next() % 1000 - 20}}}"
+        )
+    return "[" + ", ".join(parts) + "]"
+
+
+def make_stop(rng: mut Rng) -> str:
+    length = rng.next() % 9 // 4
+    return make_text(length, rng)
+
+
+def make_request(rng: mut Rng) -> str:
+    mut fields: list[str] = []
+    if not rng.rarely(30):
+        word = WORDS[rng.next() % 7].clone()
+        number = 100 + rng.next() % 900
+        id = f"\"{word}_{number}\"" if rng.rarely(20) else f"\"{word}-{number}\""
+        fields.append("\"id\": " + (number.to_string() if rng.rarely(30) else id))
+    if not rng.rarely(30):
+        model = ["small", "medium", "large", "huge"][
+            rng.next() % 4 if rng.rarely(8) else 1
+        ].clone()
+        fields.append(f"\"model\": \"{model}\"")
+    if rng.rarely(2):
+        fields.append(f"\"temperature\": {rng.next() % 2 + rng.next() % 9 // 8}.5")
+    if rng.rarely(2):
+        limit = rng.next() % 2000
+        fields.append(
+            "\"max_tokens\": " + (
+                "null" if limit % 9 == 0 else (limit // 9).to_string()
+            )
+        )
+    if rng.rarely(3):
+        stops = [make_stop(rng) for _ in range(rng.next() % 6)]
+        fields.append("\"stop\": [" + ", ".join(stops) + "]")
+    if rng.rarely(40):
+        fields.append("\"user\": 7")
+    mut messages: list[str] = []
+    for _ in range(0 if rng.rarely(40) else 1 + rng.next() % 8):
+        mut message = "{"
+        if not rng.rarely(50):
+            role = ["user", "assistant", "tool", "system", "robot"][
+                rng.next() % 5 if rng.rarely(9) else 0
+            ].clone()
+            message += f"\"role\": \"{role}\", "
+        if rng.rarely(6):
+            length = 1 + rng.next() % 2
+            message += f"\"name\": {make_text(length, rng)}, "
+        messages.append(message + f"\"content\": {make_content(rng)}}}")
+    fields.append("\"messages\": [" + ", ".join(messages) + "]")
+    return "{" + ", ".join(fields) + "}"
+
+
+# One schema with its keywords. Schemas inside it are named by their place in the list.
+class Schema:
+    types: list[str] = []
+    allowed: list[json.Value] = []
+    properties: dict[str, int64] = {}
+    required: list[str] = []
+    closed: bool = false
+    items: int64 = -1
+    any_of: list[int64] = []
+    min_items: int64 = 0
+    max_items: int64 = 1000000000
+    unique_items: bool = false
+    min_length: int64 = 0
+    max_length: int64 = 1000000000
+    minimum: float64 = -1.0e300
+    maximum: float64 = 1.0e300
+    pattern: regex.Regex | None = None
+
+
+def as_strings(value: json.Value) -> list[str]:
+    mut texts: list[str] = []
+    match value:
+        case json.Value.String(text):
+            texts.append(text.clone())
+        case json.Value.Array(items):
+            for item in items:
+                texts.extend(as_strings(item))
+        case _:
+            pass
+    return texts
+
+
+def as_number(value: json.Value) -> float64:
+    match value:
+        case json.Value.Int(number):
+            return number.to_float()
+        case json.Value.Float(number):
+            return number
+        case _:
+            return 0.0
+
+
+class Validator:
+    schemas: list[Schema]
+    # The places of the schemas under $defs.
+    names: dict[str, int64]
+
+    def compile(mut self, value: json.Value) -> int64:
+        mut schema = Schema()
+        match value:
+            case json.Value.Object(keywords):
+                for keyword, argument in keywords.items():
+                    if keyword == "$ref":
+                        name = as_strings(argument)[0].replace("#/$defs/", "")
+                        return self.names[name]
+                    self.set_keyword(schema, keyword, argument)
+            case _:
+                pass
+        self.schemas.append(schema)
+        return self.schemas.len() - 1
+
+    def set_keyword(mut self, schema: mut Schema, keyword: str, argument: json.Value):
+        if keyword == "type":
+            schema.types = as_strings(argument)
+        elif keyword == "required":
+            schema.required = as_strings(argument)
+        elif keyword == "additionalProperties":
+            schema.closed = argument == json.Value.Bool(false)
+        elif keyword == "uniqueItems":
+            schema.unique_items = argument == json.Value.Bool(true)
+        elif keyword == "items":
+            schema.items = self.compile(argument)
+        elif keyword == "minItems":
+            schema.min_items = round(as_number(argument))
+        elif keyword == "maxItems":
+            schema.max_items = round(as_number(argument))
+        elif keyword == "minLength":
+            schema.min_length = round(as_number(argument))
+        elif keyword == "maxLength":
+            schema.max_length = round(as_number(argument))
+        elif keyword == "minimum":
+            schema.minimum = as_number(argument)
+        elif keyword == "maximum":
+            schema.maximum = as_number(argument)
+        elif keyword == "pattern":
+            match own regex.compile(as_strings(argument)[0]):
+                case Result.Ok(pattern):
+                    schema.pattern = pattern
+                case Result.Err(_):
+                    pass
+        else:
+            match argument:
+                case json.Value.Array(values):
+                    if keyword == "enum":
+                        schema.allowed = values.copy()
+                    elif keyword == "anyOf":
+                        for choice in values:
+                            schema.any_of.append(self.compile(choice))
+                case json.Value.Object(fields):
+                    if keyword == "properties":
+                        for name, field in fields.items():
+                            schema.properties[name.clone()] = self.compile(field)
+                case _:
+                    pass
+
+    # Adds "path keyword" to `errors` for every rule the value breaks.
+    def check(self, place: int64, value: json.Value, path: str, errors: mut list[str]):
+        view schema = self.schemas[place]
+        if schema.types.len() > 0 and not has_type(value, schema.types):
+            errors.append(path + " type")
+        if schema.allowed.len() > 0 and value not in schema.allowed:
+            errors.append(path + " enum")
+        if schema.any_of.len() > 0:
+            mut fits = false
+            for choice in schema.any_of:
+                mut problems: list[str] = []
+                self.check(choice, value, path, problems)
+                fits = fits or problems.is_empty()
+            if not fits:
+                errors.append(path + " anyOf")
+        match value:
+            case json.Value.String(text):
+                length = text.len()
+                if length < schema.min_length:
+                    errors.append(path + " minLength")
+                if length > schema.max_length:
+                    errors.append(path + " maxLength")
+                match schema.pattern:
+                    case regex.Regex as pattern:
+                        if not pattern.is_match(text):
+                            errors.append(path + " pattern")
+                    case None:
+                        pass
+            case json.Value.Array(items):
+                if items.len() < schema.min_items:
+                    errors.append(path + " minItems")
+                if items.len() > schema.max_items:
+                    errors.append(path + " maxItems")
+                if schema.unique_items and has_repeats(items):
+                    errors.append(path + " uniqueItems")
+                if schema.items >= 0:
+                    for i, item in enumerate(items):
+                        self.check(schema.items, item, f"{path}/{i}", errors)
+            case json.Value.Object(fields):
+                for name in schema.required:
+                    if name not in fields:
+                        errors.append(path + " required")
+                mut unknown = false
+                for name in fields.keys():
+                    match schema.properties.get(name):
+                        case Lookup.Found(property):
+                            self.check(property, fields[name], f"{path}/{name}", errors)
+                        case Lookup.Missing:
+                            unknown = true
+                if unknown and schema.closed:
+                    errors.append(path + " additionalProperties")
+            case json.Value.Int(_) | json.Value.Float(_):
+                number = as_number(value)
+                if number < schema.minimum:
+                    errors.append(path + " minimum")
+                if number > schema.maximum:
+                    errors.append(path + " maximum")
+            case _:
+                pass
+
+
+def has_type(value: json.Value, types: list[str]) -> bool:
+    match value:
+        case json.Value.Null:
+            return "null" in types
+        case json.Value.Bool(_):
+            return "boolean" in types
+        case json.Value.Int(_):
+            return "integer" in types or "number" in types
+        case json.Value.Float(_):
+            return "number" in types
+        case json.Value.String(_):
+            return "string" in types
+        case json.Value.Array(_):
+            return "array" in types
+        case json.Value.Object(_):
+            return "object" in types
+
+
+def has_repeats(items: list[json.Value]) -> bool:
+    for i in range(items.len()):
+        for j in range(i):
+            if items[i] == items[j]:
+                return true
+    return false
+
+
+def make_validator() -> Validator:
+    mut validator = Validator(schemas=[], names={})
+    match json.parse(SCHEMA):
+        case Result.Ok(json.Value.Object(root)):
+            match root["$defs"]:
+                case json.Value.Object(shared):
+                    # A schema comes after the ones it refers to.
+                    for name in ["part", "message"]:
+                        place = validator.compile(shared[name])
+                        validator.names[name.clone()] = place
+                case _:
+                    pass
+            _ = validator.compile(json.Value.Object(root.copy()))
+        case _:
+            pass
+    return validator
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=379)
+    requests = [make_request(rng) for _ in range(count)]
+    started = time.monotonic()
+    validator = make_validator()
+    mut results: list[list[str]] = []
+    for request in requests:
+        mut errors: list[str] = []
+        match json.parse(request):
+            case Result.Ok(value):
+                validator.check(validator.schemas.len() - 1, value, "", errors)
+            case Result.Err(_):
+                errors.append(" syntax")
+        errors.sort()
+        results.append(errors)
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    mut size = 0
+    for request in requests:
+        size += request.byte_len()
+    mut valid = 0
+    mut errors = 0
+    mut checksum = 0
+    for result in results:
+        if result.is_empty():
+            valid += 1
+        errors += result.len()
+        for error in result:
+            for byte in error.to_bytes():
+                checksum = (checksum * 31 + byte as int64) % 1000000007
+        checksum = (checksum * 31 + result.len()) % 1000000007
+    print(
+        f"schema_validator requests={count} bytes={size} valid={valid} errors={errors} checksum={checksum}"
+    )

@@ -1,0 +1,36 @@
+# Sorts out smaller and larger values with a generic pair.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Pair[T]:
+    low: T
+    high: T
+
+
+def ordered[T: Ord[T]](a: own T, b: own T) -> Pair[T]:
+    if b < a:
+        return Pair[T](low=b, high=a)
+    return Pair[T](low=a, high=b)
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 61
+    mut pairs: list[Pair[int64]] = []
+    mut widths = 0.0
+    for _ in range(n):
+        seed = step(seed)
+        pairs.append(ordered(seed % 1000, seed // 1000 % 1000))
+        real = ordered((seed % 10).to_float(), (seed % 13).to_float())
+        widths += real.high - real.low
+    mut low = 0
+    mut high = 0
+    for pair in pairs:
+        low += pair.low
+        high += pair.high
+    print(f"generic_pair n={n} low={low} high={high} widths={widths:.1f}")

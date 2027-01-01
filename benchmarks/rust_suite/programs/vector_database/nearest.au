@@ -1,0 +1,58 @@
+# Points by their distance from a query, and the closest few of many,
+# SPEC.md section 3.
+
+
+public copy class Near:
+    """A point in a slot, and its key for some query. The fields are in the
+    order in which points are compared."""
+    public key: int64
+    public id: int64
+    public slot: int64
+
+
+impl Ord for Near
+
+
+public class Closest:
+    """The closest points that were offered, in order."""
+    public limit: int64
+    public found: list[Near]
+    invariant self.limit >= 1
+    invariant len(self.found) <= self.limit
+
+    public def accepts(self, near: Near) -> bool:
+        """Whether an offer of this point would change the list."""
+        if len(self.found) < self.limit:
+            return true
+        return near < self.found[len(self.found) - 1]
+
+    public def is_beyond(self, near: Near) -> bool:
+        """Whether the list is full and this point is farther than all of
+        it."""
+        if len(self.found) < self.limit:
+            return false
+        return near > self.found[len(self.found) - 1]
+
+    public def offer(mut self, near: Near):
+        """Adds a point if it belongs to the closest."""
+        if not self.accepts(near):
+            return
+        if len(self.found) == self.limit:
+            self.found.pop()
+        self.found.append(near)
+        mut place = len(self.found) - 1
+        while place > 0 and near < self.found[place - 1]:
+            invariant 0 <= place and place < len(self.found)
+            invariant len(self.found) <= self.limit
+            decreases place
+            farther = self.found[place - 1]
+            self.found[place] = farther
+            place -= 1
+        self.found[place] = near
+
+
+public def closest_of(limit: int64) -> Closest:
+    """An empty list for the closest `limit` points."""
+    requires limit >= 1
+    ensures result.limit == limit
+    return Closest(limit=limit, found=[])

@@ -1,0 +1,57 @@
+# The files and settings of the server that the benchmark measures and that
+# `serve` runs, SPEC.md section 13.
+import app
+import binary
+import engine
+import fs
+import learn
+import make_model
+import tokenizer
+import weights
+import workload
+from app import App
+from config import new_config
+from engine import Settings
+from faults import Fault
+
+MODEL_FILE = "model.safetensors"
+TOKENIZER_FILE = "tokenizer.tiktoken"
+
+# `vocab`, `dim`, `layers`, `heads`, `kv_heads`, `hidden` and `context`.
+SIZES: list[int64] = [768, 64, 3, 4, 2, 160, 512]
+MODEL_SEED = 103
+
+
+public def write_files(directory: str) -> Result[str, Fault]:
+    """Makes the tokenizer and the model. Returns the hash of both files."""
+    vocabulary = try learn.write_tokenizer(
+        f"{directory}/{TOKENIZER_FILE}",
+        max(256, workload.RANKS),
+        workload.WORD_SEED,
+    )
+    config = try new_config(workload.MODEL, SIZES, 10000.0, 0.00001)
+    model = try make_model.write_model(
+        f"{directory}/{MODEL_FILE}",
+        config,
+        MODEL_SEED,
+    )
+    mut hash = binary.new_hash()
+    hash.add(vocabulary.data)
+    hash.add(model.data)
+    return Result.Ok(hash.text())
+
+
+public def has_files(directory: str) -> bool:
+    return fs.exists(f"{directory}/{TOKENIZER_FILE}") and fs.exists(
+        f"{directory}/{MODEL_FILE}"
+    )
+
+
+public def load_app(directory: str, started: int64) -> Result[App, Fault]:
+    """Loads both files into a server that has not started yet."""
+    model = try weights.load_weights(f"{directory}/{MODEL_FILE}")
+    vocabulary = try tokenizer.read_tokenizer(f"{directory}/{TOKENIZER_FILE}")
+    settings = Settings(pages=48, batch=8, tokens=96, waiting=64, user_waiting=64)
+    return Result.Ok(
+        app.new_app(try engine.new_engine(model, vocabulary, settings), started)
+    )

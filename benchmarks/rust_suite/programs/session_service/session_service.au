@@ -1,0 +1,81 @@
+# Serve one client until disconnect, then verify the committed log.
+import client
+import io
+import journal
+import server
+import sys
+import workload
+from tally import Summary
+
+
+class Run:
+    rounds: int64
+    directory: str
+    script: str
+
+    def benchmark(self) -> bool:
+        return self.rounds > 0
+
+
+def parse_args(args: list[str]) -> Run | None:
+    if args.len() == 3 and args[0] == "script":
+        return Run(rounds=0, directory=args[2].clone(), script=args[1].clone())
+    if args.len() == 2:
+        match parse_int64(args[0]):
+            case Result.Ok(n):
+                if 1 <= n <= 100000:
+                    return Run(rounds=n, directory=args[1].clone(), script="")
+            case Result.Err(_):
+                pass
+    return None
+
+
+def await_address(ready: Queue[Result[str, io.Error]],) -> Result[str, io.Error]:
+    match own ready.get(timeout=30s):
+        case QueueReceive.Item(message):
+            return message
+        case _:
+            return Result.Err(io.Error.TimedOut)
+
+
+def request_all(address: str, run: Run) -> Result[Summary, io.Error]:
+    with peer = try client.connect(address):
+        if run.benchmark():
+            try workload.run(peer, run.rounds)
+        else:
+            try peer.script(run.script)
+        return Result.Ok(peer.summary.snapshot())
+
+
+def execute(run: Run) -> Result[None, io.Error]:
+    try journal.initialize(run.directory, run.benchmark())
+    with TaskGroup() as group:
+        ready = Queue[Result[str, io.Error]](capacity=2)
+        worker = group.start(server.serve, ready, run.directory.clone())
+        address = try await_address(ready)
+        mut summary = try request_all(address, run)
+        match own worker.result():
+            case TaskResult.Ready(outcome):
+                events = try outcome
+                if run.benchmark():
+                    if summary.committed != events:
+                        return Result.Err(io.Error.Other(message="missing commits"))
+                    print(summary.report(events))
+                summary.latency()
+                return Result.Ok(None)
+            case _:
+                return Result.Err(io.Error.Other(message="server task failed"))
+
+
+def main() -> int32:
+    match own parse_args(sys.args()):
+        case None:
+            eprint("usage: session_service <rounds> <dir> | script <file> <dir>")
+            return 2
+        case Run as run:
+            match execute(run):
+                case Result.Ok(_):
+                    return 0
+                case Result.Err(error):
+                    eprint(error)
+                    return 1

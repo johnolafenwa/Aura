@@ -1,0 +1,159 @@
+# Trains one linear model on several workers at once. Each worker has its own data, and the
+# workers average their slopes by passing pieces around a ring, as Horovod does.
+import sys
+
+ROWS = 32
+BATCHES = 4
+SPEED: float32 = 0.4
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    # A number from 0 to 1.
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+# Numbers between -scale / 2 and scale / 2.
+def random_array(shape: list[int64], scale: float64, rng: mut Rng) -> Array[float32]:
+    mut count = 1
+    for size in shape:
+        count *= size
+    mut values = list[float32].with_capacity(count)
+    for _ in range(count):
+        values.append(((rng.unit() - 0.5) * scale) as float32)
+    return Array[float32].from_list(values, shape)
+
+
+# The queues to the next worker of the ring and from the one before.
+class Ring:
+    rank: int64
+    workers: int64
+    next: Queue[Array[float32]]
+    before: Queue[Array[float32]]
+
+    # Where a piece of `length` numbers starts. Pieces are counted around the ring.
+    def edge(self, length: int64, piece: int64) -> int64:
+        return length * piece // self.workers
+
+    def send(self, values: Array[float32], piece: int64):
+        start = self.edge(values.len(), piece)
+        end = self.edge(values.len(), piece + 1)
+        _ = self.next.put(values[start:end].clone())
+
+    @trusted("a failed worker stops the program")
+    def receive(self) -> Array[float32]:
+        match own self.before.get():
+            case QueueReceive.Item(values):
+                return values
+            case _:
+                assert false, "a worker stopped early"
+                return Array[float32].zeros([0])
+
+    # Replaces the values of every worker by their mean over all workers.
+    def average(self, values: mut Array[float32]):
+        workers = self.workers
+        # Pieces travel around the ring and grow on the way, until every worker has the
+        # full sum of one piece.
+        for turn in range(workers - 1):
+            self.send(values, (self.rank + workers - turn) % workers)
+            piece = (self.rank + 2 * workers - turn - 1) % workers
+            values[
+                self.edge(values.len(), piece):self.edge(values.len(), piece + 1)
+            ] += self.receive()
+        # Then the full sums travel around once more.
+        for turn in range(workers - 1):
+            self.send(values, (self.rank + 1 + workers - turn) % workers)
+            piece = (self.rank + workers - turn) % workers
+            values[
+                self.edge(values.len(), piece):self.edge(values.len(), piece + 1)
+            ] = self.receive()
+        values /= workers.to_float() as float32
+
+
+class Report:
+    weights: Array[float32]
+    # The mean loss on the worker's own rows at the first and at the last step.
+    first: float64
+    last: float64
+
+
+def work(ring: own Ring, inputs: int64, outputs: int64, steps: int64) -> Report:
+    # The same seed gives every worker the same hidden answer.
+    mut shared = Rng(state=30011)
+    truth = random_array([inputs, outputs], 2.0, shared)
+    mut rng = Rng(state=30011 + 1000 * (ring.rank + 1))
+    mut xs: list[Array[float32]] = []
+    mut targets: list[Array[float32]] = []
+    for _ in range(BATCHES):
+        x = random_array([ROWS, inputs], 2.0, rng)
+        noise = random_array([ROWS, outputs], 0.2, rng)
+        targets.append(x.matmul(truth) + noise)
+        xs.append(x)
+    mut weights = Array[float32].zeros([inputs, outputs])
+    mut losses: list[float64] = []
+    for step in range(steps):
+        view x = xs[step % BATCHES]
+        errors = x.matmul(weights) - targets[step % BATCHES]
+        losses.append((errors * errors).mean())
+        slopes = x.transpose().matmul(errors) / (ROWS.to_float() as float32)
+        mut flat = slopes.reshape([-1]).clone()
+        ring.average(flat)
+        weights = weights - flat.reshape([inputs, outputs]) * SPEED
+    return Report(weights=weights, first=losses[0], last=losses[-1])
+
+
+@trusted("a failed worker stops the program")
+def train(workers: int64, inputs: int64, outputs: int64, steps: int64) -> list[Report]:
+    queues = [Queue[Array[float32]](capacity=2) for _ in range(workers)]
+    mut reports: list[Report] = []
+    with group = TaskGroup():
+        mut tasks: list[Task[Report]] = []
+        for rank in range(workers):
+            ring = Ring(
+                rank=rank,
+                workers=workers,
+                next=queues[(rank + 1) % workers],
+                before=queues[rank],
+            )
+            tasks.append(group.start(work, ring, inputs, outputs, steps))
+        match own wait_all(tasks):
+            case WaitAll.Ready(results):
+                reports = results
+            case _:
+                assert false, "a worker failed"
+    return reports
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    workers = to_int(sys.args()[0])
+    inputs = to_int(sys.args()[1])
+    outputs = to_int(sys.args()[2])
+    steps = to_int(sys.args()[3])
+    reports = train(workers, inputs, outputs, steps)
+    mut first = 0.0
+    mut last = 0.0
+    mut same = true
+    for report in reports:
+        first += report.first / workers.to_float()
+        last += report.last / workers.to_float()
+        if report.weights.not_equal(reports[0].weights).any():
+            same = false
+    weights = reports[0].weights.clone()
+    print(
+        f"ring_allreduce workers={workers} numbers={weights.len()} steps={steps} first={first:.4f} last={last:.5f} size={(weights * weights).mean():.5f} same={same}"
+    )

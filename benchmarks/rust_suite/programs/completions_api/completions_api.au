@@ -1,0 +1,382 @@
+# Handles the text side of a chat completions server: reads each request, says
+# exactly what is wrong with a bad one, and writes the answer to a good one as a
+# stream of events or as one object.
+#
+# The model behind it only repeats the last message, word by word.
+import json
+import sys
+import time
+
+# Written as they appear inside a JSON string.
+WORDS = [
+    "the",
+    "server",
+    "returns",
+    "tokens",
+    "model",
+    "\\\"fast\\\"",
+    "na\\u00efve",
+    "batch",
+    "cache",
+    "C:\\\\tmp",
+    "café",
+    "prompt",
+    "answer",
+    "stop",
+    "long",
+    "short",
+]
+ROLES = ["system", "user", "assistant", "tool"]
+MODELS = ["small-1", "small-2", "large-1"]
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+class Part:
+    type: str
+    text: str
+
+
+impl json.Codec for Part
+
+
+class Message:
+    role: str
+    content: str | list[Part]
+
+
+impl json.Codec for Message
+
+
+class Request:
+    model: str
+    messages: list[Message]
+    temperature: float64 | None = None
+    max_tokens: int64 | None = None
+    stream: bool = false
+    stop: list[str] | None = None
+
+
+impl json.Codec for Request
+
+
+class Delta:
+    content: str | None
+
+
+impl json.Codec for Delta
+
+
+class ChunkChoice:
+    delta: Delta
+    finish_reason: str | None
+    index: int64
+
+
+impl json.Codec for ChunkChoice
+
+
+class Chunk:
+    choices: list[ChunkChoice]
+    created: int64
+    id: str
+    model: str
+    object: str
+
+
+impl json.Codec for Chunk
+
+
+class Answer:
+    content: str
+    role: str
+
+
+impl json.Codec for Answer
+
+
+class Choice:
+    finish_reason: str
+    index: int64
+    message: Answer
+
+
+impl json.Codec for Choice
+
+
+class Usage:
+    completion_tokens: int64
+    prompt_tokens: int64
+    total_tokens: int64
+
+
+impl json.Codec for Usage
+
+
+class Completion:
+    choices: list[Choice]
+    created: int64
+    id: str
+    model: str
+    object: str
+    usage: Usage
+
+
+impl json.Codec for Completion
+
+
+class Problem:
+    code: str
+    param: str
+
+
+impl json.Codec for Problem
+
+
+class ErrorBody:
+    error: Problem
+
+
+impl json.Codec for ErrorBody
+
+
+def make_words(least: int64, rng: mut Rng) -> str:
+    count = least + rng.next() % 25
+    return " ".join([WORDS[rng.next() % WORDS.len()].clone() for _ in range(count)])
+
+
+def make_message(at: int64, fault: int64, rng: mut Rng) -> str:
+    role = "robot" if fault == 3 else ROLES[rng.next() % 4].clone()
+    if fault == 4:
+        return f"{{\"role\": \"{role}\"}}"
+    text = make_words(3, rng)
+    if rng.next() % 4 == 0:
+        more = make_words(1, rng)
+        return f"{{\"role\": \"{role}\", \"content\": [{{\"type\": \"text\", \"text\": \"{text}\"}}, {{\"type\": \"text\", \"text\": \"{more}\"}}]}}"
+    return f"{{\"role\": \"{role}\", \"content\": \"{text}\"}}"
+
+
+# One request in six has a mistake.
+def make_request(rng: mut Rng) -> str:
+    fault = rng.next() % 48
+    mut parts: list[str] = []
+    if fault != 0:
+        parts.append(f"\"model\": \"{MODELS[rng.next() % 3]}\"")
+    if fault != 5:
+        count = 1 + rng.next() % 6
+        bad = rng.next() % count
+        messages = [
+            make_message(at, fault if at == bad else -1, rng) for at in range(count)
+        ]
+        parts.append(f"\"messages\": [{", ".join(messages)}]")
+    if fault == 1:
+        parts.append("\"temperature\": \"hot\"")
+    elif fault == 2:
+        parts.append("\"temperature\": 2.5")
+    elif rng.next() % 3 > 0:
+        parts.append(f"\"temperature\": 0.{rng.next() % 10}")
+    if fault == 6:
+        parts.append("\"max_tokens\": 0")
+    elif rng.next() % 3 == 0:
+        parts.append(f"\"max_tokens\": {1 + rng.next() % 30}")
+    if fault == 7:
+        parts.append("\"colour\": true")
+    if rng.next() % 4 > 0:
+        parts.append("\"stream\": true")
+    if rng.next() % 5 == 0:
+        parts.append("\"stop\": [\"stop\", \"halt\"]")
+    text = "{" + ", ".join(parts)
+    return text if fault == 8 else text + "}"
+
+
+# Says what is wrong with a request that does not fit the classes.
+def explain(error: json.DecodeError) -> Problem:
+    path = error.path[2:] if error.path.len() > 2 else ""
+    match error.kind:
+        case json.DecodeErrorKind.MissingField(name):
+            return Problem(code="missing", param=join_path(path, name))
+        case json.DecodeErrorKind.UnknownField(name):
+            return Problem(code="unknown_field", param=join_path(path, name))
+        case json.DecodeErrorKind.Parse(_):
+            return Problem(code="invalid_json", param="")
+        case _:
+            return Problem(code="wrong_type", param=path)
+
+
+def join_path(path: str, name: str) -> str:
+    return f"{path}.{name}" if path.len() > 0 else name.clone()
+
+
+# Checks the values that have the right type.
+def find_problem(request: Request) -> Problem | None:
+    for i, message in enumerate(request.messages):
+        if message.role not in ROLES:
+            return Problem(code="unknown_value", param=f"messages[{i}].role")
+    match request.temperature:
+        case float64 as temperature:
+            if temperature < 0.0 or temperature > 2.0:
+                return Problem(code="out_of_range", param="temperature")
+        case None:
+            pass
+    match request.max_tokens:
+        case int64 as limit:
+            if limit < 1:
+                return Problem(code="out_of_range", param="max_tokens")
+        case None:
+            pass
+    return None
+
+
+def text_of(message: Message) -> str:
+    match message.content:
+        case str as text:
+            return text.clone()
+        case list[Part] as parts:
+            return " ".join([part.text.clone() for part in parts])
+
+
+class Reply:
+    pieces: list[str]
+    reason: str
+
+
+# Repeats the last message up to the limit or a stop word.
+def generate(request: Request) -> Reply:
+    mut limit = 64
+    match request.max_tokens:
+        case int64 as wanted:
+            limit = wanted
+        case None:
+            pass
+    mut pieces: list[str] = []
+    for word in text_of(request.messages[-1]).split_whitespace():
+        if is_stop(request, word):
+            break
+        if pieces.len() == limit:
+            return Reply(pieces=pieces, reason="length")
+        piece = " " + word if pieces.len() > 0 else word.clone()
+        pieces.append(piece)
+    return Reply(pieces=pieces, reason="stop")
+
+
+def is_stop(request: Request, word: str) -> bool:
+    match request.stop:
+        case list[str] as stops:
+            return word in stops
+        case None:
+            return false
+
+
+def event(
+    number: int64,
+    model: str,
+    content: own str | None,
+    reason: own str | None,
+) -> str:
+    chunk = Chunk(
+        choices=[
+            ChunkChoice(delta=Delta(content=content), finish_reason=reason, index=0)
+        ],
+        created=1700000000 + number,
+        id=f"chatcmpl-{number:08}",
+        model=model.clone(),
+        object="chat.completion.chunk",
+    )
+    return f"data: {json.dumps(chunk.encode())}\n\n"
+
+
+class Totals:
+    valid: int64
+    streamed: int64
+    temperature: float64
+
+
+# Adds the parts of the answer to one request to `out`.
+def handle(number: int64, line: str, totals: mut Totals, out: mut list[str]):
+    match own json.decode_text[Request](line):
+        case Result.Err(error):
+            out.append(json.dumps(ErrorBody(error=explain(error)).encode()))
+        case Result.Ok(request):
+            match own find_problem(request):
+                case Problem as problem:
+                    out.append(json.dumps(ErrorBody(error=problem).encode()))
+                case None:
+                    totals.valid += 1
+                    match request.temperature:
+                        case float64 as temperature:
+                            totals.temperature += temperature
+                        case None:
+                            pass
+                    answer(number, request, totals, out)
+
+
+def answer(number: int64, request: Request, totals: mut Totals, out: mut list[str]):
+    reply = generate(request)
+    if request.stream:
+        totals.streamed += 1
+        for piece in reply.pieces:
+            out.append(event(number, request.model, piece.clone(), None))
+        out.append(event(number, request.model, None, reply.reason.clone()))
+        out.append("data: [DONE]\n\n")
+        return
+    mut read = 0
+    for message in request.messages:
+        read += text_of(message).split_whitespace().len()
+    wrote = reply.pieces.len()
+    completion = Completion(
+        choices=[
+            Choice(
+                finish_reason=reply.reason.clone(),
+                index=0,
+                message=Answer(content="".join(reply.pieces), role="assistant"),
+            )
+        ],
+        created=1700000000 + number,
+        id=f"chatcmpl-{number:08}",
+        model=request.model.clone(),
+        object="chat.completion",
+        usage=Usage(
+            completion_tokens=wrote,
+            prompt_tokens=read,
+            total_tokens=read + wrote,
+        ),
+    )
+    out.append(json.dumps(completion.encode()))
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=6801)
+    lines = [make_request(rng) for _ in range(count)]
+    mut totals = Totals(valid=0, streamed=0, temperature=0.0)
+    mut out: list[str] = []
+    started = time.monotonic()
+    for number, line in enumerate(lines):
+        handle(number, line, totals, out)
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    mut bytes = 0
+    mut checksum = 0
+    for part in out:
+        mut sum = 0
+        for byte in part.to_bytes():
+            sum += byte as int64
+        bytes += part.byte_len()
+        checksum = (checksum * 31 + sum) % 1000000007
+    print(
+        f"completions_api requests={count} valid={totals.valid} streamed={totals.streamed} parts={out.len()} bytes={bytes} temperature={totals.temperature:.1f} checksum={checksum}"
+    )

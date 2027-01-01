@@ -1,0 +1,29 @@
+# Computes softmax-like weights from a field with comprehensions.
+import math
+import sys
+
+
+class Head:
+    scores: list[float64]
+    scale: float64
+
+    def weights(self) -> list[float64]:
+        top = max(self.scores)
+        raised = [math.exp((score - top) * self.scale) for score in self.scores]
+        total = sum(raised)
+        return [value / total for value in raised]
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut head = Head(
+        scores=[(i * 7 % 50).to_float() / 10.0 for i in range(64)],
+        scale=0.5,
+    )
+    mut total = 0.0
+    for round in range(n // 64 + 1):
+        head.scores[round % 64] = (round % 9).to_float() / 3.0
+        weights = head.weights()
+        total += weights[round % 64]
+    print(f"comprehension_in_method n={n} total={total:.6f}")

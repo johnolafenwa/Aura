@@ -1,0 +1,290 @@
+# Compares the values of a training set with those that were served, SPEC.md
+# section 11.
+import math
+from colfile import read_table
+from columns import Column
+from columns import Table
+from columns import Type
+from columns import empty_column
+from columns import is_number
+from columns import text_values
+from columns import whole_values
+from faults import Fault
+from faults import Trouble
+from faults import fault
+from keys import new_index
+from quantities import optional_real
+from quantities import real_of
+from quantities import real_text
+from registry import Answer
+from registry import answers_of
+from state import State
+from windows import place_in
+from windows import rank_of
+
+# The most categories with a bin of their own.
+MOST_FREQUENT: int64 = 20
+WARN: int64 = 100000
+DRIFT: int64 = 250000
+
+
+# The served values.
+
+
+def served_values(
+    state: State,
+    root: str,
+    at: int64,
+    outputs: list[Answer],
+) -> Result[list[Column], Fault]:
+    """All that a service served, for each output. Files with other outputs are
+    left out."""
+    requires 0 <= at and at < len(state.services)
+    mut found = [empty_column(output.type) for output in outputs]
+    for file in state.services[at]:
+        table = try read_table(f"{root}/served/{file.name}")
+        if not has_outputs(table, outputs):
+            continue
+        for i in range(len(outputs)):
+            found[i].append(table.columns[i + 1].copied())
+    return Result.Ok(found)
+
+
+def has_outputs(table: Table, outputs: list[Answer]) -> bool:
+    """Whether a file has the time and these outputs, and nothing else."""
+    if len(table.names) != len(outputs) + 1:
+        return false
+    if table.names[0] != "time" or table.columns[0].type != Type.Time:
+        return false
+    for i in range(len(outputs)):
+        if table.names[i + 1] != outputs[i].column:
+            return false
+        if table.columns[i + 1].type != outputs[i].type:
+            return false
+    return true
+
+
+# Numbers.
+
+
+class Bins:
+    """How many values of the two sides fall in each bin."""
+    trained: list[int64]
+    served: list[int64]
+
+
+def without_nulls(column: Column) -> list[int64]:
+    values = whole_values(column.cells)
+    return [values[i] for i in range(len(values)) if column.present[i]]
+
+
+def edges_of(sorted: list[int64]) -> list[int64]:
+    """The different values at the nine inner tenths."""
+    mut found: list[int64] = []
+    count = len(sorted)
+    if count == 0 or count > 1000000000:
+        return found
+    for tenth in range(1, 10):
+        value = sorted[rank_of_tenth(tenth, count)]
+        if found.is_empty() or found[-1] != value:
+            found.append(value)
+    return found
+
+
+def rank_of_tenth(tenth: int64, count: int64) -> int64:
+    """The place of an edge, counted from 0."""
+    requires 1 <= tenth and tenth <= 9
+    requires 1 <= count and count <= 1000000000
+    ensures 0 <= result and result < count
+    return rank_of(tenth * 10, count)
+
+
+def binned(sorted: list[int64], edges: list[int64]) -> list[int64]:
+    """The number of values in each bin. A value on an edge is in the bin below
+    it."""
+    mut counts = [0] * (len(edges) + 1)
+    for value in sorted:
+        counts[place_in(edges, value)] += 1
+    return counts
+
+
+def largest_gap(left: list[int64], right: list[int64]) -> int64 | None:
+    """The largest difference between the shares of values up to a point, as a
+    `real`. Both lists are in ascending order."""
+    n = len(left)
+    m = len(right)
+    mut a = 0
+    mut b = 0
+    mut largest = 0
+    while a < n or b < m:
+        mut value = 0
+        if b >= m or (a < n and left[a] <= right[b]):
+            value = left[a]
+        else:
+            value = right[b]
+        while a < n and left[a] == value:
+            a += 1
+        while b < m and right[b] == value:
+            b += 1
+        largest = max(largest, abs(a * m - b * n))
+    return real_of(largest.to_float() / (n * m).to_float())
+
+
+def mean_text(values: list[int64], type: Type) -> str:
+    """The mean of the values, or `-` without any."""
+    if values.is_empty():
+        return "-"
+    mut total: int128 = 0
+    for value in values:
+        total += value as int128
+    mut unit = 1.0
+    if type == Type.Dec:
+        unit = 1e4
+    elif type == Type.Real:
+        unit = 1e6
+    return optional_real(real_of(total.to_float() / len(values).to_float() / unit))
+
+
+# Categories.
+
+
+def categories(column: Column) -> list[str]:
+    """The values as texts that sort like them."""
+    mut found: list[str] = []
+    if column.type == Type.Str:
+        texts = text_values(column.cells)
+        for i in range(len(texts)):
+            if column.present[i]:
+                found.append(texts[i].clone())
+        return found
+    for value in without_nulls(column):
+        found.append(value.to_string())
+    return found
+
+
+def frequent(values: list[str]) -> list[str]:
+    """The most frequent values, from the most frequent on."""
+    mut index = new_index()
+    mut counts: list[int64] = []
+    mut different: list[str] = []
+    for value in values:
+        number = index.add_text(value)
+        if number == len(counts):
+            counts.append(0)
+            different.append(value.clone())
+        counts[number] += 1
+    mut order = [(-counts[i], different[i].clone()) for i in range(len(counts))]
+    order.sort()
+    mut found: list[str] = []
+    for _, value in order:
+        if len(found) < MOST_FREQUENT:
+            found.append(value.clone())
+    return found
+
+
+def counted(values: list[str], known: list[str]) -> list[int64]:
+    """The number of values in the bin of each known one, and of all others."""
+    mut index = new_index()
+    for value in known:
+        _ = index.add_text(value)
+    others = index.count
+    mut counts = [0] * (others + 1)
+    for value in values:
+        number = index.add_text(value)
+        counts[min(number, others)] += 1
+    return counts
+
+
+# The comparison.
+
+
+def stability(bins: Bins, trained: int64, served: int64) -> int64 | None:
+    """The population stability index."""
+    count = len(bins.trained).to_float()
+    train_size = trained.to_float() + 0.5 * count
+    serve_size = served.to_float() + 0.5 * count
+    mut total = 0.0
+    for i in range(len(bins.trained)):
+        p = (bins.trained[i].to_float() + 0.5) / train_size
+        q = (bins.served[i].to_float() + 0.5) / serve_size
+        total += (q - p) * math.log(q / p)
+    return real_of(total)
+
+
+def null_share(column: Column) -> str:
+    rows = column.size()
+    if rows == 0:
+        return real_text(0)
+    return optional_real(real_of(column.null_count().to_float() / rows.to_float()))
+
+
+def status_of(index: int64 | None) -> str:
+    """What an index means. It is rounded before it is compared."""
+    if index is None:
+        return "empty"
+    if index < WARN:
+        return "ok"
+    if index < DRIFT:
+        return "warn"
+    return "drift"
+
+
+def compare(name: str, trained: Column, served: Column) -> str:
+    """The line of one output."""
+    n = trained.size() - trained.null_count()
+    m = served.size() - served.null_count()
+    nulls = f"null_train={null_share(trained)} null_served={null_share(served)}"
+    mut means = "mean_train=- mean_served=-"
+    mut gap: int64 | None = None
+    mut index: int64 | None = None
+    if is_number(trained.type):
+        mut left = without_nulls(trained)
+        mut right = without_nulls(served)
+        first = mean_text(left, trained.type)
+        second = mean_text(right, trained.type)
+        means = f"mean_train={first} mean_served={second}"
+        if n > 0 and m > 0:
+            left.sort()
+            right.sort()
+            edges = edges_of(left)
+            bins = Bins(trained=binned(left, edges), served=binned(right, edges))
+            index = stability(bins, n, m)
+            gap = largest_gap(left, right)
+    elif n > 0 and m > 0:
+        left = categories(trained)
+        known = frequent(left)
+        bins = Bins(
+            trained=counted(left, known),
+            served=counted(categories(served), known),
+        )
+        index = stability(bins, n, m)
+    sizes = f"train={n} served={m}"
+    results = f"psi={optional_real(index)} ks={optional_real(gap)}"
+    return f"{name} {sizes} {nulls} {means} {results} status={status_of(index)}\n"
+
+
+public def drift(
+    state: State,
+    root: str,
+    at: int64,
+    path: str,
+) -> Result[str, Fault]:
+    """A line for each output of the service at `at`, with the training set in
+    `path`."""
+    requires 0 <= at and at < len(state.registry.services)
+    if at >= len(state.services):
+        return Result.Err(fault(Trouble.Corrupt))
+    outputs = try answers_of(state.registry, state.registry.services[at])
+    training = try read_table(path)
+    served = try served_values(state, root, at, outputs)
+    if served.is_empty() or served[0].size() == 0:
+        return Result.Err(fault(Trouble.Empty))
+    mut lines = ""
+    for i in range(len(outputs)):
+        place = training.place_of(outputs[i].column)
+        if place < 0:
+            return Result.Err(fault(Trouble.Unknown))
+        if training.columns[place].type != outputs[i].type:
+            return Result.Err(fault(Trouble.Type))
+        lines += compare(outputs[i].column, training.columns[place], served[i])
+    return Result.Ok(lines)

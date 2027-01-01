@@ -1,0 +1,197 @@
+# Charts as SVG, SPEC.md section 9.
+from curves import Curve
+from curves import curves_of
+from faults import Fault
+from store import Store
+from syntax import ChartOptions
+from ticks import power_ticks
+from ticks import ticks
+from units import coordinate_text
+
+LEFT: int64 = 60
+TOP: int64 = 40
+# The room for the labels of the lines, and below the plot.
+LEGEND: int64 = 160
+FOOT: int64 = 40
+LINE_HEIGHT: int64 = 16
+MOST_LABELS: int64 = 12
+# 2^53. Reals from here on are further apart than 1.
+SPARSE: float64 = 9007199254740992.0
+
+
+public class Chart:
+    """A finished drawing."""
+    public svg: str
+    public lines: int64
+    public points: int64
+
+
+def colour(line: int64) -> str:
+    return match line % 10:
+        case 0: "#4477aa"
+        case 1: "#ee6677"
+        case 2: "#228833"
+        case 3: "#ccbb44"
+        case 4: "#66ccee"
+        case 5: "#aa3377"
+        case 6: "#bbbbbb"
+        case 7: "#222255"
+        case 8: "#225522"
+        case _: "#663333"
+
+
+public def escaped(text: str) -> str:
+    """Text for SVG and HTML."""
+    inner = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return inner.replace("\"", "&quot;")
+
+
+# Scales.
+
+
+class Plane:
+    """Where the values of the axes lie in the drawing."""
+    right: int64
+    bottom: int64
+    x_low: float64
+    x_high: float64
+    y_low: float64
+    y_high: float64
+
+    def x(self, step: float64) -> str:
+        share = (step - self.x_low) / (self.x_high - self.x_low)
+        return coordinate_text(LEFT.to_float() + share * (self.right - LEFT).to_float())
+
+    def y(self, value: float64) -> str:
+        share = (value - self.y_low) / (self.y_high - self.y_low)
+        return coordinate_text(
+            self.bottom.to_float() - share * (self.bottom - TOP).to_float()
+        )
+
+
+def plane_for(curves: list[Curve], options: ChartOptions) -> Plane:
+    """The plane that holds all lines with some space above and below."""
+    mut plane = Plane(
+        right=options.width - LEGEND,
+        bottom=options.height - FOOT,
+        x_low=curves[0].steps[0],
+        x_high=curves[0].steps[0],
+        y_low=curves[0].lows[0],
+        y_high=curves[0].highs[0],
+    )
+    for curve in curves:
+        plane.x_low = min(plane.x_low, min(curve.steps))
+        plane.x_high = max(plane.x_high, max(curve.steps))
+        plane.y_low = min(plane.y_low, min(curve.lows))
+        plane.y_high = max(plane.y_high, max(curve.highs))
+    if plane.x_low == plane.x_high:
+        plane.x_high += 1.0 if plane.x_low < SPARSE else 1024.0
+    if plane.y_low == plane.y_high:
+        plane.y_low -= 0.5
+        plane.y_high += 0.5
+    else:
+        space = (plane.y_high - plane.y_low) * 0.05
+        plane.y_low -= space
+        plane.y_high += space
+    return plane
+
+
+# Drawing.
+
+
+public def draw(
+    store: Store,
+    runs: list[int64],
+    metric: str,
+    options: ChartOptions,
+) -> Result[Chart, Fault]:
+    """The chart of a metric for some runs."""
+    curves = try curves_of(store, runs, metric, options)
+    if curves.is_empty():
+        return Result.Err(Fault.Empty)
+    plane = plane_for(curves, options)
+    view title = options.title
+    heading = metric.clone() if title is None else title.clone()
+    mut lines: list[str] = []
+    add_head(lines, options.width, options.height, heading)
+    add_axes(lines, plane, options.is_log)
+    mut points = 0
+    for i, curve in enumerate(curves):
+        add_curve(lines, plane, curve, colour(i), options.band is not None)
+        points += len(curve.steps)
+    add_legend(lines, plane.right, curves)
+    lines.append("</svg>\n")
+    return Result.Ok(Chart(svg="\n".join(lines), lines=len(curves), points=points))
+
+
+def add_head(lines: mut list[str], width: int64, height: int64, title: str):
+    size = f"width=\"{width}\" height=\"{height}\""
+    box = f"viewBox=\"0 0 {width} {height}\""
+    font = "font-family=\"sans-serif\" font-size=\"11\""
+    lines.append(f"<svg xmlns=\"http://www.w3.org/2000/svg\" {size} {box} {font}>")
+    lines.append(f"<rect {size} fill=\"#ffffff\"/>")
+    lines.append(
+        f"<text x=\"{LEFT}\" y=\"24\" font-size=\"15\">{escaped(title)}</text>"
+    )
+
+
+def add_axes(lines: mut list[str], plane: Plane, is_log: bool):
+    """The ticks of both axes and the frame."""
+    right = plane.right
+    bottom = plane.bottom
+    marks = power_ticks(plane.y_low, plane.y_high) if is_log else ticks(
+        plane.y_low,
+        plane.y_high,
+    )
+    for tick in marks:
+        y = plane.y(tick.at)
+        ends = f"x1=\"{LEFT}\" y1=\"{y}\" x2=\"{right}\" y2=\"{y}\""
+        lines.append(f"<line {ends} stroke=\"#dddddd\"/>")
+        place = f"x=\"54\" y=\"{y}\" text-anchor=\"end\" dominant-baseline=\"middle\""
+        lines.append(f"<text {place}>{tick.label}</text>")
+    for tick in ticks(plane.x_low, plane.x_high):
+        x = plane.x(tick.at)
+        ends = f"x1=\"{x}\" y1=\"{bottom}\" x2=\"{x}\" y2=\"{bottom + 4}\""
+        lines.append(f"<line {ends} stroke=\"#888888\"/>")
+        place = f"x=\"{x}\" y=\"{bottom + 18}\" text-anchor=\"middle\""
+        lines.append(f"<text {place}>{tick.label}</text>")
+    frame = f"M{LEFT},{TOP}V{bottom}H{right}"
+    lines.append(f"<path d=\"{frame}\" fill=\"none\" stroke=\"#888888\"/>")
+
+
+def add_curve(
+    lines: mut list[str],
+    plane: Plane,
+    curve: Curve,
+    colour: str,
+    has_band: bool,
+):
+    """A line, on top of its band if it has one."""
+    if has_band:
+        mut edge = places(plane, curve.steps, curve.highs)
+        mut lower = places(plane, curve.steps, curve.lows)
+        lower.reverse()
+        edge.extend(lower)
+        shape = f"points=\"{" ".join(edge)}\""
+        lines.append(f"<polygon {shape} fill=\"{colour}\" fill-opacity=\"0.15\"/>")
+    shape = f"points=\"{" ".join(places(plane, curve.steps, curve.values))}\""
+    lines.append(
+        f"<polyline {shape} fill=\"none\" stroke=\"{colour}\" stroke-width=\"1.5\"/>"
+    )
+
+
+def places(plane: Plane, steps: list[float64], values: list[float64]) -> list[str]:
+    return [f"{plane.x(steps[i])},{plane.y(values[i])}" for i in range(len(steps))]
+
+
+def add_legend(lines: mut list[str], right: int64, curves: list[Curve]):
+    """The labels of the first lines, and how many have none."""
+    for i in range(min(len(curves), MOST_LABELS)):
+        y = TOP + 8 + LINE_HEIGHT * i
+        ends = f"x1=\"{right + 12}\" y1=\"{y}\" x2=\"{right + 28}\" y2=\"{y}\""
+        lines.append(f"<line {ends} stroke=\"{colour(i)}\" stroke-width=\"3\"/>")
+        place = f"x=\"{right + 34}\" y=\"{y}\" dominant-baseline=\"middle\""
+        lines.append(f"<text {place}>{escaped(curves[i].label)}</text>")
+    if len(curves) > MOST_LABELS:
+        place = f"x=\"{right + 12}\" y=\"{TOP + 8 + LINE_HEIGHT * MOST_LABELS}\""
+        lines.append(f"<text {place}>+{len(curves) - MOST_LABELS} more</text>")

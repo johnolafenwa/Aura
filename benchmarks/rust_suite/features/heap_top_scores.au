@@ -1,0 +1,45 @@
+# Keeps the ten best scores of each row, as beam search does.
+import sys
+from collections import Heap
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+copy class Scored:
+    score: float64
+    token: int64
+
+
+impl Ord[Scored] for Scored:
+    def lt(self, other: Scored) -> bool:
+        return self.score < other.score or self.score == other.score and self.token < other.token
+
+    def le(self, other: Scored) -> bool:
+        return self.score < other.score or self.score == other.score and self.token <= other.token
+
+    def gt(self, other: Scored) -> bool:
+        return self.score > other.score or self.score == other.score and self.token > other.token
+
+    def ge(self, other: Scored) -> bool:
+        return self.score > other.score or self.score == other.score and self.token >= other.token
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 11
+    mut check = 0
+    mut total = 0.0
+    for row in range(n):
+        mut best = Heap[Scored]()
+        for token in range(128):
+            seed = step(seed)
+            best.push(Scored(score=(seed % 100000).to_float() / 8.0, token=token))
+            if best.len() > 10:
+                _ = best.pop()
+        for kept in best.into_sorted():
+            total += kept.score
+            check += kept.token * (row % 7)
+    print(f"heap_top_scores n={n} total={total:.3f} check={check}")

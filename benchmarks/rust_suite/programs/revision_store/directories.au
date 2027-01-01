@@ -1,0 +1,110 @@
+# Paths are separate repository keys. A virtual directory and a file
+# may therefore share a name. Keep the trailing slash in directory keys
+# so sorting and aggregation distinguish the two cases.
+import names
+from objects import Pool
+from objects import Tree
+
+
+class Entry:
+    name: str
+    directory: bool
+    files: int64
+    bytes: int64
+
+    def count(mut self, size: int64):
+        self.files += 1
+        self.bytes += size
+
+    def render(self) -> str:
+        if self.directory:
+            return f"{self.name}:{self.files}:{self.bytes}"
+        return f"{self.name}:{self.bytes}"
+
+
+class Index:
+    positions: dict[str, int64]
+    entries: list[Entry]
+
+    def create(mut self, name: str, directory: bool) -> int64:
+        position = self.entries.len()
+        self.positions[name.clone()] = position
+        self.entries.append(
+            Entry(
+                name=name.clone(),
+                directory=directory,
+                files=0,
+                bytes=0,
+            )
+        )
+        return position
+
+    def directory(mut self, name: str) -> int64:
+        key = name + "/"
+        match self.positions.get(key):
+            case Lookup.Found(position):
+                return position
+            case Lookup.Missing:
+                return self.create(key, true)
+
+    def record(mut self, path: list[str], depth: int64, size: int64):
+        if depth < 0 or depth >= path.len():
+            return
+        if depth == path.len() - 1:
+            file = self.create(path[depth], false)
+            self.entries[file].count(size)
+        else:
+            folder = self.directory(path[depth])
+            self.entries[folder].count(size)
+
+    def report(self) -> str:
+        mut lines: list[str] = []
+        for name in sorted(self.positions.keys()):
+            position = self.positions[name]
+            lines.append(self.entries[position].render())
+        return names.joined(lines)
+
+
+class Prefix:
+    parts: list[str]
+
+    def contains(self, path: list[str]) -> bool:
+        if path.len() <= self.parts.len():
+            return false
+        for index in range(self.parts.len()):
+            if self.parts[index] != path[index]:
+                return false
+        return true
+
+    def add(
+        self,
+        directory: mut Index,
+        pool: Pool,
+        path: str,
+        blob: int64,
+    ):
+        parts = path.split("/")
+        if self.contains(parts):
+            text = pool.content(blob)
+            size = text.to_bytes().len()
+            directory.record(parts, self.parts.len(), size)
+
+    def collect(self, tree: Tree, pool: Pool) -> Index:
+        mut directory = Index(positions={}, entries=[])
+        for path in tree.files.keys():
+            blob = tree.find(path)
+            self.add(directory, pool, path, blob)
+        return directory
+
+
+def parse(text: str) -> Result[Prefix, str]:
+    if text == "*":
+        return Result.Ok(Prefix(parts=[]))
+    try names.checked_path(text)
+    return Result.Ok(Prefix(parts=text.split("/")))
+
+
+public def list_directory(tree: Tree, pool: Pool, path: str) -> Result[str, str]:
+    prefix = try parse(path)
+    index = prefix.collect(tree, pool)
+    return Result.Ok(index.report())

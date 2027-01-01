@@ -1,0 +1,64 @@
+# Conway's game of life on a board without edges: only living cells are stored.
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def step(living: set[(int64, int64)]) -> set[(int64, int64)]:
+    mut neighbors: dict[(int64, int64), int64] = {}
+    for x, y in living:
+        for dx in range(-1, 2):
+            for dy in range(-1, 2):
+                if dx == 0 and dy == 0:
+                    continue
+                cell = (x + dx, y + dy)
+                match mut neighbors.lookup(cell):
+                    case Lookup.Found(count):
+                        count += 1
+                    case Lookup.Missing:
+                        neighbors[cell] = 1
+    mut next = set[(int64, int64)]()
+    for cell, count in neighbors.items():
+        if count == 3 or (count == 2 and cell in living):
+            next.add(cell)
+    return next
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    size = to_int(sys.args()[0])
+    steps = to_int(sys.args()[1])
+    mut rng = Rng(state=193)
+    mut living = set[(int64, int64)]()
+    for x in range(size):
+        for y in range(size):
+            if rng.next() % 3 == 0:
+                living.add((x, y))
+    mut most = living.len()
+    for _ in range(steps):
+        living = step(living)
+        most = max(most, living.len())
+    mut left = 0
+    mut right = 0
+    mut sum = 0
+    for x, y in living:
+        left = min(left, x)
+        right = max(right, x)
+        sum += (x * 31 + y) * (x * 31 + y) % 1000003
+    print(
+        f"endless_life size={size} steps={steps} living={living.len()} most={most} from={left} to={right} sum={sum}"
+    )

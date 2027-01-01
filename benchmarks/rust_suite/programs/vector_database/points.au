@@ -1,0 +1,91 @@
+# The points of a collection in their slots, SPEC.md section 4.
+import vectors
+from columns import Column
+from columns import empty_column
+from faults import Fault
+from nearest import Near
+from schema import Schema
+from values import Value
+from vectors import Vectors
+
+
+public class Point:
+    """A point outside a collection. It has a value for each field."""
+    public id: int64
+    public vector: list[int32]
+    public values: list[Value]
+
+
+public class Points:
+    """Everything about the points, by slot. A dead slot keeps its id and its
+    vector."""
+    public vectors: Vectors
+    public ids: list[int64]
+    public is_live: list[bool]
+    public columns: list[Column]
+    # The slot of each live id.
+    public places: dict[int64, int64]
+
+    public def slots(self) -> int64:
+        """The number of slots, the dead ones too."""
+        ensures result == len(self.ids)
+        return len(self.ids)
+
+    public def live(self) -> int64:
+        """The number of points."""
+        ensures 0 <= result
+        return len(self.places)
+
+    public def find(self, id: int64) -> Result[int64, Fault]:
+        """The slot of a live point."""
+        match self.places.get(id):
+            case Lookup.Found(slot):
+                return Result.Ok(slot)
+            case Lookup.Missing:
+                return Result.Err(Fault.NoPoint)
+
+    public def near(self, slot: int64, vector: list[int32]) -> Near:
+        """A slot as it is ranked for a query."""
+        ensures result.slot == slot
+        return Near(key=self.vectors.key(slot, vector), id=self.ids[slot], slot=slot)
+
+    public def live_slots(self) -> list[int64]:
+        """The slots of the live points in ascending order."""
+        return [slot for slot in range(len(self.is_live)) if self.is_live[slot]]
+
+    public def add(mut self, point: Point):
+        """Puts a point in a new slot. No live point has its id."""
+        requires len(point.vector) == self.vectors.dim
+        self.places[point.id] = len(self.ids)
+        self.ids.append(point.id)
+        self.is_live.append(true)
+        self.vectors.append(point.vector)
+        for i in range(len(self.columns)):
+            self.columns[i].append(point.values[i])
+
+    public def kill(mut self, slot: int64):
+        """Makes a live slot dead."""
+        _ = self.places.remove(self.ids[slot])
+        self.is_live[slot] = false
+        for i in range(len(self.columns)):
+            self.columns[i].put(slot, Value.Null)
+
+    public def point(self, slot: int64) -> Point:
+        """A copy of the point in a slot."""
+        ensures len(result.vector) == max(self.vectors.dim, 0)
+        return Point(
+            id=self.ids[slot],
+            vector=self.vectors.row(slot),
+            values=[column.value(slot) for column in self.columns],
+        )
+
+
+public def new_points(schema: Schema) -> Points:
+    ensures result.vectors.dim == schema.dim
+    return Points(
+        vectors=vectors.new_vectors(schema.dim, schema.metric),
+        ids=[],
+        is_live=[],
+        columns=[empty_column(field.type) for field in schema.fields],
+        places={},
+    )

@@ -1,0 +1,89 @@
+# Builds typed records and writes each one as JSON.
+import json
+import sys
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+# The fields are in alphabetical order, because json.dumps sorts keys.
+class Reading:
+    ok: bool
+    sensor: str
+    value: float64
+
+
+class Report:
+    device: str
+    id: int64
+    location: str | None
+    message: str
+    readings: list[Reading]
+
+
+impl json.Codec for Reading
+
+
+impl json.Codec for Report
+
+
+def make_report(rng: mut Rng, id: int64) -> Report:
+    sensors = ["temperature", "humidity", "pressure", "battery"]
+    messages = [
+        "all systems normal",
+        "sensor said \"offline\"\nretrying",
+        "path C:\\data\\new",
+        "température élevée",
+    ]
+    r = rng.next()
+    mut readings: list[Reading] = []
+    for _ in range(4 + r % 8):
+        s = rng.next()
+        view sensor = sensors[s % 4]
+        readings.append(
+            Reading(
+                ok=s % 10 != 0,
+                sensor=sensor.clone(),
+                value=(s % 100000).to_float() / 8.0 + 0.5,
+            )
+        )
+    view message = messages[r % 4]
+    mut location: str | None = None
+    if r % 3 != 0:
+        location = f"building {r % 40}, room {r % 700}"
+    return Report(
+        device=f"device-{r % 5000}",
+        id=id,
+        location=location,
+        message=message.clone(),
+        readings=readings,
+    )
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=107)
+    reports = [make_report(rng, id) for id in range(1000)]
+    mut written = 0
+    mut checksum = 0
+    for turn in range(count):
+        text = json.dumps(json.encode(reports[turn % 1000]))
+        written += text.byte_len()
+        if turn < 1000:
+            for byte in text.to_bytes():
+                checksum = (checksum * 31 + (byte as int64)) % 1000000007
+    print(f"json_write reports={count} bytes={written} checksum={checksum}")

@@ -1,0 +1,73 @@
+# Which way a search takes, SPEC.md section 7.
+import filters
+from collection import Collection
+from faults import Fault
+from filters import Filter
+
+
+public enum Method:
+    Exact
+    Quantized
+    Ivf
+    Hnsw
+    Filter
+
+
+public class Plan:
+    public method: Method
+    # How many points can match the filter at most, if the indexes know.
+    public estimate: int64 | None
+
+
+public def method_name(method: Method) -> str:
+    return match method:
+        case Method.Exact: "exact"
+        case Method.Quantized: "quantized"
+        case Method.Ivf: "ivf"
+        case Method.Hnsw: "hnsw"
+        case Method.Filter: "filter"
+
+
+public def few_enough(estimate: int64, limit: int64, live: int64) -> bool:
+    """Whether testing every candidate of a filter is less work than a search
+    through an index."""
+    requires 1 <= limit and limit <= 10000
+    return estimate <= max(10 * limit, live // 20)
+
+
+public def make_plan(
+    collection: Collection,
+    filter: Filter | None,
+    limit: int64,
+    asked: Method | None,
+) -> Result[Plan, Fault]:
+    """The method for a search. One that was asked for must be possible."""
+    requires 1 <= limit and limit <= 10000
+    mut estimate: int64 | None = None
+    if filter is not None:
+        estimate = filters.estimate(filter, collection.points, collection.indexes)
+    if asked is not None:
+        is_possible = match asked:
+            case Method.Exact: true
+            case Method.Quantized: collection.quantizer is not None
+            case Method.Ivf: collection.ivf is not None
+            case Method.Hnsw: collection.hnsw is not None
+            case Method.Filter: estimate is not None
+        if not is_possible:
+            return Result.Err(Fault.NoIndex)
+        return Result.Ok(Plan(method=asked, estimate=estimate))
+    if estimate is not None:
+        if few_enough(estimate, limit, collection.points.live()):
+            return Result.Ok(Plan(method=Method.Filter, estimate=estimate))
+    return Result.Ok(Plan(method=usual_method(collection), estimate=estimate))
+
+
+def usual_method(collection: Collection) -> Method:
+    """The best index that a collection has."""
+    if collection.hnsw is not None:
+        return Method.Hnsw
+    if collection.ivf is not None:
+        return Method.Ivf
+    if collection.quantizer is not None:
+        return Method.Quantized
+    return Method.Exact

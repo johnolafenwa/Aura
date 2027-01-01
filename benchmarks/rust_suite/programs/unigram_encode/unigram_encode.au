@@ -1,0 +1,243 @@
+# Splits sentences into the pieces with the best total score, as SentencePiece does.
+#
+# A trie holds the pieces. For each place in the sentence the program keeps the
+# best way to get there, then walks back from the end. Only the encoding is
+# timed as work.
+import sys
+import time
+
+STARTS = [
+    "b",
+    "br",
+    "c",
+    "d",
+    "f",
+    "gl",
+    "h",
+    "k",
+    "l",
+    "m",
+    "n",
+    "p",
+    "s",
+    "st",
+    "t",
+    "w",
+]
+MIDDLES = ["a", "e", "i", "o", "u", "ai", "ee", "é"]
+ENDS = ["", "n", "r", "s", "ng", "ck", "ly", "tion"]
+UNKNOWN = 0
+# Pieces show a space as this mark.
+SPACE = "▁"
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+
+def make_word(rng: mut Rng) -> str:
+    mut word = ""
+    for _ in range(1 + rng.next() % 4):
+        r = rng.next()
+        word += STARTS[r % 16] + MIDDLES[r // 16 % 8]
+    return word + ENDS[rng.next() % 8]
+
+
+def make_sentence(words: list[str], rng: mut Rng) -> str:
+    mut parts: list[str] = []
+    for _ in range(10 + rng.next() % 40):
+        style = rng.next() % 24
+        word = words[rng.next() % (1 + rng.next() % words.len())].clone()
+        if style == 0:
+            # Digits are not in the vocabulary.
+            parts.append((rng.next() % 5000).to_string())
+        elif style == 1:
+            parts.append(word + ",")
+        elif style == 2:
+            parts.append(make_word(rng) + make_word(rng))
+        elif style == 3:
+            parts.append(word + "世界")
+        else:
+            parts.append(word)
+    return " ".join(parts)
+
+
+class Piece:
+    text: str
+    score: float64
+
+
+# Common pieces have scores near zero. Every score is a whole number of 256ths.
+def make_pieces(words: list[str], rng: mut Rng) -> list[Piece]:
+    mut texts = ["<unk>", SPACE.clone(), ",", ".", "世"]
+    texts.extend("abcdefghijklmnopqrstuvwxyé".chars())
+    singles = texts.len()
+    for start in STARTS:
+        for middle in MIDDLES:
+            texts.append(start + middle)
+            texts.append(SPACE + start + middle)
+    for end in ENDS:
+        texts.append(end.clone())
+    for i in range(words.len() // 3):
+        texts.append(SPACE + words[i])
+        if i % 4 == 0:
+            texts.append(words[i].clone())
+    mut seen: set[str] = {""}
+    mut pieces: list[Piece] = []
+    for i in range(texts.len()):
+        if texts[i] not in seen:
+            seen.add(texts[i].clone())
+            lowest = 2400 if i < singles else 1000
+            score = -(lowest + rng.next() % 1200).to_float() / 256.0
+            pieces.append(Piece(text=texts[i].clone(), score=score))
+    return pieces
+
+
+class Node:
+    children: dict[uint8, int64]
+    # The piece that ends here, or -1.
+    piece: int64
+
+
+class Model:
+    pieces: list[Piece]
+    nodes: list[Node]
+    unknown_score: float64
+
+    def insert(mut self, text: str, piece: int64):
+        mut at = 0
+        for byte in text.to_bytes():
+            mut next = -1
+            match self.nodes[at].children.get(byte):
+                case Lookup.Found(child):
+                    next = child
+                case Lookup.Missing:
+                    pass
+            if next < 0:
+                next = self.nodes.len()
+                self.nodes.append(Node(children={}, piece=-1))
+                self.nodes[at].children[byte] = next
+            at = next
+        self.nodes[at].piece = piece
+
+    def encode(self, sentence: str) -> list[int64]:
+        text = (SPACE + sentence.replace(" ", SPACE)).to_bytes()
+        # The best way to reach each place: its score, where its last piece starts, and that piece.
+        mut best = [Step(score=0.0, start=-1, piece=UNKNOWN)] * (text.len() + 1)
+        best[0].start = 0
+        mut start = 0
+        while start < text.len():
+            here = best[start].score
+            next = start + letter_size(text[start])
+            mut whole_letter = false
+            mut node = 0
+            mut at = start
+            while at < text.len():
+                match self.nodes[node].children.get(text[at]):
+                    case Lookup.Found(child):
+                        node = child
+                    case Lookup.Missing:
+                        break
+                at += 1
+                piece = self.nodes[node].piece
+                if piece >= 0:
+                    improve(
+                        best,
+                        at,
+                        Step(
+                            score=here + self.pieces[piece].score,
+                            start=start,
+                            piece=piece,
+                        ),
+                    )
+                    if at == next:
+                        whole_letter = true
+            if not whole_letter:
+                improve(
+                    best,
+                    next,
+                    Step(score=here + self.unknown_score, start=start, piece=UNKNOWN),
+                )
+            start = next
+        mut ids: list[int64] = []
+        mut at = text.len()
+        while at > 0:
+            step = best[at]
+            # Unknown letters in a row are one piece.
+            if step.piece != UNKNOWN or ids.is_empty() or ids[-1] != UNKNOWN:
+                ids.append(step.piece)
+            at = step.start
+        ids.reverse()
+        return ids
+
+
+copy class Step:
+    score: float64
+    start: int64
+    piece: int64
+
+
+def improve(best: mut list[Step], at: int64, step: Step):
+    if best[at].start < 0 or step.score > best[at].score:
+        best[at] = step
+
+
+def letter_size(first: uint8) -> int64:
+    if first < 0x80:
+        return 1
+    if first < 0xE0:
+        return 2
+    return 3 if first < 0xF0 else 4
+
+
+def make_model(pieces: own list[Piece]) -> Model:
+    mut lowest = 0.0
+    for piece in pieces:
+        lowest = min(lowest, piece.score)
+    mut model = Model(
+        pieces=[],
+        nodes=[Node(children={}, piece=-1)],
+        unknown_score=lowest - 10.0,
+    )
+    for id, piece in enumerate(pieces):
+        model.insert(piece.text, id)
+    model.pieces = pieces
+    return model
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    count = to_int(sys.args()[0])
+    mut rng = Rng(state=317)
+    words = [make_word(rng) for _ in range(6000)]
+    model = make_model(make_pieces(words, rng))
+    sentences = [make_sentence(words, rng) for _ in range(count)]
+    started = time.monotonic()
+    encoded = [model.encode(sentence) for sentence in sentences]
+    eprint(f"work_s {(time.monotonic() - started).to_ms() / 1000.0:.6f}")
+    mut size = 0
+    for sentence in sentences:
+        size += sentence.byte_len()
+    mut tokens = 0
+    mut unknown = 0
+    mut checksum = 0
+    for ids in encoded:
+        tokens += ids.len()
+        unknown += ids.count(UNKNOWN)
+        for id in ids:
+            checksum = (checksum * 31 + id) % 1000000007
+    print(
+        f"unigram_encode sentences={count} bytes={size} vocabulary={model.pieces.len()} tokens={tokens} unknown={unknown} checksum={checksum}"
+    )

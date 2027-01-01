@@ -1,0 +1,172 @@
+# Times as seconds since 1970-01-01T00:00:00 and lengths of time, SPEC.md
+# sections 2 and 4.
+
+public DAY: int64 = 86400
+public HOUR: int64 = 3600
+public MINUTE: int64 = 60
+# The first second of the year 2100.
+END_OF_TIME: int64 = 4102444800
+public LONGEST: int64 = 3153600000
+
+POINT_LIKE: list[int64] = [4, 7, 10, 13, 16]
+MARKS: list[uint8] = [45, 45, 84, 58, 58]
+
+
+copy class Civil:
+    """A date in its parts."""
+    year: int64
+    month: int64
+    day: int64
+
+
+def month_length(year: int64, month: int64) -> int64:
+    """The number of days in a month."""
+    ensures 28 <= result and result <= 31
+    if month == 2:
+        if year % 4 == 0 and (year % 100 != 0 or year % 400 == 0):
+            return 29
+        return 28
+    if month == 4 or month == 6 or month == 9 or month == 11:
+        return 30
+    return 31
+
+
+def to_days(date: Civil) -> int64:
+    """Days since 1970-01-01. Years are counted from March, so that the leap
+    day comes last."""
+    requires 1970 <= date.year and date.year <= 2099
+    requires 1 <= date.month and date.month <= 12
+    requires 1 <= date.day and date.day <= 31
+    mut year = date.year
+    mut month = date.month - 3
+    if month < 0:
+        month += 12
+        year -= 1
+    era = year // 400
+    year_of_era = year - era * 400
+    day_of_year = (153 * month + 2) // 5 + date.day - 1
+    day_of_era = year_of_era * 365 + year_of_era // 4 - year_of_era // 100 + day_of_year
+    return era * 146097 + day_of_era - 719468
+
+
+def from_days(days: int64) -> Civil:
+    """The date of a day's number."""
+    shifted = days + 719468
+    era = shifted // 146097
+    day_of_era = shifted - era * 146097
+    leaps = day_of_era // 1460 - day_of_era // 36524 + day_of_era // 146096
+    year_of_era = (day_of_era - leaps) // 365
+    before = 365 * year_of_era + year_of_era // 4 - year_of_era // 100
+    day_of_year = day_of_era - before
+    month = (5 * day_of_year + 2) // 153
+    day = day_of_year - (153 * month + 2) // 5 + 1
+    if month < 10:
+        return Civil(year=year_of_era + era * 400, month=month + 3, day=day)
+    return Civil(year=year_of_era + era * 400 + 1, month=month - 9, day=day)
+
+
+public def rounded_down(value: int64, step: int64) -> int64:
+    """The largest multiple of `step` that is not above `value`."""
+    requires step > 0
+    requires -1000000000000000000 <= value and value <= 1000000000000000000
+    ensures result <= value and value < result + step
+    return value - value % step
+
+
+public def time_text(seconds: int64) -> str:
+    """`2024-02-29T13:05:00`."""
+    date = from_days(seconds // DAY)
+    rest = seconds % DAY
+    hour = rest // HOUR
+    minute = rest % HOUR // MINUTE
+    second = rest % MINUTE
+    return (
+        f"{date.year:04}-{date.month:02}-{date.day:02}T{hour:02}:{minute:02}:{second:02}"
+    )
+
+
+public def optional_time(seconds: int64) -> str:
+    """The text of a time, or `-` when there is none."""
+    if seconds < 0:
+        return "-"
+    return time_text(seconds)
+
+
+def is_digit(byte: uint8) -> bool:
+    ensures result == (48 <= byte and byte <= 57)
+    return byte >= 48 and byte <= 57
+
+
+def pair(data: list[uint8], at: int64) -> int64:
+    """The value of two digits."""
+    requires 0 <= at and at + 1 < len(data)
+    return ((data[at] as int64) - 48) * 10 + (data[at + 1] as int64) - 48
+
+
+def has_digits(data: list[uint8], start: int64, end: int64) -> bool:
+    """Whether a range holds digits, and marks where a time has them."""
+    requires 0 <= start and start <= end and end <= len(data)
+    for at in range(start, end):
+        mark = at - start
+        if POINT_LIKE.contains(mark):
+            if data[at] != MARKS[POINT_LIKE.index(mark)]:
+                return false
+        elif not is_digit(data[at]):
+            return false
+    return true
+
+
+public def parse_date(data: list[uint8], start: int64) -> int64 | None:
+    """The first second of the day written as `YYYY-MM-DD` from `start` on, or
+    None."""
+    requires 0 <= start
+    if start + 10 > len(data) or not has_digits(data, start, start + 10):
+        return None
+    date = Civil(
+        year=pair(data, start) * 100 + pair(data, start + 2),
+        month=pair(data, start + 5),
+        day=pair(data, start + 8),
+    )
+    if date.year < 1970 or date.year > 2099 or date.month < 1 or date.month > 12:
+        return None
+    if date.day < 1 or date.day > month_length(date.year, date.month):
+        return None
+    return to_days(date) * DAY
+
+
+public def parse_time(data: list[uint8], start: int64, end: int64) -> int64 | None:
+    """The time written as exactly `YYYY-MM-DDTHH:MM:SS`, or None."""
+    requires 0 <= start and start <= end and end <= len(data)
+    if end - start != 19 or not has_digits(data, start, end):
+        return None
+    day = parse_date(data, start)
+    if day is None:
+        return None
+    hour = pair(data, start + 11)
+    minute = pair(data, start + 14)
+    second = pair(data, start + 17)
+    if hour > 23 or minute > 59 or second > 59:
+        return None
+    return day + hour * HOUR + minute * MINUTE + second
+
+
+public def unit_seconds(letter: uint8) -> int64:
+    """The seconds in a unit of a duration, or 0 when it is none."""
+    ensures 0 <= result and result <= 86400
+    return match letter:
+        case 115: 1
+        case 109: MINUTE
+        case 104: HOUR
+        case 100: DAY
+        case _: 0
+
+
+public def duration_text(seconds: int64) -> str:
+    """A length of time in the largest unit that divides it."""
+    if seconds == 0 or seconds % MINUTE != 0:
+        return f"{seconds}s"
+    if seconds % DAY == 0:
+        return f"{seconds // DAY}d"
+    if seconds % HOUR == 0:
+        return f"{seconds // HOUR}h"
+    return f"{seconds // MINUTE}m"

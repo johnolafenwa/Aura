@@ -1,0 +1,1101 @@
+# Runs a plan: a tree of runs with one virtual clock, one log and one table.
+# SPEC.md section 11 gives the rules and the order in which they are followed.
+from canonical import canonical
+from canonical import shown_text
+from conversation import Message
+from conversation import Role
+from conversation import compact
+from conversation import new_message
+from conversation import tool_message
+from conversation import total_cost
+from definitions import Access
+from definitions import Action
+from definitions import Agent
+from definitions import Limits
+from definitions import Plan
+from definitions import Step
+from definitions import access_name
+from evaluate import evaluate
+from evaluate import flag
+from faults import Halt
+from faults import Problem
+from faults import problem
+from faults import type_problem
+from journal import Journal
+from journal import Taken
+from journal import flag_entry
+from journal import number_entry
+from journal import text_entry
+from letters import clip
+from paths import normalized
+from random_numbers import Generator
+from random_numbers import new_generator
+from replies import Call
+from replies import Reply
+from replies import receive
+from replies import reply_to
+from runs import Activity
+from runs import Run
+from runs import RunStatus
+from runs import StepStatus
+from runs import fill_parameters
+from runs import new_activity
+from runs import new_run
+from runs import step_status_name
+from schedule import Event
+from schedule import Schedule
+from schedule import Wake
+from schedule import new_schedule
+from statements import AnswerRule
+from statements import Decision
+from toolbox import Caller
+from toolbox import Done
+from toolbox import KeyTable
+from toolbox import demands
+from toolbox import entries_in
+from toolbox import is_builtin
+from toolbox import new_table
+from toolbox import perform
+from toolbox import text_in
+from values import Entry
+from values import Value
+from values import copied
+from values import object
+from values import problem_value
+from world import World
+
+# How many runs a run can be inside of.
+MOST_DEPTH = 3
+
+
+public enum Status:
+    """How far a run got."""
+    Done
+    Failed
+    Stopped
+    # For approvals by a person.
+    Waiting
+    # The record of the log that did not fit.
+    Diverged(record: int64)
+
+
+public class Approval:
+    """A call that waits for an answer."""
+    public id: int64
+    public activity: int64
+    public tool: str
+    public arguments: Value
+
+
+public class Engine:
+    public name: str
+    # The first run is the one that a statement began.
+    public runs: list[Run]
+    public activities: list[Activity]
+    public journal: Journal
+    schedule: Schedule
+    public clock: int64
+    public table: KeyTable
+    # Draws the waits between attempts.
+    public generator: Generator
+    seed: int64
+    rules: list[AnswerRule]
+    public approvals: list[Approval]
+    # The last id of an approval.
+    public last_approval: int64
+    # How often each scripted tool and each model was called.
+    public tool_calls: list[int64]
+    public model_calls: list[int64]
+    # The pieces of all replies.
+    public pieces: int64
+    # What was done and not taken from the log.
+    public tools_done: int64
+    public models_done: int64
+
+    public spec def is_sound(self) -> bool:
+        return 0 <= self.journal.count and self.generator.is_ready()
+
+    public def go(
+        mut self,
+        world: World,
+        plan: int64,
+        arguments: own list[Value],
+        answers: own list[Decision],
+    ) -> Result[Status, Halt]:
+        """Runs a plan until it ends or can go no further. `answers` are those
+        of a person, for when the log is used up."""
+        match own self.work(world, plan, arguments, answers):
+            case Result.Ok(_):
+                is_done = self.runs[0].status == RunStatus.Done
+                return Result.Ok(Status.Done if is_done else Status.Failed)
+            case Result.Err(halt):
+                return match halt:
+                    case Halt.Stopped: Result.Ok(Status.Stopped)
+                    case Halt.Waiting: Result.Ok(Status.Waiting)
+                    case Halt.Diverged(record): Result.Ok(Status.Diverged(record))
+                    case Halt.Io: Result.Err(Halt.Io)
+
+    public def work(
+        mut self,
+        world: World,
+        plan: int64,
+        arguments: own list[Value],
+        answers: own list[Decision],
+    ) -> Result[None, Halt]:
+        try self.begin(world, plan, arguments, -1)
+        mut next_answer = 0
+        while self.runs[0].is_running():
+            invariant self.is_sound()
+            if not self.schedule.is_empty():
+                event = self.schedule.next()
+                if self.is_alive(event.activity):
+                    self.clock = event.time
+                    try self.wake(world, event.activity, event.wake)
+            elif self.journal.has_more():
+                answer = try self.journal.given_answer()
+                if not self.waits_for(answer.id):
+                    return Result.Err(self.journal.diverged())
+                try self.answer(world, answer)
+            else:
+                while next_answer < len(answers) and not self.waits_for(
+                    answers[next_answer].id
+                ):
+                    invariant self.is_sound()
+                    next_answer += 1
+                if next_answer >= len(answers) or not self.journal.is_live():
+                    return Result.Err(Halt.Waiting)
+                try self.answer(world, answers[next_answer])
+                next_answer += 1
+        return Result.Ok(None)
+
+    # Looking things up.
+
+    public def is_alive(self, activity: int64) -> bool:
+        view it = self.activities[activity]
+        return not it.has_ended and self.runs[it.run].is_running()
+
+    public def plan_of(self, world: World, run: int64) -> view Plan from world:
+        return view world.catalog.plans[self.runs[run].plan]
+
+    public def step_of(self, world: World, activity: int64) -> view Step from world:
+        view it = self.activities[activity]
+        return view world.catalog.plans[self.runs[it.run].plan].steps[it.step]
+
+    public def agent_of(self, world: World, activity: int64) -> view Agent from world:
+        return view world.catalog.agents[self.activities[activity].agent]
+
+    public def is_asking(self, world: World, activity: int64) -> bool:
+        """Whether an activity talks to a model."""
+        return match self.step_of(world, activity).action:
+            case Action.Ask(_): true
+            case _: false
+
+    public def lineage(self, activity: int64) -> list[int64]:
+        """An activity and those whose runs it is in, from the inside out."""
+        mut found: list[int64] = []
+        mut at = activity
+        while at >= 0:
+            found.append(at)
+            at = self.runs[self.activities[at].run].parent
+        return found
+
+    public def locals_of(self, world: World, activity: int64) -> list[Value]:
+        """The item and its number, for a step with `each`."""
+        view it = self.activities[activity]
+        if self.step_of(world, activity).each is None:
+            return []
+        view state = self.runs[it.run].steps[it.step]
+        return [copied(state.items[it.item]), Value.Int(it.item)]
+
+    # Records.
+
+    public def record(
+        mut self,
+        world: World,
+        run: int64,
+        kind: str,
+        entries: own list[Entry],
+    ) -> Result[None, Halt]:
+        mut all = entries
+        all.append(number_entry("t", self.clock))
+        all.append(text_entry("e", kind))
+        all.append(text_entry("r", self.runs[run].id))
+        return self.journal.record(all, world.checksums)
+
+    public def record_work(
+        mut self,
+        world: World,
+        activity: int64,
+        kind: str,
+        entries: own list[Entry],
+    ) -> Result[None, Halt]:
+        """A record that names the step."""
+        mut all = entries
+        all.append(text_entry("step", self.step_of(world, activity).name))
+        run = self.activities[activity].run
+        return self.record(world, run, kind, all)
+
+    public def record_step(
+        mut self,
+        world: World,
+        run: int64,
+        step: int64,
+    ) -> Result[None, Halt]:
+        view plan = self.plan_of(world, run)
+        view value = self.runs[run].values[len(plan.parameters) + step]
+        sum = world.checksums.crc_text(canonical(value))
+        status = step_status_name(self.runs[run].steps[step].status)
+        entries = [
+            text_entry("step", plan.steps[step].name),
+            text_entry("status", status),
+            text_entry("crc", sum),
+        ]
+        return self.record(world, run, "step", entries)
+
+    # Runs and their steps.
+
+    public def begin(
+        mut self,
+        world: World,
+        place: int64,
+        arguments: own list[Value],
+        parent: int64,
+    ) -> Result[None, Halt]:
+        """Starts a run of a plan for an activity, or the first one."""
+        view plan = world.catalog.plans[place]
+        mut id = "0"
+        mut depth = 0
+        if parent >= 0:
+            above = self.activities[parent].run
+            self.runs[above].children += 1
+            id = f"{self.runs[above].id}.{self.runs[above].children}"
+            depth = self.runs[above].depth + 1
+        mut shown: list[Entry] = []
+        for i in range(len(arguments)):
+            invariant self.is_sound()
+            name = plan.parameters[i].name.clone()
+            shown.append(Entry(name=name, value=copied(arguments[i])))
+        mut entries = [
+            text_entry("plan", plan.name),
+            Entry(name="args", value=object(shown)),
+            text_entry("agent", world.catalog.agents[plan.agent].name),
+        ]
+        if parent < 0:
+            entries.append(number_entry("seed", self.seed))
+            entries.append(Entry(name="answers", value=shown_rules(self.rules)))
+        run = len(self.runs)
+        self.runs.append(new_run(id, plan, place, arguments, parent, depth, self.clock))
+        try self.record(world, run, "start", entries)
+        return self.advance(world, run)
+
+    public def advance(mut self, world: World, run: int64) -> Result[None, Halt]:
+        """Opens steps and starts items for as long as some can."""
+        if self.runs[run].is_advancing:
+            return Result.Ok(None)
+        self.runs[run].is_advancing = true
+        view plan = self.plan_of(world, run)
+        mut goes_on = true
+        while goes_on and self.runs[run].is_running():
+            invariant self.is_sound()
+            goes_on = false
+            for step in range(len(plan.steps)):
+                invariant self.is_sound()
+                if not self.runs[run].is_running():
+                    break
+                if self.runs[run].can_open(plan, step):
+                    goes_on = true
+                    try self.open(world, run, step)
+                while self.runs[run].can_start(plan, step):
+                    invariant self.is_sound()
+                    goes_on = true
+                    next = self.runs[run].steps[step].next
+                    activity = self.runs[run].steps[step].activities[next]
+                    self.runs[run].steps[step].next = next + 1
+                    try self.start(world, activity)
+        self.runs[run].is_advancing = false
+        if not self.runs[run].is_running() or not self.runs[run].is_settled():
+            return Result.Ok(None)
+        result = evaluate(plan.result, self.runs[run].values, [])
+        return self.end(world, run, result, "return")
+
+    public def open(
+        mut self,
+        world: World,
+        run: int64,
+        step: int64,
+    ) -> Result[None, Halt]:
+        """Skips a step, or gets its items ready."""
+        view plan = self.plan_of(world, run)
+        view source = plan.steps[step]
+        mut is_wanted = true
+        view condition = source.condition
+        if condition is not None:
+            match own flag(condition, self.runs[run].values, []):
+                case Result.Ok(found):
+                    is_wanted = found
+                case Result.Err(fault):
+                    return self.fail_step(world, run, step, fault)
+        if not is_wanted:
+            self.runs[run].steps[step].status = StepStatus.Skipped
+            return self.record_step(world, run, step)
+        mut count = 1
+        view each = source.each
+        if each is not None:
+            match own evaluate(each, self.runs[run].values, []):
+                case Result.Ok(Value.List(items)):
+                    count = len(items)
+                    self.runs[run].steps[step].items = items
+                case Result.Ok(_):
+                    return self.fail_step(world, run, step, type_problem())
+                case Result.Err(fault):
+                    return self.fail_step(world, run, step, fault)
+        self.runs[run].steps[step].status = StepStatus.Open
+        self.runs[run].steps[step].left = count
+        for item in range(count):
+            invariant self.is_sound()
+            place = len(self.activities)
+            self.activities.append(new_activity(run, step, item, source.agent))
+            self.runs[run].steps[step].activities.append(place)
+            self.runs[run].steps[step].results.append(Value.Null)
+        if count > 0:
+            return Result.Ok(None)
+        self.runs[run].steps[step].status = StepStatus.Done
+        self.runs[run].values[len(plan.parameters) + step] = Value.List([])
+        return self.record_step(world, run, step)
+
+    public def fail_step(
+        mut self,
+        world: World,
+        run: int64,
+        step: int64,
+        fault: own Problem,
+    ) -> Result[None, Halt]:
+        """Ends a run because of one of its steps."""
+        self.runs[run].steps[step].status = StepStatus.Failed
+        name = self.plan_of(world, run).steps[step].name.clone()
+        return self.end(world, run, Result.Err(fault), name)
+
+    public def end(
+        mut self,
+        world: World,
+        run: int64,
+        result: own Result[Value, Problem],
+        step: str,
+    ) -> Result[None, Halt]:
+        """Ends a run and all below it, and tells the activity above it."""
+        mut entries: list[Entry] = []
+        mut status = RunStatus.Done
+        match result:
+            case Result.Ok(value):
+                entries.append(text_entry("status", "done"))
+                entries.append(Entry(name="result", value=copied(value)))
+            case Result.Err(fault):
+                status = RunStatus.Failed
+                entries.append(text_entry("status", "failed"))
+                entries.append(text_entry("error", fault.kind))
+                entries.append(text_entry("detail", fault.detail))
+                entries.append(text_entry("step", step))
+        self.runs[run].status = status
+        self.runs[run].failed_step = step.clone()
+        start = f"{self.runs[run].id}."
+        for i in range(run + 1, len(self.runs)):
+            invariant self.is_sound()
+            if self.runs[i].is_running() and self.runs[i].id.starts_with(start):
+                self.runs[i].status = RunStatus.Cancelled
+        try self.record(world, run, "end", entries)
+        parent = self.runs[run].parent
+        self.runs[run].result = copied_result(result)
+        if parent < 0 or not self.is_alive(parent):
+            return Result.Ok(None)
+        return self.settle(world, parent, result)
+
+    # Activities.
+
+    public def start(mut self, world: World, activity: int64) -> Result[None, Halt]:
+        """Begins the work of an item."""
+        run = self.activities[activity].run
+        place = self.activities[activity].step
+        self.runs[run].active += 1
+        self.runs[run].steps[place].active += 1
+        view step = self.step_of(world, activity)
+        locals = self.locals_of(world, activity)
+        match own evaluate(step.operand, self.runs[run].values, locals):
+            case Result.Err(fault):
+                return self.fail(world, activity, fault)
+            case Result.Ok(value):
+                match step.action:
+                    case Action.Set:
+                        return self.finish(world, activity, value)
+                    case Action.Ask(before):
+                        return self.ask(world, activity, shown_text(value), before)
+                    case Action.Call(tool):
+                        if is_object(value):
+                            return self.request(world, activity, tool, value)
+                        return self.fail(world, activity, type_problem())
+                    case Action.Run(plan):
+                        if is_object(value):
+                            return self.child(world, activity, plan, value)
+                        return self.fail(world, activity, type_problem())
+
+    public def wake(
+        mut self,
+        world: World,
+        activity: int64,
+        wake: own Wake,
+    ) -> Result[None, Halt]:
+        match own wake:
+            case Wake.Settle(result):
+                return self.settle(world, activity, result)
+            case Wake.Hear(reply, calls):
+                return self.hear(world, activity, reply, calls)
+            case Wake.Decide(id, is_yes):
+                return self.decide(world, activity, id, is_yes, "rule")
+            case Wake.Execute:
+                return self.execute(world, activity)
+            case Wake.Speak:
+                return self.speak(world, activity)
+            case Wake.Start(plan):
+                arguments = copied(self.activities[activity].arguments)
+                return self.child(world, activity, plan, arguments)
+
+    public def sleep(mut self, activity: int64, time: int64, wake: own Wake):
+        """Lets an activity go on after some time."""
+        event = Event(time=self.clock + time, activity=activity, wake=wake)
+        self.schedule.add(event)
+
+    public def settle(
+        mut self,
+        world: World,
+        activity: int64,
+        result: own Result[Value, Problem],
+    ) -> Result[None, Halt]:
+        """Takes the result of a tool or a run that an activity waited for."""
+        if self.is_asking(world, activity):
+            size = max(self.agent_of(world, activity).clip, 0)
+            is_ok = result.is_ok()
+            text = clip(canonical(outcome_value(result)), size)
+            message = tool_message(self.activities[activity].tool, text, is_ok)
+            self.activities[activity].messages.append(message)
+            return self.next(world, activity)
+        match own result:
+            case Result.Ok(value):
+                return self.finish(world, activity, value)
+            case Result.Err(fault):
+                again = match self.step_of(world, activity).action:
+                    case Action.Run(plan): Wake.Start(plan)
+                    case _: Wake.Execute
+                return self.retry_or_fail(world, activity, fault, again)
+
+    public def retry_or_fail(
+        mut self,
+        world: World,
+        activity: int64,
+        fault: own Problem,
+        again: own Wake,
+    ) -> Result[None, Halt]:
+        """Tries again after a wait, if the error may pass."""
+        can_pass = match fault.kind:
+            case "unavailable" | "timeout" | "overloaded": true
+            case _: false
+        attempts = self.activities[activity].attempts
+        view retry = self.step_of(world, activity).retry
+        if not can_pass or attempts > retry.count:
+            return self.fail(world, activity, fault)
+        mut wait = min(retry.backoff, retry.most)
+        for _ in range(attempts - 1):
+            invariant self.is_sound()
+            # More could not be told from the most.
+            wait = min(wait * retry.factor, retry.most)
+        wait += self.generator.up_to(max(wait, 0) // 4 + 1)
+        entries = [number_entry("attempt", attempts), number_entry("wait", wait)]
+        try self.record_work(world, activity, "retry", entries)
+        self.sleep(activity, wait, again)
+        return Result.Ok(None)
+
+    public def finish(
+        mut self,
+        world: World,
+        activity: int64,
+        value: own Value,
+    ) -> Result[None, Halt]:
+        """Ends an activity with its value, and its step after the last."""
+        self.leave(activity)
+        run = self.activities[activity].run
+        step = self.activities[activity].step
+        item = self.activities[activity].item
+        self.runs[run].steps[step].results[item] = value
+        self.runs[run].steps[step].left -= 1
+        if self.runs[run].steps[step].left == 0:
+            has_items = self.step_of(world, activity).each is not None
+            results = self.runs[run].steps[step].results.copy()
+            place = len(self.plan_of(world, run).parameters) + step
+            is_recovered = self.runs[run].steps[step].is_recovered
+            status = StepStatus.Recovered if is_recovered else StepStatus.Done
+            self.runs[run].steps[step].status = status
+            self.runs[run].values[place] = (
+                Value.List(results) if has_items else copied(results[0])
+            )
+            try self.record_step(world, run, step)
+        return self.advance(world, run)
+
+    public def fail(
+        mut self,
+        world: World,
+        activity: int64,
+        fault: own Problem,
+    ) -> Result[None, Halt]:
+        """Ends an activity with an error, which its step may make up for."""
+        run = self.activities[activity].run
+        step = self.activities[activity].step
+        mut last = fault
+        view recovery = self.step_of(world, activity).recovery
+        if recovery is not None:
+            mut locals = self.locals_of(world, activity)
+            locals.append(problem_value("kind", last.kind, last.detail))
+            match own evaluate(recovery, self.runs[run].values, locals):
+                case Result.Ok(value):
+                    self.runs[run].steps[step].is_recovered = true
+                    return self.finish(world, activity, value)
+                case Result.Err(other):
+                    last = other
+        self.leave(activity)
+        return self.fail_step(world, run, step, last)
+
+    public def leave(mut self, activity: int64):
+        """Counts an activity as ended."""
+        run = self.activities[activity].run
+        step = self.activities[activity].step
+        self.activities[activity].has_ended = true
+        self.runs[run].active -= 1
+        self.runs[run].steps[step].active -= 1
+
+    # Budgets.
+
+    public def has_budget(
+        mut self,
+        world: World,
+        activity: int64,
+        tokens: int64,
+    ) -> Result[bool, Halt]:
+        """Whether a run and those above it may do one more thing. The first
+        that may not is ended."""
+        for at in self.lineage(activity):
+            invariant self.is_sound()
+            run = self.activities[at].run
+            view limits = self.plan_of(world, run).limits
+            limit = used_up(self.runs[run], limits, tokens, self.clock)
+            if limit is not None:
+                step = self.activities[at].step
+                fault = problem("budget", limit)
+                try self.fail_step(world, run, step, fault)
+                return Result.Ok(false)
+        return Result.Ok(true)
+
+    public def use(mut self, activity: int64, steps: int64, tokens: int64):
+        for at in self.lineage(activity):
+            invariant self.is_sound()
+            run = self.activities[at].run
+            self.runs[run].steps_used += steps
+            self.runs[run].tokens_used += tokens
+
+    # Tools.
+
+    public def request(
+        mut self,
+        world: World,
+        activity: int64,
+        tool: str,
+        arguments: own Value,
+    ) -> Result[None, Halt]:
+        """Looks whether an activity may call a tool, and calls it or asks a
+        person first."""
+        self.activities[activity].tool = tool.clone()
+        match own self.permitted(world, activity, tool, arguments):
+            case Result.Err(fault):
+                return self.refuse(world, activity, tool, fault)
+            case Result.Ok(checked):
+                self.activities[activity].arguments = checked
+        if not self.agent_of(world, activity).approve.contains(tool):
+            return self.execute(world, activity)
+        self.last_approval += 1
+        id = self.last_approval
+        shown = copied(self.activities[activity].arguments)
+        entries = [
+            number_entry("id", id),
+            text_entry("tool", tool),
+            Entry(name="args", value=copied(shown)),
+        ]
+        try self.record_work(world, activity, "ask", entries)
+        rule = self.rule_for(tool)
+        if rule is not None:
+            wake = Wake.Decide(id, self.rules[rule].is_yes)
+            after = self.rules[rule].after
+            self.sleep(activity, after, wake)
+            return Result.Ok(None)
+        self.approvals.append(
+            Approval(id=id, activity=activity, tool=tool.clone(), arguments=shown)
+        )
+        return Result.Ok(None)
+
+    public def rule_for(self, tool: str) -> int64 | None:
+        """The first answer given ahead that fits a tool."""
+        ensures result is None or (0 <= result and result < len(self.rules))
+        for i in range(len(self.rules)):
+            if self.rules[i].tool == "all" or self.rules[i].tool == tool:
+                return i
+        return None
+
+    public def refuse(
+        mut self,
+        world: World,
+        activity: int64,
+        tool: str,
+        fault: own Problem,
+    ) -> Result[None, Halt]:
+        entries = [
+            text_entry("tool", tool),
+            text_entry("error", fault.kind),
+            text_entry("detail", fault.detail),
+        ]
+        try self.record_work(world, activity, "refuse", entries)
+        return self.settle(world, activity, Result.Err(fault))
+
+    public def caller(self, activity: int64) -> Caller:
+        mut agents: list[int64] = []
+        for at in self.lineage(activity):
+            agents.append(self.activities[at].agent)
+        return Caller(agents=agents)
+
+    public def permitted(
+        self,
+        world: World,
+        activity: int64,
+        tool: str,
+        arguments: Value,
+    ) -> Result[Value, Problem]:
+        """The arguments with their defaults, or why the call is refused."""
+        view agent = self.agent_of(world, activity)
+        if not agent.tools.contains(tool):
+            return Result.Err(problem("denied", f"tool {tool}"))
+        checked = try world.check_arguments(tool, arguments)
+        entries = entries_of(checked)
+        caller = self.caller(activity)
+        # A scripted tool has a name of its own, so it demands nothing.
+        for demand in try demands(tool, entries):
+            mut path = demand.path.clone()
+            if demand.access != Access.Table:
+                path = try normalized(path)
+            if not caller.may(world.catalog, demand.access, path):
+                what = access_name(demand.access)
+                return Result.Err(problem("denied", f"{what} {path}"))
+        if tool == "delegate":
+            plan = text_in(entries, "plan")
+            if not agent.plans.contains(plan):
+                return Result.Err(problem("denied", f"plan {plan}"))
+        return Result.Ok(checked)
+
+    public def waits_for(self, id: int64) -> bool:
+        """Whether an approval still waits for a person."""
+        for approval in self.approvals:
+            invariant self.is_sound()
+            if approval.id == id:
+                return self.is_alive(approval.activity)
+        return false
+
+    public def waiting(self) -> list[Approval]:
+        """The approvals that wait, by their ids."""
+        mut found: list[Approval] = []
+        for approval in own self.approvals.copy():
+            invariant self.is_sound()
+            if self.is_alive(approval.activity):
+                found.append(approval)
+        return found
+
+    public def answer(
+        mut self,
+        world: World,
+        answer: Decision,
+    ) -> Result[None, Halt]:
+        """Goes on with a call that waited for a person."""
+        for i in range(len(self.approvals)):
+            invariant self.is_sound()
+            if self.approvals[i].id == answer.id:
+                activity = self.approvals[i].activity
+                _ = self.approvals.pop(i)
+                return self.decide(world, activity, answer.id, answer.is_yes, "person")
+        return Result.Ok(None)
+
+    public def decide(
+        mut self,
+        world: World,
+        activity: int64,
+        id: int64,
+        is_yes: bool,
+        by: str,
+    ) -> Result[None, Halt]:
+        run = self.activities[activity].run
+        entries = [
+            number_entry("id", id),
+            flag_entry("yes", is_yes),
+            text_entry("by", by),
+        ]
+        try self.record(world, run, "answer", entries)
+        if is_yes:
+            return self.execute(world, activity)
+        fault = problem("refused", self.activities[activity].tool)
+        return self.settle(world, activity, Result.Err(fault))
+
+    public def execute(mut self, world: World, activity: int64) -> Result[None, Halt]:
+        """Calls the tool that an activity asked for."""
+        tool = self.activities[activity].tool.clone()
+        arguments = entries_of(self.activities[activity].arguments)
+        if tool == "delegate":
+            return self.delegate(world, activity, arguments)
+        if not (try self.has_budget(world, activity, 0)):
+            return Result.Ok(None)
+        is_asking = self.is_asking(world, activity)
+        if not is_asking:
+            self.activities[activity].attempts += 1
+        attempt = 1 if is_asking else self.activities[activity].attempts
+        self.use(activity, 1, 0)
+        given = try self.journal.taken("tool")
+        scripted = None if is_builtin(tool) else world.catalog.find_tool(tool)
+        if scripted is not None:
+            self.tool_calls[scripted] += 1
+        mut done = Done(result=Result.Ok(Value.Null), cost=0)
+        match own given:
+            case Taken.Result(result, cost, _) if (
+                scripted is not None or not tool.starts_with("table_")
+            ):
+                done = Done(result=result, cost=cost)
+            case _:
+                self.tools_done += 1
+                done = self.call(world, activity, tool, arguments, scripted)
+                limit = self.step_of(world, activity).timeout
+                if not is_asking and limit is not None and limit < done.cost:
+                    late = problem("timeout", f"{limit} ms")
+                    done = Done(result=Result.Err(late), cost=limit)
+        mut entries = [
+            text_entry("tool", tool),
+            Entry(name="args", value=Value.Object(arguments)),
+            number_entry("attempt", attempt),
+            number_entry("cost", done.cost),
+        ]
+        match done.result:
+            case Result.Ok(value):
+                entries.append(flag_entry("ok", true))
+                entries.append(Entry(name="out", value=copied(value)))
+            case Result.Err(fault):
+                if fault.is_io():
+                    return Result.Err(Halt.Io)
+                add_fault(entries, fault)
+        try self.record_work(world, activity, "tool", entries)
+        self.sleep(activity, done.cost, Wake.Settle(done.result))
+        return Result.Ok(None)
+
+    public def call(
+        mut self,
+        world: World,
+        activity: int64,
+        name: str,
+        arguments: list[Entry],
+        scripted: int64 | None,
+    ) -> Done:
+        """Does what a tool does."""
+        if scripted is None:
+            caller = self.caller(activity)
+            return perform(
+                name,
+                arguments,
+                caller,
+                world.catalog,
+                world.workspace,
+                self.table,
+            )
+        view tool = world.catalog.tools[scripted]
+        calls = self.tool_calls[scripted]
+        if calls <= tool.fail:
+            fault = problem(tool.error, f"call {calls}")
+            return Done(result=Result.Err(fault), cost=tool.latency)
+        locals = [Value.Object(arguments.copy()), Value.Int(calls)]
+        return Done(result=evaluate(tool.result, [], locals), cost=tool.latency)
+
+    # Runs below others.
+
+    public def delegate(
+        mut self,
+        world: World,
+        activity: int64,
+        arguments: list[Entry],
+    ) -> Result[None, Halt]:
+        plan = world.catalog.find_plan(text_in(arguments, "plan"))
+        if plan is None:
+            return Result.Ok(None)
+        given = Value.Object(entries_in(arguments, "args"))
+        return self.child(world, activity, plan, given)
+
+    public def child(
+        mut self,
+        world: World,
+        activity: int64,
+        plan: int64,
+        arguments: own Value,
+    ) -> Result[None, Halt]:
+        """Starts a run for an activity."""
+        match own self.child_values(world, activity, plan, arguments):
+            case Result.Err(fault):
+                return self.settle(world, activity, Result.Err(fault))
+            case Result.Ok(values):
+                if not self.is_asking(world, activity):
+                    self.activities[activity].arguments = arguments
+                self.activities[activity].attempts += 1
+                return self.begin(world, plan, values, activity)
+
+    public def child_values(
+        self,
+        world: World,
+        activity: int64,
+        plan: int64,
+        arguments: Value,
+    ) -> Result[list[Value], Problem]:
+        if self.runs[self.activities[activity].run].depth >= MOST_DEPTH:
+            return Result.Err(problem("depth", f"{MOST_DEPTH}"))
+        return fill_parameters(world.catalog.plans[plan], entries_of(arguments))
+
+    # Models.
+
+    public def ask(
+        mut self,
+        world: World,
+        activity: int64,
+        prompt: own str,
+        before: int64,
+    ) -> Result[None, Halt]:
+        """Begins a conversation, or goes on with that of an earlier step."""
+        mut messages: list[Message] = []
+        if before >= 0:
+            view state = self.runs[self.activities[activity].run].steps[before]
+            if len(state.activities) > 0:
+                messages = self.activities[state.activities[0]].messages.copy()
+        view system = self.agent_of(world, activity).system
+        if len(messages) == 0 and system != "":
+            messages.append(new_message(Role.System, system.clone()))
+        messages.append(new_message(Role.User, prompt.clone()))
+        self.activities[activity].messages = messages
+        self.activities[activity].prompt = prompt
+        return self.turn(world, activity)
+
+    public def turn(mut self, world: World, activity: int64) -> Result[None, Halt]:
+        self.activities[activity].turns += 1
+        most = self.agent_of(world, activity).turns
+        if self.activities[activity].turns > most:
+            return self.fail(world, activity, problem("turns", f"{most}"))
+        self.activities[activity].attempts = 0
+        return self.speak(world, activity)
+
+    public def speak(mut self, world: World, activity: int64) -> Result[None, Halt]:
+        """Sends the conversation to the model."""
+        try self.make_room(world, activity)
+        prompt = total_cost(self.activities[activity].messages)
+        if not (try self.has_budget(world, activity, prompt)):
+            return Result.Ok(None)
+        self.activities[activity].attempts += 1
+        self.use(activity, 1, 0)
+        given = try self.journal.taken("model")
+        place = self.agent_of(world, activity).model
+        self.model_calls[place] += 1
+        calls = self.model_calls[place]
+        mut reply = Reply(text=Result.Ok(""), completion=0, cost=0)
+        match own given:
+            case Taken.Result(result, cost, completion):
+                reply = Reply(text=reply_in(result), completion=completion, cost=cost)
+            case Taken.Nothing:
+                self.models_done += 1
+                reply = self.attempt(world, activity, calls)
+        self.use(activity, 0, prompt + reply.completion)
+        mut entries = [
+            number_entry("turn", self.activities[activity].turns),
+            number_entry("attempt", self.activities[activity].attempts),
+            number_entry("prompt", prompt),
+            number_entry("completion", reply.completion),
+            number_entry("cost", reply.cost),
+        ]
+        match reply.text:
+            case Result.Ok(text):
+                entries.append(flag_entry("ok", true))
+                entries.append(text_entry("reply", text))
+            case Result.Err(fault):
+                add_fault(entries, fault)
+        try self.record_work(world, activity, "model", entries)
+        self.sleep(activity, reply.cost, Wake.Hear(reply.text, calls))
+        return Result.Ok(None)
+
+    public def make_room(mut self, world: World, activity: int64) -> Result[None, Halt]:
+        """Puts a summary in place of old messages when there are too many."""
+        view agent = self.agent_of(world, activity)
+        before = total_cost(self.activities[activity].messages)
+        if before <= agent.memory:
+            return Result.Ok(None)
+        dropped = compact(
+            self.activities[activity].messages,
+            agent.keep,
+            agent.summary,
+        )
+        if dropped == 0:
+            return Result.Ok(None)
+        after = total_cost(self.activities[activity].messages)
+        entries = [
+            number_entry("dropped", dropped),
+            number_entry("before", before),
+            number_entry("after", after),
+        ]
+        return self.record_work(world, activity, "compact", entries)
+
+    public def attempt(self, world: World, activity: int64, calls: int64) -> Reply:
+        """What the model replies, if the step's time limit allows it."""
+        view it = self.activities[activity]
+        view model = world.catalog.models[self.agent_of(world, activity).model]
+        view last = it.messages[len(it.messages) - 1]
+        reply = reply_to(model, last, it.prompt, it.turns, calls)
+        limit = self.step_of(world, activity).timeout
+        if limit is None or limit >= reply.cost:
+            return reply
+        late = problem("timeout", f"{limit} ms")
+        return Reply(text=Result.Err(late), completion=0, cost=limit)
+
+    public def hear(
+        mut self,
+        world: World,
+        activity: int64,
+        reply: own Result[str, Problem],
+        calls: int64,
+    ) -> Result[None, Halt]:
+        """Reads a reply and does what it asks for."""
+        match own reply:
+            case Result.Err(fault):
+                return self.retry_or_fail(world, activity, fault, Wake.Speak)
+            case Result.Ok(text):
+                view model = world.catalog.models[self.agent_of(world, activity).model]
+                answer = receive(model, calls, text)
+                self.pieces += answer.pieces
+                message = new_message(Role.Assistant, text)
+                self.activities[activity].messages.append(message)
+                self.activities[activity].calls += len(answer.calls)
+                if len(answer.calls) > 0:
+                    self.activities[activity].pending = answer.calls
+                    return self.next(world, activity)
+                value = Value.Object(
+                    [
+                        number_entry("calls", self.activities[activity].calls),
+                        Entry(name="text", value=Value.Text(answer.text)),
+                        number_entry("turns", self.activities[activity].turns),
+                    ]
+                )
+                return self.finish(world, activity, value)
+
+    public def next(mut self, world: World, activity: int64) -> Result[None, Halt]:
+        """Goes on with the next call of a reply, or with the next turn."""
+        if len(self.activities[activity].pending) == 0:
+            return self.turn(world, activity)
+        match own self.activities[activity].pending.pop(0):
+            case Call.Tool(name, arguments):
+                return self.request(world, activity, name, arguments)
+            case Call.Malformed(detail):
+                self.activities[activity].tool = "?"
+                return self.refuse(world, activity, "?", problem("malformed", detail))
+
+
+def used_up(run: Run, limits: Limits, tokens: int64, clock: int64) -> str | None:
+    """The limit that a run would go over."""
+    steps = limits.steps
+    if steps is not None and run.steps_used >= steps:
+        return "steps"
+    most = limits.tokens
+    if most is not None and run.tokens_used + tokens > most:
+        return "tokens"
+    time = limits.time
+    if time is not None and clock - run.started >= time:
+        return "time"
+    return None
+
+
+def add_fault(entries: mut list[Entry], fault: Problem):
+    entries.append(flag_entry("ok", false))
+    entries.append(text_entry("error", fault.kind))
+    entries.append(text_entry("detail", fault.detail))
+
+
+def shown_rules(rules: list[AnswerRule]) -> Value:
+    mut shown: list[Value] = []
+    for rule in rules:
+        shown.append(
+            Value.List(
+                [
+                    Value.Text(rule.tool.clone()),
+                    Value.Bool(rule.is_yes),
+                    Value.Int(rule.after),
+                ]
+            )
+        )
+    return Value.List(shown)
+
+
+def is_object(value: Value) -> bool:
+    return match value:
+        case Value.Object(_): true
+        case _: false
+
+
+def entries_of(value: Value) -> list[Entry]:
+    return match value:
+        case Value.Object(entries): entries.copy()
+        case _: []
+
+
+def reply_in(result: own Result[Value, Problem]) -> Result[str, Problem]:
+    """The reply that the log has for a model."""
+    return match own result:
+        case Result.Ok(Value.Text(text)): Result.Ok(text)
+        case Result.Ok(_): Result.Ok("")
+        case Result.Err(fault): Result.Err(fault)
+
+
+def outcome_value(result: Result[Value, Problem]) -> Value:
+    """A result as a model sees it."""
+    return match result:
+        case Result.Ok(value): copied(value)
+        case Result.Err(fault): problem_value("error", fault.kind, fault.detail)
+
+
+def copied_result(result: Result[Value, Problem]) -> Result[Value, Problem]:
+    return match result:
+        case Result.Ok(value): Result.Ok(copied(value))
+        case Result.Err(fault): Result.Err(fault.copied())
+
+
+public def new_engine(
+    name: str,
+    world: World,
+    journal: own Journal,
+    seed: int64,
+    rules: own list[AnswerRule],
+) -> Engine:
+    return Engine(
+        name=name.clone(),
+        runs=[],
+        activities=[],
+        journal=journal,
+        schedule=new_schedule(),
+        clock=0,
+        table=new_table(),
+        generator=new_generator(seed),
+        seed=seed,
+        rules=rules,
+        approvals=[],
+        last_approval=0,
+        tool_calls=[0] * len(world.catalog.tools),
+        model_calls=[0] * len(world.catalog.models),
+        pieces=0,
+        tools_done=0,
+        models_done=0,
+    )

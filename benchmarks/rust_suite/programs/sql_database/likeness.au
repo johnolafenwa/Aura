@@ -1,0 +1,64 @@
+# `LIKE` patterns over UTF-8 bytes, SPEC.md section 4.
+
+ANY_RUN: uint8 = 37
+ANY_ONE: uint8 = 95
+
+
+def lowered(byte: uint8) -> uint8:
+    """The byte, with an ASCII capital made small."""
+    if byte >= 65 and byte <= 90:
+        return byte + 32
+    return byte
+
+
+def next_character(text: list[uint8], at: int64) -> int64:
+    """Where the character after the one at `at` begins."""
+    requires 0 <= at and at < len(text)
+    ensures at < result and result <= len(text)
+    mut next = at + 1
+    while next < len(text) and text[next] >= 128 and text[next] < 192:
+        invariant at < next and next <= len(text)
+        decreases len(text) - next
+        next += 1
+    return next
+
+
+def is_all_runs(pattern: list[uint8], start: int64) -> bool:
+    """Whether only `%` is left in the pattern."""
+    requires 0 <= start
+    for i in range(start, len(pattern)):
+        if pattern[i] != ANY_RUN:
+            return false
+    return true
+
+
+public def matches(text: list[uint8], pattern: list[uint8]) -> bool:
+    """Whether the whole text matches the pattern. On a mismatch, the last `%`
+    seen takes one more character and matching goes on from there."""
+    mut at = 0
+    mut place = 0
+    # The pattern after the last `%`, and the text it was tried at.
+    mut retry_place = -1
+    mut retry_at = 0
+    while at < len(text):
+        invariant 0 <= at and at <= len(text)
+        invariant 0 <= place and place <= len(pattern)
+        invariant retry_place <= len(pattern) and retry_place >= -1
+        invariant 0 <= retry_at and retry_at <= len(text)
+        if place < len(pattern) and pattern[place] == ANY_RUN:
+            place += 1
+            retry_place = place
+            retry_at = at
+        elif place < len(pattern) and pattern[place] == ANY_ONE:
+            at = next_character(text, at)
+            place += 1
+        elif place < len(pattern) and lowered(text[at]) == lowered(pattern[place]):
+            at += 1
+            place += 1
+        elif retry_place >= 0 and retry_at < len(text):
+            retry_at = next_character(text, retry_at)
+            at = retry_at
+            place = retry_place
+        else:
+            return false
+    return is_all_runs(pattern, place)

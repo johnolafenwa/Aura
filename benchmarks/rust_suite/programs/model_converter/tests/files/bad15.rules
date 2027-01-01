@@ -1,0 +1,2 @@
+maybe drop "nothing"
+join "layers.{n:d}.q", "layers.{n}.k" axis 1 into "l.{n}"

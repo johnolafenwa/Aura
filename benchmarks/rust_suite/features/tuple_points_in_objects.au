@@ -1,0 +1,45 @@
+# Measures the length of paths, each an object that holds a list of points.
+import math
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+class Path:
+    name: str
+    points: list[(float64, float64)]
+
+    def length(self) -> float64:
+        mut total = 0.0
+        for i in range(1, len(self.points)):
+            ax, ay = self.points[i - 1]
+            bx, by = self.points[i]
+            total += math.sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay))
+        return total
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 19
+    mut paths: list[Path] = []
+    for i in range(n):
+        mut points: list[(float64, float64)] = []
+        for _ in range(16):
+            seed = step(seed)
+            points.append(((seed % 997).to_float(), (seed // 1000 % 997).to_float()))
+        paths.append(Path(name=f"path{i}", points=points))
+    mut longest = 0.0
+    mut total = 0.0
+    mut letters = 0
+    for _ in range(4):
+        for path in paths:
+            length = path.length()
+            longest = max(longest, length)
+            total += length
+            letters += path.name.byte_len()
+    print(
+        f"tuple_points_in_objects n={n} longest={longest:.4f} total={total:.2f} letters={letters}"
+    )

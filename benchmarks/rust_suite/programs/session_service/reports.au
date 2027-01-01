@@ -1,0 +1,78 @@
+# Validate every expression before touching any rows. Filter and project
+# rows or accumulate groups as we scan, then order and page the results.
+import catalogue
+import expressions
+import faults
+import reportdata
+import resultset
+from catalogue import Schema
+from desk import Desk
+from expressions import Expression
+from expressions import Grouping
+from expressions import Predicate
+from expressions import SortKey
+from faults import Fault
+from input import Form
+
+
+class Plan:
+    predicates: list[Predicate]
+    grouping: Grouping
+    projection: list[Expression]
+    ordering: list[SortKey]
+    skip: int64
+    take: int64
+
+    def matches(self, values: list[int64]) -> bool:
+        for predicate in self.predicates:
+            if not predicate.accepts(values):
+                return false
+        return true
+
+    def execute(
+        self,
+        store: Desk,
+        schema: Schema,
+    ) -> Result[str, Fault]:
+        mut output = resultset.empty()
+        count = reportdata.count(store, schema.source)
+        for position in range(count):
+            values = try reportdata.read(store, schema.source, position)
+            if values.len() != schema.fields.len():
+                return Result.Err(faults.invariant_error())
+            if self.matches(values):
+                output.add(self.grouping, self.projection, values)
+        return Result.Ok(output.page(self.ordering, self.skip, self.take))
+
+
+def prepare(
+    form: Form,
+    schema: Schema,
+) -> Result[Plan, Fault]:
+    predicates = try expressions.filters(form.word("where"), schema)
+    grouping = try expressions.grouping(form.word("group"), schema)
+    projection = try expressions.projection(form.word("select"), schema, grouping)
+    ordering = try expressions.ordering(form.word("order"), projection.len())
+    take = try form.bounded("take", 1, 100)
+    return Result.Ok(
+        Plan(
+            predicates=predicates,
+            grouping=grouping,
+            projection=projection,
+            ordering=ordering,
+            skip=form.number("skip"),
+            take=take,
+        )
+    )
+
+
+public def handle(
+    store: Desk,
+    path: str,
+    form: Form,
+) -> Result[str, Fault]:
+    schema = try catalogue.lookup(form.word("table"))
+    if path == "/schema":
+        return Result.Ok(schema.describe())
+    plan = try prepare(form, schema)
+    return plan.execute(store, schema)

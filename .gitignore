@@ -32,6 +32,7 @@ eggs/
 lib/
 lib64/
 parts/
+!/benchmarks/rust_suite/parts/
 sdist/
 var/
 wheels/

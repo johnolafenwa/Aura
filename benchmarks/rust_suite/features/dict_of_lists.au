@@ -1,0 +1,30 @@
+# Groups numbers into a dictionary of lists.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut seed = 47
+    mut groups: dict[int64, list[int64]] = {}
+    for _ in range(n):
+        seed = step(seed)
+        key = seed % (n // 16 + 1)
+        match mut groups.lookup(key):
+            case Lookup.Found(items):
+                items.append(seed % 1000)
+            case Lookup.Missing:
+                groups[key] = [seed % 1000]
+    mut longest = 0
+    mut total = 0
+    for key in range(n // 16 + 1):
+        if key in groups:
+            view items = groups[key]
+            longest = max(longest, len(items))
+            for item in items:
+                total += item * (key % 3 + 1)
+    print(f"dict_of_lists n={n} groups={len(groups)} longest={longest} total={total}")

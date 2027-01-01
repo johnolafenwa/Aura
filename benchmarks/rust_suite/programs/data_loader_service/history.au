@@ -1,0 +1,61 @@
+# The positions between what a client has confirmed and what was sent to it,
+# SPEC.md section 11. Each batch changes the state of one lane, so only this
+# state is kept for it.
+from ordering import turn_after
+from states import LaneState
+from states import Position
+
+
+class Step:
+    """What a batch changed."""
+    worker: int64
+    state: LaneState
+
+
+public class History:
+    # The committed position, and a step for each batch after it.
+    base: Position
+    steps: list[Step]
+
+    public def committed(self) -> int64:
+        ensures result == self.base.batch
+        return self.base.batch
+
+    public def sent(self) -> int64:
+        """The number of the next batch."""
+        return self.base.batch + len(self.steps)
+
+    public def has(self, batch: int64) -> bool:
+        """Whether the position before a batch is known."""
+        ensures not result or batch >= self.base.batch
+        return batch >= self.base.batch and batch - self.base.batch <= len(self.steps)
+
+    public def add(mut self, worker: int64, state: own LaneState):
+        """Notes a batch that was sent."""
+        ensures len(self.steps) == len(old(self.steps)) + 1
+        self.steps.append(Step(worker=worker, state=state))
+
+    public def position(self, batch: int64) -> Position:
+        """The position before a batch that is known."""
+        mut found = self.base.copied()
+        for i in range(batch - self.base.batch):
+            view step = self.steps[i]
+            found.lanes[step.worker] = step.state.copied()
+            found.turn = turn_after(step.worker, len(found.lanes))
+        found.batch = batch
+        return found
+
+    public def commit(mut self, batch: int64):
+        """Forgets the positions before a batch that is known."""
+        for _ in range(batch - self.base.batch):
+            step = self.steps.pop(0)
+            worker = step.worker
+            self.base.lanes[worker] = step.state
+            self.base.turn = turn_after(worker, len(self.base.lanes))
+            self.base.batch += 1
+
+
+public def new_history(start: own Position) -> History:
+    """A history with nothing sent."""
+    ensures len(result.steps) == 0
+    return History(base=start, steps=[])

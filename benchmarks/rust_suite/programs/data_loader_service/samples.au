@@ -1,0 +1,35 @@
+# What a shard holds: its samples, still as text or as tokens. The readers of
+# the two formats make them, and a lane decodes the ones that it reads.
+from token_file import Tokens
+from vocabulary import Vocabulary
+
+
+public enum Content:
+    Text(prompt: str, text: str)
+    Ready(tokens: Tokens)
+
+
+public class Entry:
+    """A sample as it stands in its shard."""
+    public key: str
+    # A prompt can be there and be empty.
+    public has_prompt: bool
+    public content: Content
+
+    public def tokens(self, vocabulary: Vocabulary) -> Tokens:
+        """Decodes the sample."""
+        match self.content:
+            case Content.Text(prompt, text):
+                return text_tokens(prompt, text, vocabulary)
+            case Content.Ready(tokens):
+                return tokens.copied()
+
+
+public def text_tokens(prompt: str, text: str, vocabulary: Vocabulary) -> Tokens:
+    """The prompt and the text, each encoded alone."""
+    ensures 0 <= result.prompt and result.prompt <= len(result.ids)
+    mut ids = vocabulary.encode(prompt)
+    count = len(ids)
+    more = vocabulary.encode(text)
+    ids.extend(more)
+    return Tokens(prompt=count, ids=ids)

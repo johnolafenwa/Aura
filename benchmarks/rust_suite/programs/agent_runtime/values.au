@@ -1,0 +1,217 @@
+# The values of plans, tools and logs, SPEC.md section 2.
+import math
+
+# Floats of this size or more are an overflow.
+FLOAT_LIMIT: float64 = 1000000000000000.0
+
+
+public enum Value:
+    Null
+    Bool(flag: bool)
+    Int(number: int64)
+    Float(number: float64)
+    Text(text: str)
+    List(items: list[Value])
+    # In ascending order of the names, without equal ones.
+    Object(entries: list[Entry])
+
+
+public class Entry:
+    """A key of an object with its value."""
+    public name: str
+    public value: Value
+
+
+public def copied(value: Value) -> Value:
+    return match value:
+        case Value.Null: Value.Null
+        case Value.Bool(flag): Value.Bool(flag)
+        case Value.Int(number): Value.Int(number)
+        case Value.Float(number): Value.Float(number)
+        case Value.Text(text): Value.Text(text.clone())
+        case Value.List(items): Value.List(items.copy())
+        case Value.Object(entries): Value.Object(entries.copy())
+
+
+public def text_value(text: str) -> Value:
+    return Value.Text(text.clone())
+
+
+public def is_null(value: Value) -> bool:
+    return match value:
+        case Value.Null: true
+        case _: false
+
+
+# Floats.
+
+
+public def rounded(number: float64) -> float64 | None:
+    """The float that stands for a number, or None for an overflow."""
+    if not math.is_finite(number) or abs(number) >= FLOAT_LIMIT:
+        return None
+    return parse_float64(float_text(number)).unwrap_or(0.0)
+
+
+public def float_text(number: float64) -> str:
+    """Six digits after the point, without the zeros at the end."""
+    text = f"{number:.6f}"
+    mut end = text.len()
+    while end > 2 and text[end - 1] == "0" and text[end - 2] != ".":
+        end -= 1
+    shown = text[:end]
+    return "0.0" if shown == "-0.0" else shown
+
+
+# Objects.
+
+
+public def place_of(entries: list[Entry], name: str) -> int64:
+    """Where a name is, or where it would be put."""
+    ensures 0 <= result and result <= len(entries)
+    mut low = 0
+    mut high = len(entries)
+    while low < high:
+        invariant 0 <= low and low <= high and high <= len(entries)
+        decreases high - low
+        middle = low + (high - low) // 2
+        if entries[middle].name < name:
+            low = middle + 1
+        else:
+            high = middle
+    return low
+
+
+public def find(entries: list[Entry], name: str) -> int64 | None:
+    """The position of a name in an object."""
+    ensures result is None or (0 <= result and result < len(entries))
+    place = place_of(entries, name)
+    if place < len(entries) and entries[place].name == name:
+        return place
+    return None
+
+
+public def has(entries: list[Entry], name: str) -> bool:
+    return find(entries, name) is not None
+
+
+public def entry_of(entries: list[Entry], name: str) -> Value:
+    """A copy of the value of a name, and null when it is not there."""
+    at = find(entries, name)
+    if at is None:
+        return Value.Null
+    return copied(entries[at].value)
+
+
+public def put(entries: mut list[Entry], name: str, value: own Value):
+    """Gives a name a value."""
+    place = place_of(entries, name)
+    if place < len(entries) and entries[place].name == name:
+        entries[place].value = value
+    else:
+        entries.insert(place, Entry(name=name.clone(), value=value))
+
+
+public def object(entries: own list[Entry]) -> Value:
+    """An object of entries in any order with different names."""
+    mut ordered = entries
+    ordered.sort(compare=by_name)
+    return Value.Object(ordered)
+
+
+def by_name(left: Entry, right: Entry) -> int64:
+    if left.name == right.name:
+        return 0
+    return -1 if left.name < right.name else 1
+
+
+public def problem_value(kind_name: str, kind: str, detail: str) -> Value:
+    """An error as a plan or a model sees it."""
+    return Value.Object(
+        [
+            Entry(name="detail", value=Value.Text(detail.clone())),
+            Entry(name=kind_name.clone(), value=Value.Text(kind.clone())),
+        ]
+    )
+
+
+# Comparing.
+
+
+public def equal(left: Value, right: Value) -> bool:
+    """`==`: an int equals the float that is nearest to it."""
+    match left:
+        case Value.Null:
+            return is_null(right)
+        case Value.Bool(a):
+            return match right:
+                case Value.Bool(b): a == b
+                case _: false
+        case Value.Int(a):
+            return match right:
+                case Value.Int(b): a == b
+                case Value.Float(b): a.to_float() == b
+                case _: false
+        case Value.Float(a):
+            return match right:
+                case Value.Int(b): a == b.to_float()
+                case Value.Float(b): a == b
+                case _: false
+        case Value.Text(a):
+            return match right:
+                case Value.Text(b): a == b
+                case _: false
+        case Value.List(a):
+            return match right:
+                case Value.List(b): equal_lists(a, b)
+                case _: false
+        case Value.Object(a):
+            return match right:
+                case Value.Object(b): equal_objects(a, b)
+                case _: false
+
+
+def equal_lists(left: list[Value], right: list[Value]) -> bool:
+    if len(left) != len(right):
+        return false
+    for i in range(len(left)):
+        if not equal(left[i], right[i]):
+            return false
+    return true
+
+
+def equal_objects(left: list[Entry], right: list[Entry]) -> bool:
+    if len(left) != len(right):
+        return false
+    for i in range(len(left)):
+        if left[i].name != right[i].name or not equal(left[i].value, right[i].value):
+            return false
+    return true
+
+
+public def contains(items: list[Value], wanted: Value) -> bool:
+    for item in items:
+        if equal(item, wanted):
+            return true
+    return false
+
+
+public def less(left: Value, right: Value) -> bool | None:
+    """`<` of two numbers or two texts, and None for others."""
+    match left:
+        case Value.Int(a):
+            return match right:
+                case Value.Int(b): a < b
+                case Value.Float(b): a.to_float() < b
+                case _: None
+        case Value.Float(a):
+            return match right:
+                case Value.Int(b): a < b.to_float()
+                case Value.Float(b): a < b
+                case _: None
+        case Value.Text(a):
+            return match right:
+                case Value.Text(b): a < b
+                case _: None
+        case _:
+            return None

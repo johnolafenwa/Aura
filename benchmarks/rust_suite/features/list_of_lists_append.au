@@ -1,0 +1,26 @@
+# Spreads numbers over buckets, each a list inside a list.
+import sys
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut buckets: list[list[int64]] = [[] for _ in range(256)]
+    mut seed = 11
+    for _ in range(n):
+        seed = step(seed)
+        buckets[seed % 256].append(seed)
+    mut total = 0
+    mut longest = 0
+    for bucket in buckets:
+        longest = max(longest, len(bucket))
+        mut last = 0
+        for value in bucket:
+            if value > last:
+                total += 1
+            last = value
+    print(f"list_of_lists_append n={n} longest={longest} rises={total}")

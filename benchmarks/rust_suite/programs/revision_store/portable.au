@@ -1,0 +1,220 @@
+# A bundle has its own consecutive object numbers. Export never leaks
+# uncommitted files, tags or unrelated branches from a repository.
+import ancestry
+import objects
+from objects import Commit
+from objects import Pool
+from objects import Tree
+from repository import Store
+
+
+public class Bundle:
+    public pool: Pool
+    public history: list[Commit]
+    public tip: int64
+
+    public def summary(self) -> str:
+        commits = self.history.len() - 1
+        blobs = self.pool.size()
+        mut files = 0
+        for commit in self.history:
+            files += commit.tree.size()
+        return f"bundle commits={commits} blobs={blobs} files={files}"
+
+    public def connected(self) -> bool:
+        if self.tip < 0 or self.tip >= len(self.history):
+            return false
+        mut walk = ancestry.empty_reachability()
+        walk.discover(self.tip)
+        walk.visit(self.history)
+        if walk.commits.len() != self.history.len() - 1:
+            return false
+        return walk.blobs.len() == self.pool.size()
+
+    def valid_merge(self, id: int64) -> bool:
+        first = self.history[id].first
+        second = self.history[id].second
+        if second == -1:
+            return true
+        if second <= 0 or second >= id:
+            return false
+        common = ancestry.base(self.history, first, second)
+        return common >= 0 and common != first and common != second
+
+    public def verify(self) -> Result[None, str]:
+        if not self.pool.verify() or self.history.is_empty():
+            return Result.Err("corrupt")
+        for index in range(1, self.pool.texts.len()):
+            if self.pool.texts[index - 1] >= self.pool.texts[index]:
+                return Result.Err("corrupt")
+        if not self.history[0].valid(0, self.pool):
+            return Result.Err("corrupt")
+        for id in range(1, self.history.len()):
+            if not self.history[id].valid(id, self.pool):
+                return Result.Err("corrupt")
+            if not self.valid_merge(id):
+                return Result.Err("corrupt")
+        if not self.connected():
+            return Result.Err("corrupt")
+        return Result.Ok(None)
+
+
+class Mapping:
+    commits: dict[int64, int64]
+    blobs: dict[int64, int64]
+
+    def translate(self, source: Tree) -> Tree:
+        mut tree = objects.empty_tree()
+        for path in source.files.keys():
+            old = source.find(path)
+            id = self.blobs[old]
+            tree.put(path, id)
+        return tree
+
+    def reparent(self, source: Commit) -> Commit:
+        first = self.commits[source.first]
+        second = self.commits[source.second]
+        tree = self.translate(source.tree)
+        return Commit(
+            first=first,
+            second=second,
+            message=source.message.clone(),
+            tree=tree,
+        )
+
+
+def mapping() -> Mapping:
+    return Mapping(commits={-1: -1, 0: 0}, blobs={})
+
+
+def export_blobs(
+    pool: Pool,
+    ids: set[int64],
+    table: mut Mapping,
+) -> Pool:
+    mut texts: list[str] = []
+    for id in ids:
+        texts.append(pool.content(id))
+    texts.sort()
+    mut target = objects.empty_pool()
+    for text in texts:
+        old = pool.lookup(text)
+        new = target.intern(text)
+        table.blobs[old] = new
+    return target
+
+
+def export_history(
+    history: list[Commit],
+    ids: set[int64],
+    table: mut Mapping,
+) -> list[Commit]:
+    mut order = [id for id in ids]
+    order.sort()
+    mut target = [objects.root()]
+    for id in order:
+        new = table.reparent(history[id])
+        table.commits[id] = target.len()
+        target.append(new)
+    return target
+
+
+public def extract(store: Store, id: int64) -> Bundle:
+    mut walk = ancestry.empty_reachability()
+    walk.discover(id)
+    walk.visit(store.history)
+    mut table = mapping()
+    pool = export_blobs(store.pool, walk.blobs, table)
+    history = export_history(store.history, walk.commits, table)
+    return Bundle(pool=pool, history=history, tip=table.commits[id])
+
+
+def same(left: Commit, right: Commit) -> bool:
+    if left.first != right.first or left.second != right.second:
+        return false
+    if left.message != right.message:
+        return false
+    return left.matches(right.tree)
+
+
+# Group possible matches by first parent. This avoids rescanning
+# unrelated histories for every commit in a long linear chain.
+class Candidates:
+    ids: list[int64]
+
+    def append(mut self, id: int64):
+        self.ids.append(id)
+
+    def find(self, history: list[Commit], incoming: Commit) -> int64:
+        for id in self.ids:
+            if same(history[id], incoming):
+                return id
+        return -1
+
+
+class Importer:
+    table: Mapping
+    children: dict[int64, Candidates]
+    new_commits: int64
+    new_blobs: int64
+
+    def remember(mut self, parent: int64, id: int64):
+        if parent not in self.children:
+            self.children[parent] = Candidates(ids=[])
+        self.children[parent].append(id)
+
+    def index(mut self, history: list[Commit]):
+        for id in range(1, history.len()):
+            self.remember(history[id].first, id)
+
+    def intern(mut self, pool: mut Pool, source: Pool):
+        prior = pool.size()
+        for index in range(source.texts.len()):
+            target = pool.intern(source.texts[index])
+            self.table.blobs[index + 1] = target
+        self.new_blobs = pool.size() - prior
+
+    def lookup(self, history: list[Commit], incoming: Commit) -> int64:
+        first = incoming.first
+        if first not in self.children:
+            return -1
+        return self.children[first].find(history, incoming)
+
+    def append(
+        mut self,
+        history: mut list[Commit],
+        source: Commit,
+        id: int64,
+    ):
+        incoming = self.table.reparent(source)
+        existing = self.lookup(history, incoming)
+        if existing >= 0:
+            self.table.commits[id] = existing
+        else:
+            first = incoming.first
+            next = history.len()
+            self.table.commits[id] = next
+            history.append(incoming)
+            self.remember(first, next)
+            self.new_commits += 1
+
+    def install(mut self, store: mut Store, bundle: Bundle, name: str) -> str:
+        self.index(store.history)
+        self.intern(store.pool, bundle.pool)
+        for id in range(1, bundle.history.len()):
+            self.append(store.history, bundle.history[id], id)
+        target = self.table.commits[bundle.tip]
+        store.branches[name.clone()] = target
+        return f"import {target} commits={self.new_commits} blobs={self.new_blobs}"
+
+
+public def install(store: mut Store, bundle: Bundle, name: str) -> Result[str, str]:
+    try store.available(name)
+    try bundle.verify()
+    mut importer = Importer(
+        table=mapping(),
+        children={},
+        new_commits=0,
+        new_blobs=0,
+    )
+    return Result.Ok(importer.install(store, bundle, name))

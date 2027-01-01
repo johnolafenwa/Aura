@@ -1,0 +1,176 @@
+# Finds the likeliest continuations of many prompts with beam search, as
+# translation and summary models do.
+#
+# The scores come from two random tables: one looks at the last token and one at
+# the token before it. A beam may not repeat three tokens in a row that it has
+# used before, and long answers are not punished for their length.
+import math
+import sys
+
+END = 0
+LENGTH_POWER = 0.8
+
+
+class Rng:
+    state: int64
+
+    def next(mut self) -> int64:
+        self.state = self.state * 48271 % 2147483647
+        return self.state
+
+    def unit(mut self) -> float64:
+        return self.next().to_float() / 2147483647.0
+
+
+class Model:
+    vocab: int64
+    last: Array[float64]
+    before: Array[float64]
+
+
+# Rows of log probabilities. The end token gets a bonus.
+def make_table(vocab: int64, bonus: float64, rng: mut Rng) -> Array[float64]:
+    mut table = Array[float64].zeros([vocab, vocab])
+    for row in range(vocab):
+        mut total = 0.0
+        for column in range(vocab):
+            x = rng.unit() * 2.0 - 1.0
+            score = 10.0 * x * x * x + (bonus if column == END else 0.0)
+            table[row, column] = score
+            total += math.exp(score)
+        whole = math.log(total)
+        table[row, :] -= whole
+    return table
+
+
+class Beam:
+    tokens: list[int64]
+    score: float64
+
+
+copy class Candidate:
+    beam: int64
+    token: int64
+    score: float64
+
+
+class Search:
+    width: int64
+    longest: int64
+    beams: list[Beam]
+    # The best finished answers, best first, with scores that allow for the length.
+    finished: list[Beam]
+
+    def run(mut self, model: Model, prompt: own list[int64]) -> int64:
+        self.beams = [Beam(tokens=prompt, score=0.0)]
+        mut steps = 0
+        while steps < self.longest and not self.settled():
+            steps += 1
+            candidates = self.best_candidates(model)
+            mut following: list[Beam] = []
+            for candidate in candidates:
+                if candidate.token == END:
+                    tokens = self.beams[candidate.beam].tokens.copy()
+                    self.finish(tokens, candidate.score / length_penalty(steps))
+                elif following.len() < self.width:
+                    mut tokens = self.beams[candidate.beam].tokens.copy()
+                    tokens.append(candidate.token)
+                    following.append(Beam(tokens=tokens, score=candidate.score))
+            self.beams = following
+        for i in range(self.beams.len()):
+            tokens = self.beams[i].tokens.copy()
+            score = self.beams[i].score / length_penalty(steps)
+            self.finish(tokens, score)
+        return steps
+
+    # Twice as many as there are beams, because some of them may be the end token.
+    def best_candidates(self, model: Model) -> list[Candidate]:
+        limit = self.width * 2
+        mut best = list[Candidate].with_capacity(limit + 1)
+        for i, beam in enumerate(self.beams):
+            banned = repeats(beam.tokens)
+            last = model.last[beam.tokens[-1], :]
+            before = model.before[beam.tokens[-2], :]
+            for token in range(model.vocab):
+                score = beam.score + 0.7 * last[token] + 0.3 * before[token]
+                if best.len() == limit and score <= best[-1].score:
+                    continue
+                if token in banned:
+                    continue
+                mut place = best.len()
+                while place > 0 and best[place - 1].score < score:
+                    place -= 1
+                best.insert(place, Candidate(beam=i, token=token, score=score))
+                if best.len() > limit:
+                    best.pop()
+        return best
+
+    def finish(mut self, tokens: own list[int64], score: float64):
+        mut place = self.finished.len()
+        while place > 0 and self.finished[place - 1].score < score:
+            place -= 1
+        self.finished.insert(place, Beam(tokens=tokens, score=score))
+        if self.finished.len() > self.width:
+            self.finished.pop()
+
+    # True when no beam can still beat the worst finished answer.
+    def settled(self) -> bool:
+        if self.finished.len() < self.width or self.beams.len() == 0:
+            return self.beams.len() == 0
+        hope = self.beams[0].score / length_penalty(self.longest)
+        return hope <= self.finished[-1].score
+
+
+def length_penalty(length: int64) -> float64:
+    return math.pow((5.0 + length.to_float()) / 6.0, LENGTH_POWER)
+
+
+# The tokens that came after an earlier copy of the last two tokens.
+def repeats(tokens: list[int64]) -> list[int64]:
+    mut found: list[int64] = []
+    count = tokens.len()
+    for i in range(count - 2):
+        if tokens[i] == tokens[count - 2] and tokens[i + 1] == tokens[count - 1]:
+            found.append(tokens[i + 2])
+    return found
+
+
+def make_prompt(vocab: int64, rng: mut Rng) -> list[int64]:
+    return [1 + rng.next() % (vocab - 1) for _ in range(2 + rng.next() % 6)]
+
+
+def to_int(text: str) -> int64:
+    match parse_int64(text):
+        case Result.Ok(value):
+            return value
+        case Result.Err(_):
+            return -1
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    prompts = to_int(sys.args()[0])
+    vocab = to_int(sys.args()[1])
+    width = to_int(sys.args()[2])
+    longest = to_int(sys.args()[3])
+    mut rng = Rng(state=6301)
+    last = make_table(vocab, 4.0, rng)
+    before = make_table(vocab, 4.0, rng)
+    model = Model(vocab=vocab, last=last, before=before)
+    mut steps = 0
+    mut answers = 0
+    mut checksum = 0
+    mut scores = 0.0
+    for _ in range(prompts):
+        prompt = make_prompt(vocab, rng)
+        start = prompt.len()
+        mut search = Search(width=width, longest=longest, beams=[], finished=[])
+        steps += search.run(model, prompt)
+        for answer in search.finished:
+            answers += answer.tokens.len() - start
+            scores += answer.score
+            for token in answer.tokens:
+                checksum = (checksum * 31 + token) % 1000000007
+    print(
+        f"beam_search prompts={prompts} vocab={vocab} beams={width} steps={steps} tokens={answers} scores={scores:.6f} checksum={checksum}"
+    )

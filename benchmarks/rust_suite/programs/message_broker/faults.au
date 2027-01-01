@@ -1,0 +1,66 @@
+# Protocol errors. A caller can distinguish bad syntax from a state conflict.
+public enum Fault:
+    Syntax
+    Missing
+    Exists
+    Full
+    Busy
+    Filter
+    Denied
+    Limited
+    Receipt
+    Owner
+    State
+    Transaction
+    Inconsistent
+
+
+public def describe(fault: Fault) -> str:
+    match fault:
+        case Fault.Syntax:
+            return "syntax"
+        case Fault.Missing:
+            return "missing"
+        case Fault.Exists:
+            return "exists"
+        case Fault.Full:
+            return "full"
+        case Fault.Busy:
+            return "busy"
+        case Fault.Filter:
+            return "filter"
+        case Fault.Denied:
+            return "denied"
+        case Fault.Limited:
+            return "limited"
+        case Fault.Receipt:
+            return "receipt"
+        case Fault.Owner:
+            return "owner"
+        case Fault.State:
+            return "state"
+        case Fault.Transaction:
+            return "transaction"
+        case Fault.Inconsistent:
+            return "inconsistent"
+
+
+public def failure(fault: Fault) -> str:
+    return "ERR " + describe(fault)
+
+
+public def ok() -> Result[str, Fault]:
+    return Result.Ok("OK")
+
+
+public def listed(parts: list[str]) -> str:
+    """A single token for a possibly empty result set."""
+    if parts.is_empty():
+        return "-"
+    return ",".join(parts)
+
+
+public def flag(yes: bool) -> str:
+    if yes:
+        return "MATCH 1"
+    return "MATCH 0"

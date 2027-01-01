@@ -1,0 +1,78 @@
+# Summarize replies, including failures, in client arrival order.
+import io
+from input import Reply
+
+
+def incorporate(previous: int64, byte: uint8) -> int64:
+    requires 0 <= previous < 1000000007
+    ensures 0 <= result < 1000000007
+    return (previous * 131 + (byte as int64)) % 1000000007
+
+
+def digest(previous: int64, text: str) -> int64:
+    requires 0 <= previous < 1000000007
+    ensures 0 <= result < 1000000007
+    mut current = previous
+    for byte in text.to_bytes():
+        invariant 0 <= current < 1000000007
+        current = incorporate(current, byte)
+    return current
+
+
+public class Summary:
+    public durations: list[int64]
+    public statuses: int64
+    public bytes: int64
+    public checksum: int64
+    public committed: int64
+
+    public def record(
+        mut self,
+        reply: Reply,
+        elapsed: int64,
+        committed: bool,
+    ) -> Result[None, io.Error]:
+        self.durations.append(elapsed)
+        self.statuses += reply.status
+        self.bytes += reply.body.byte_len()
+        if committed:
+            self.committed += 1
+        previous = self.checksum
+        if 0 <= previous and previous < 1000000007:
+            self.checksum = digest(previous, reply.line() + "\n")
+            return Result.Ok(None)
+        return Result.Err(io.Error.Other(message="invalid checksum state"))
+
+    public def snapshot(self) -> Summary:
+        return Summary(
+            durations=[sample for sample in self.durations],
+            statuses=self.statuses,
+            bytes=self.bytes,
+            checksum=self.checksum,
+            committed=self.committed,
+        )
+
+    public def report(self, events: int64) -> str:
+        traffic = f"requests={self.durations.len()} statuses={self.statuses}"
+        storage = f"bytes={self.bytes} events={events}"
+        return f"session_service {traffic} {storage} checksum={self.checksum}"
+
+    public def latency(mut self):
+        count = self.durations.len()
+        if count == 0:
+            return
+        self.durations.sort()
+        median = self.durations[count // 2]
+        p99 = self.durations[count * 99 // 100]
+        worst = self.durations[count - 1]
+        eprint(f"latency_us p50={median} p99={p99} max={worst}")
+
+
+public def initial() -> Summary:
+    return Summary(
+        durations=[],
+        statuses=0,
+        bytes=0,
+        checksum=0,
+        committed=0,
+    )

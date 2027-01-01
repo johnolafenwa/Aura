@@ -1,0 +1,54 @@
+# The values of whole expressions, SPEC.md sections 3 and 4.
+from faults import Fault
+from faults import Place
+from faults import fail
+from syntax import Operator
+from typed import Count
+
+
+public def value_of(count: Count, loops: list[int64]) -> Result[int64, Fault]:
+    """The value, with the present positions of the loops."""
+    match count:
+        case Count.Fixed(value):
+            return Result.Ok(value)
+        case Count.Loop(slot):
+            return Result.Ok(loops[slot])
+        case Count.Operation(operation):
+            left = try value_of(operation.left, loops)
+            right = try value_of(operation.right, loops)
+            return combine(operation.operator, left, right, operation.place)
+
+
+public def combine(
+    operator: Operator,
+    left: int64,
+    right: int64,
+    place: Place,
+) -> Result[int64, Fault]:
+    """One operation. Its values stay within the largest whole number."""
+    ensures match result:
+        case Result.Ok(value): -1000000000 <= value and value <= 1000000000
+        case Result.Err(_): true
+    if not is_whole(left) or not is_whole(right):
+        return fail(place, "whole number is out of range")
+    if operator == Operator.Divide and right == 0:
+        return fail(place, "division by zero")
+    mut value = 0
+    match operator:
+        case Operator.Add:
+            value = left + right
+        case Operator.Subtract:
+            value = left - right
+        case Operator.Divide:
+            if right != 0:
+                value = left // right
+        case _:
+            value = left * right
+    if not is_whole(value):
+        return fail(place, "whole number is out of range")
+    return Result.Ok(value)
+
+
+def is_whole(value: int64) -> bool:
+    ensures result == (-1000000000 <= value and value <= 1000000000)
+    return -1000000000 <= value and value <= 1000000000

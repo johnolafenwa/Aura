@@ -1,0 +1,61 @@
+# Script lines, words and the order of errors (SPEC.md section 11).
+   # a comment after spaces
+
+write a.txt "one\ttwo\nthree \"quoted\" \\ \x41\u{e9}\u{1F600}"
+show a.txt
+hash a.txt
+write b.txt bare-word=is-an-option
+write b.txt =not-an-option
+show b.txt
+write c.txt "unterminated
+write c.txt "bad \q escape"
+write c.txt "\xZZ"
+write c.txt "\u{110000}"
+write c.txt "\u{d800}"
+write c.txt "\u{}"
+write c.txt "\u{1234567}"
+write c.txt "close"then
+write c.txt bare"quote
+"write" c.txt x
+frobnicate x
+write
+write c.txt
+write c.txt x y
+show missing.txt
+hash missing.txt
+show c.txt
+write bytes.bin "\xff\xfe"
+show bytes.bin
+hash bytes.bin
+write empty.txt ""
+show empty.txt
+hash empty.txt
+encode "hello"
+decode 1 2
+decode x
+decode 12345678901
+decode 1 skip_special=maybe
+decode 1 color=red
+encode_file a.txt b.txt
+encode_file a.txt b.txt tasks=0
+encode_file a.txt b.txt tasks=65
+encode_file a.txt b.txt tasks=4 tasks=4
+encode_file a.txt
+quality a.txt tasks=x
+load missing.json
+load a.txt
+train missing.jsonl t.json vocab=100
+train missing.jsonl t.json special=<a>,<a>
+train missing.jsonl t.json special=bad
+train missing.jsonl t.json special=<a,b>
+train missing.jsonl t.json vocab=40000
+train missing.jsonl t.json min_frequency=0
+train missing.jsonl t.json
+train missing.jsonl t.json vocab=257 special=
+clean missing.jsonl out.jsonl dedup=fuzzy
+clean missing.jsonl out.jsonl min_letters=1001
+clean missing.jsonl out.jsonl min_chars=0
+clean missing.jsonl out.jsonl threshold=0
+clean missing.jsonl out.jsonl lowercase=true
+clean missing.jsonl out.jsonl
+write sub/x.txt "no such directory"

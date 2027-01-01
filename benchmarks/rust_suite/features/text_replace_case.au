@@ -1,0 +1,18 @@
+# Cleans texts with a chain of string methods.
+import sys
+
+
+@trusted("input checks run at run time; the verifier does not prove them")
+def main():
+    n = parse_int64(sys.args()[0]).unwrap_or(0)
+    mut total = 0
+    mut found = 0
+    for i in range(n):
+        raw = f"  Item-{i} : Red Shoes, SIZE {i % 50}  "
+        clean = raw.trim().to_lower().replace("-", " ").replace("shoes", "boots")
+        total += clean.byte_len()
+        if clean.contains("size 4") and clean.starts_with("item"):
+            found += 1
+        if clean.ends_with("9"):
+            total += clean.to_upper().count("O")
+    print(f"text_replace_case n={n} total={total} found={found}")

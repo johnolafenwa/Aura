@@ -1,0 +1,102 @@
+# Check the relocated operation stream against the symbolic program.
+# No knowledge of operand widths, tags or byte addresses is required.
+import opcodes
+from allocation import Layout
+from bytecode import Operation
+from bytecode import Routine
+from code import Instruction
+from code import Listing
+from opcodes import Op
+
+
+def exact(actual: Operation, expected: Op, value: int64) -> Result[None, str]:
+    if actual.op != expected:
+        return Result.Err("opcode")
+    if actual.operand != value:
+        return Result.Err("operand")
+    return Result.Ok(None)
+
+
+def local(
+    actual: Operation,
+    expected: Op,
+    slot: int64,
+    layout: Layout,
+) -> Result[None, str]:
+    if slot < 0 or slot >= layout.physical.len():
+        return Result.Err("slot")
+    assigned = layout.physical[slot]
+    if assigned < 0 or assigned >= layout.size:
+        return Result.Err("layout")
+    return exact(actual, expected, assigned)
+
+
+def branch(
+    actual: Operation,
+    expected: Op,
+    label: int64,
+    program: Listing,
+) -> Result[None, str]:
+    if label < 0 or label >= program.addresses.len():
+        return Result.Err("label")
+    target = program.addresses[label]
+    if target < 0 or target >= program.code.len():
+        return Result.Err("address")
+    return exact(actual, expected, target)
+
+
+def instruction(
+    source: Instruction,
+    actual: Operation,
+    program: Listing,
+    layout: Layout,
+) -> Result[None, str]:
+    match source:
+        case Instruction.Push(_, value):
+            return exact(actual, Op.Constant, value)
+        case Instruction.Read(slot):
+            return local(actual, Op.Read, slot, layout)
+        case Instruction.Write(slot):
+            return local(actual, Op.Write, slot, layout)
+        case Instruction.Prefix(op):
+            return exact(actual, opcodes.prefix(op), 0)
+        case Instruction.Infix(op):
+            return exact(actual, opcodes.infix(op), 0)
+        case Instruction.Jump(label):
+            return branch(actual, Op.Jump, label, program)
+        case Instruction.IfTrue(label):
+            return branch(actual, Op.TrueJump, label, program)
+        case Instruction.IfFalse(label):
+            return branch(actual, Op.FalseJump, label, program)
+        case Instruction.Compare(op, label):
+            expected = try opcodes.comparison(op)
+            return branch(actual, expected, label, program)
+        case Instruction.Call(index):
+            return exact(actual, Op.Call, index)
+        case Instruction.BuiltinCall(op):
+            return exact(actual, opcodes.primitive(op), 0)
+        case Instruction.Output(kind):
+            return exact(actual, opcodes.printing(kind), 0)
+        case Instruction.Assert:
+            return exact(actual, Op.Assert, 0)
+        case Instruction.Return:
+            return exact(actual, Op.Return, 0)
+
+
+public def validate(
+    program: Listing,
+    layout: Layout,
+    routine: Routine,
+) -> Result[None, str]:
+    if program.code.len() != routine.instructions.len():
+        return Result.Err("length")
+    if layout.size != routine.variables:
+        return Result.Err("layout")
+    for i in range(program.code.len()):
+        try instruction(
+            program.code[i],
+            routine.instructions[i],
+            program,
+            layout,
+        )
+    return Result.Ok(None)
