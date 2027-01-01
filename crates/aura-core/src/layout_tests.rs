@@ -897,13 +897,13 @@ fn a_class_in_a_box_keeps_the_fields_it_accepts_inline_and_the_rest_in_boxes() {
     let inline = |ty: &Type| !matches!(ty, Type::Named(name, _) if name == "Value");
     let mut builder = LayoutBuilder::new(&env);
     let id = builder
-        .boxed_class_layout(&named("Condition"), inline)
+        .boxed_class_layout(&named("Condition"), inline, |_| false)
         .expect("a layout")
         .expect("a class");
     // Neither an enum nor a type that is no class is laid out as a class.
     for ty in [named("Value"), named("int64"), named("Missing")] {
         assert_eq!(
-            builder.boxed_class_layout(&ty, inline).unwrap(),
+            builder.boxed_class_layout(&ty, inline, |_| false).unwrap(),
             None,
             "{ty}"
         );

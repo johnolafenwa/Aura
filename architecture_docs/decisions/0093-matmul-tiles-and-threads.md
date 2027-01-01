@@ -1,6 +1,7 @@
 # ADR-0093: A float `matmul` runs in register tiles and on several threads
 
-- Status: Accepted
+- Status: Accepted for `float64`; ADR-0370 and ADR-0371 replace it for
+  `float32`
 - Date: 2026-11-11
 - Builds on: ADR-0086 (`matmul`), ADR-0085 (kernel dispatch)
 

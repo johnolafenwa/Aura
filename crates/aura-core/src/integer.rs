@@ -888,7 +888,7 @@ impl IntegerValue {
         }
     }
 
-    fn as_nonnegative_u128(self) -> Option<u128> {
+    pub fn as_nonnegative_u128(self) -> Option<u128> {
         match self.representation {
             IntegerRepresentation::Signed(value) => u128::try_from(value).ok(),
             IntegerRepresentation::Unsigned(value) => Some(value),

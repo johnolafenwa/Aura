@@ -1,0 +1,14 @@
+# Each kind of scalar in a tuple a dict holds, read and written in place.
+def main():
+    mut d: dict[str, (float32, uint8, uint64, int8, bool, float64, uint32)] = {}
+    d["k"] = ((1.5 as float32), (250 as uint8), (18446744073709551615 as uint64), (-3 as int8), true, -0.25, (4000000000 as uint32))
+    for step in range(3):
+        for key in ["k", "z"]:
+            match mut d.lookup(key):
+                case Lookup.Found(e):
+                    e = (e[0] * (2.0 as float32), e[1] + (1 as uint8), e[2] - (1 as uint64), e[3] - (1 as int8), not e[4], e[5] * 3.0, e[6] + (5 as uint32))
+                case Lookup.Missing:
+                    print(step)
+        v = d["k"]
+        print(f"{v[0]} {v[1]} {v[2]} {v[3]} {v[4]} {v[5]} {v[6]}")
+    print(f"{d["k"]}")

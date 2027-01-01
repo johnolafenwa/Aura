@@ -220,10 +220,16 @@ def main():
 ```
 
 Without the second invariant, `total += i` cannot be proved: nothing would
-bound `total` in a later iteration. Two facts need no invariant: a local the
-loop never assigns keeps its value, and a counter the loop only steps up
-(`i += 1`) or only steps down stays on its side of its entry value. That
-covers indexes such as `for i in range(len(xs))` and `while i < len(xs)`.
+bound `total` in a later iteration. Three facts need no invariant:
+
+- A local the loop never assigns keeps its value.
+- A counter the loop only steps up (`i += 1`) or only steps down stays on its
+  side of its entry value. That covers indexes such as
+  `for i in range(len(xs))` and `while i < len(xs)`.
+- A list keeps its length when the loop only writes its elements, as `xs[i] = v`
+  does. With `a[i][j] = v`, `a` and each of its rows keep their lengths. A loop
+  that replaces, swaps or resizes rows needs an invariant such as
+  `forall(row in a, len(row) == n)`.
 
 A `decreases` measure is proved to stay at least 0 and to get smaller in
 every iteration, which proves that the loop ends. On a function, it is

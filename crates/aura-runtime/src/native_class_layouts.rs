@@ -39,9 +39,10 @@ use std::sync::{OnceLock, RwLock};
 use aura_core::layout::{LayoutId, LayoutKind, LayoutTable};
 use aura_core::types::Type;
 
+use super::nested_boxes::release_nested_box;
 use super::typed_layout::{self, FieldOps, TypedLayout};
 use super::ElementBox;
-use crate::runtime_value::Value;
+use crate::runtime_value::{InstanceFields, InstanceValue, Value};
 
 /// The access code of the first class layout a program registers. Plain
 /// layouts take the codes from `FIRST_PLAIN_ACCESS` up to this one, so the
@@ -61,6 +62,9 @@ pub struct ClassLayout {
     access: u32,
     layout: TypedLayout,
     class_name: String,
+    /// Whether the layout is of one use of a generic class, whose type
+    /// arguments `type_tag` names.
+    generic: bool,
     /// The fields in declaration order.
     fields: Vec<ClassField>,
     /// Indices into `fields`, in name order, which is the order a map of
@@ -75,8 +79,8 @@ pub struct ClassLayout {
     /// Whether the block fits inside the value, including its alignment.
     inline: bool,
     /// Whether a list may keep instances in place, one block's bytes after
-    /// another: every field is a scalar, a `str` in a box, or a class or
-    /// tuple of such fields, and the block needs no more than 8-byte
+    /// another: the class is not generic, every field is a scalar, a `str`
+    /// in a box, or a class or tuple of such fields, and the block needs no more than 8-byte
     /// alignment.
     in_list: bool,
     /// The type tag of the class, the one generated code tags a new
@@ -85,8 +89,18 @@ pub struct ClassLayout {
     type_tag: std::sync::Arc<super::RuntimeTypeTag>,
     /// How values move in and out of the block.
     ops: &'static FieldOps,
+    /// For the form of a layout whose instances borrow their block from the
+    /// instance that holds it (see [`TypedFields::lent`]), the layout
+    /// itself. `None` for any layout a program registers.
+    lender: Option<&'static ClassLayout>,
+    /// The borrowing form of this layout, made on first use.
+    lent: OnceLock<&'static ClassLayout>,
+    /// By [`LayoutId`], the registered layout of each class held inline,
+    /// when it lays the class out as this layout does.
+    nested: OnceLock<Vec<Option<&'static ClassLayout>>>,
 }
 
+#[derive(Clone)]
 struct ClassField {
     name: String,
     offset: usize,
@@ -104,6 +118,12 @@ impl ClassLayout {
 
     pub(super) fn type_tag(&self) -> &super::RuntimeTypeTag {
         &self.type_tag
+    }
+
+    /// The name of the type an instance of a generic class was built as,
+    /// with its type arguments. `None` for a class with none.
+    pub fn generic_type_name(&self) -> Option<&str> {
+        self.generic.then_some(&*self.type_tag.name)
     }
 
     /// The class's name for an instance of a registered layout, which
@@ -126,6 +146,50 @@ impl ClassLayout {
             .binary_search_by(|index| self.fields[*index].name.as_str().cmp(name))
             .ok()
             .map(|position| &self.fields[self.by_name[position]])
+    }
+
+    /// The form of this layout whose instances borrow their block.
+    fn lent_form(&'static self) -> &'static ClassLayout {
+        self.lent.get_or_init(|| {
+            Box::leak(Box::new(ClassLayout {
+                generic: self.generic,
+                access: self.access,
+                layout: self.layout.clone(),
+                class_name: self.class_name.clone(),
+                fields: self.fields.clone(),
+                by_name: self.by_name.clone(),
+                boxes: self.boxes.clone(),
+                drops_boxes_only: self.drops_boxes_only,
+                inline: false,
+                in_list: self.in_list,
+                type_tag: self.type_tag.clone(),
+                ops: self.ops,
+                lender: Some(self),
+                lent: OnceLock::new(),
+                nested: OnceLock::new(),
+            }))
+        })
+    }
+
+    /// The layout an instance of the class held inline at `id` has in a box
+    /// of its own, when its bytes there are the bytes it has here. A
+    /// program registers its layouts before its first call, so the first
+    /// use finds them all.
+    fn nested_class(&self, id: LayoutId) -> Option<&'static ClassLayout> {
+        let nested = self.nested.get_or_init(|| {
+            let table = self.table();
+            table
+                .ids()
+                .map(|id| match &table.get(id).kind {
+                    LayoutKind::Struct {
+                        class: Some(name), ..
+                    } => registered_class_named(name)
+                        .filter(|class| table.same_bytes(id, class.table(), class.layout.root())),
+                    _ => None,
+                })
+                .collect()
+        });
+        nested[id.index()]
     }
 
     /// The offset and layout `segments` reach through fields, when every
@@ -220,8 +284,68 @@ impl ClassLayout {
         }
         // SAFETY: the place holds a value of its layout.
         Some(Cow::Owned(unsafe {
-            (self.ops.read)(self.table(), field.layout, address)
+            self.read_inline(field.layout, address)
         }))
+    }
+
+    /// A copy of the value of `id` at `src`. An instance of a class held
+    /// inline comes in its own layout when the class has one.
+    ///
+    /// # Safety
+    ///
+    /// `src` holds a value of `id`'s layout, which is no box.
+    unsafe fn read_inline(&self, id: LayoutId, src: *const u8) -> Value {
+        match self.nested_class(id) {
+            // SAFETY: the caller's contract, and the two layouts agree.
+            Some(class) => crate::list_elements::instance_value(class, unsafe {
+                TypedFields::from_element(class, src, true)
+            }),
+            // SAFETY: the caller's contract.
+            None => unsafe { (self.ops.read)(self.table(), id, src) },
+        }
+    }
+
+    /// Replaces the instance whose block bytes lie at `block`, dropping what
+    /// it holds, with the instance `value`.
+    ///
+    /// # Safety
+    ///
+    /// `block` holds the bytes of a live block, with any field moved out
+    /// zeroed, which nothing else reaches.
+    pub(super) unsafe fn replace_inline(
+        &'static self,
+        block: *mut u8,
+        value: Value,
+    ) -> Result<(), String> {
+        let typed = match value {
+            Value::Instance(InstanceValue {
+                fields: InstanceFields::Typed(typed),
+                ..
+            }) if std::ptr::eq(typed.layout(), self) => typed,
+            Value::Instance(InstanceValue {
+                fields: InstanceFields::Map(fields),
+                ..
+            }) => TypedFields::from_map(self, fields).map_err(|_| {
+                format!(
+                    "a field of class `{}` lost a field of its own",
+                    self.class_name
+                )
+            })?,
+            other => {
+                return Err(format!(
+                    "a `{}` value does not fit a field of type `{}`",
+                    super::value_type_name(&other),
+                    self.class_name
+                ))
+            }
+        };
+        // SAFETY: the caller's contract. The new fields are complete before
+        // the old ones drop, and the bytes are dead in between.
+        unsafe {
+            (self.ops.drop)(self.table(), self.layout.root(), block);
+            typed.into_element(block);
+        }
+        Ok(())
     }
 
     /// Writes an independent copy of the instance at `src` into the dead
@@ -313,13 +437,8 @@ impl ClassLayout {
         else {
             return Err(format!("`{}` is not a class laid out in place", root.ty));
         };
-        if matches!(&root.ty, Type::Named(_, args) if !args.is_empty()) {
-            return Err(format!(
-                "generic class `{}` keeps its fields in a map",
-                root.ty
-            ));
-        }
-        // A deep recursive value is never copied or freed by recursion.
+        let generic = matches!(&root.ty, Type::Named(_, args) if !args.is_empty());
+        // A recursive value is held in a box, never in a block of its own.
         if table.holds_block(layout.root()) {
             return Err(format!(
                 "recursive class `{}` keeps its fields in a map",
@@ -346,7 +465,8 @@ impl ClassLayout {
         let drops_boxes_only = only_boxes(table, layout.root());
         let inline = layout.size() <= std::mem::size_of::<InlineFields>()
             && layout.align() <= std::mem::align_of::<InlineFields>();
-        let in_list = fits_list(table, layout.root()) && layout.align() <= 8 && layout.size() > 0;
+        let in_list =
+            !generic && fits_list(table, layout.root()) && layout.align() <= 8 && layout.size() > 0;
         let type_tag =
             super::shared_runtime_type_tag(super::canonical_runtime_type_name(&root.ty).as_bytes());
         let class_name = class_name.clone();
@@ -354,6 +474,7 @@ impl ClassLayout {
             access,
             layout,
             class_name,
+            generic,
             fields,
             by_name,
             boxes,
@@ -362,8 +483,26 @@ impl ClassLayout {
             in_list,
             type_tag,
             ops: &typed_layout::FIELD_OPS,
+            lender: None,
+            lent: OnceLock::new(),
+            nested: OnceLock::new(),
         })
     }
+}
+
+static CLASS_REGISTRY: OnceLock<RwLock<typed_layout::LayoutRegistry>> = OnceLock::new();
+
+/// The registered layout of class `name`.
+fn registered_class_named(name: &str) -> Option<&'static ClassLayout> {
+    let registry = CLASS_REGISTRY
+        .get()?
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let found = registry
+        .layouts()
+        .filter_map(|layout| layout.downcast_ref::<ClassLayout>())
+        .find(|layout| layout.class_name == name);
+    found
 }
 
 /// The class layout of the type `descriptor` names, registered under
@@ -376,14 +515,13 @@ pub fn register_class_layout(
     if !(FIRST_CLASS_ACCESS..super::FIRST_ENUM_ACCESS).contains(&access) {
         return Err(format!("{access} is not a class layout access code"));
     }
-    static REGISTRY: OnceLock<RwLock<typed_layout::LayoutRegistry>> = OnceLock::new();
     let build = || {
         let layout: &'static ClassLayout =
             Box::leak(Box::new(ClassLayout::from_descriptor(descriptor, access)?));
         Ok(layout as &'static (dyn Any + Send + Sync))
     };
     let layout = typed_layout::register_layout(
-        REGISTRY.get_or_init(Default::default),
+        CLASS_REGISTRY.get_or_init(Default::default),
         descriptor,
         access,
         &build,
@@ -540,6 +678,7 @@ impl TypedFields {
     /// An instance whose every field is moved out: scalars are zero and
     /// every box is null.
     pub fn new(layout: &'static ClassLayout) -> Self {
+        let layout = layout.lender.unwrap_or(layout);
         let storage = if layout.inline {
             FieldStorage {
                 inline: [std::mem::MaybeUninit::new(0); 5],
@@ -584,7 +723,40 @@ impl TypedFields {
     }
 
     pub fn layout(&self) -> &'static ClassLayout {
-        self.layout
+        self.layout.lender.unwrap_or(self.layout)
+    }
+
+    /// An instance whose block is the bytes at `block`, which lie inside
+    /// the block of the instance that holds it. The holder still owns every
+    /// field: dropping this instance drops none of them, and copying it
+    /// makes an instance with a block of its own. Moving its fields out, as
+    /// turning it into a map does, leaves the bytes zeroed, which the
+    /// holder drops as it drops a field moved out.
+    ///
+    /// # Safety
+    ///
+    /// `block` holds the bytes of a live block of `layout`, which nothing
+    /// else reads or writes while the instance is in use.
+    pub(super) unsafe fn lent(layout: &'static ClassLayout, block: NonNull<u8>) -> Self {
+        Self {
+            layout: layout.lent_form(),
+            storage: std::cell::UnsafeCell::new(FieldStorage { heap: block }),
+        }
+    }
+
+    /// Whether the instance borrows its block.
+    pub(super) fn is_lent(&self) -> bool {
+        self.layout.lender.is_some()
+    }
+
+    /// Where an instance that borrows its block keeps the block's address,
+    /// so that generated code can lend it another block, or 0.
+    pub(super) fn lent_block_slot(&self) -> usize {
+        if self.is_lent() {
+            self.storage.get() as usize
+        } else {
+            0
+        }
     }
 
     /// The instance whose block bytes lie at `src`, which a list keeps in
@@ -644,6 +816,12 @@ impl TypedFields {
     /// Every field has been dropped or moved out. No further access to
     /// the block is allowed.
     unsafe fn release_storage(&self) {
+        if self.is_lent() {
+            // SAFETY: the holder's bytes stay live, and nothing of them is
+            // left to drop.
+            unsafe { std::ptr::write_bytes(self.data(), 0, self.layout.layout.size()) };
+            return;
+        }
         if !self.layout.inline {
             // SAFETY: the active field is the allocation made in `new`
             // and the caller has finished with every byte.
@@ -699,6 +877,17 @@ impl TypedFields {
             let boxed = (self.layout.ops.field_box)(value, self.layout.type_of(place.layout));
             // SAFETY: the slot's pointer is dead.
             unsafe { std::ptr::write(address.cast::<Option<ElementBox>>(), Some(boxed)) };
+        } else if self.holds_laid_out(place, &value) {
+            let Value::Instance(InstanceValue {
+                fields: InstanceFields::Typed(typed),
+                ..
+            }) = value
+            else {
+                unreachable!("checked to keep its fields in the layout")
+            };
+            // SAFETY: the caller's contract, and the value's block has the
+            // place's own layout.
+            unsafe { typed.into_element(address) };
         } else {
             // SAFETY: the caller's contract.
             unsafe { (self.layout.ops.write)(table, place.layout, value, address) };
@@ -715,12 +904,31 @@ impl TypedFields {
         }
         // SAFETY: the place holds a value of its layout.
         Some(Cow::Owned(unsafe {
-            (self.layout.ops.read)(self.layout.table(), place.layout, address)
+            self.layout.read_inline(place.layout, address)
         }))
     }
 
+    /// Whether `value` is an instance that keeps its fields as the class
+    /// held inline at `place` lays them out, with none moved out.
+    fn holds_laid_out(&self, place: Place, value: &Value) -> bool {
+        let Value::Instance(InstanceValue {
+            fields: InstanceFields::Typed(typed),
+            ..
+        }) = value
+        else {
+            return false;
+        };
+        self.layout
+            .nested_class(place.layout)
+            .is_some_and(|class| std::ptr::eq(class, typed.layout()))
+            && typed.len() == typed.layout.fields.len()
+    }
+
     fn fits(&self, place: Place, value: &Value) -> Result<(), String> {
-        if self.is_box(place) || (self.layout.ops.fits)(self.layout.table(), place.layout, value) {
+        if self.is_box(place)
+            || self.holds_laid_out(place, value)
+            || (self.layout.ops.fits)(self.layout.table(), place.layout, value)
+        {
             return Ok(());
         }
         Err(format!(
@@ -769,7 +977,13 @@ impl TypedFields {
         // SAFETY: the place holds a value of its layout, and its bytes are
         // zeroed once it is taken.
         unsafe {
-            let value = (self.layout.ops.take)(table, place.layout, address);
+            let value = match self.layout.nested_class(place.layout) {
+                Some(class) => crate::list_elements::instance_value(
+                    class,
+                    TypedFields::from_element(class, address, false),
+                ),
+                None => (self.layout.ops.take)(table, place.layout, address),
+            };
             std::ptr::write_bytes(address, 0, table.get(place.layout).size as usize);
             Some(value)
         }
@@ -905,6 +1119,38 @@ impl TypedFields {
         }
     }
 
+    /// Puts `stored` in the place the field path `segments` reaches through
+    /// classes and tuples held inline, or moves its value out when `stored`
+    /// is `None`, and returns the value the place held: `Unit` when a store
+    /// drops it. A place held inline that is moved out stays zeroed until a
+    /// store fills it, so nothing reads the instances around it as a value
+    /// meanwhile. A box stays in its slot. `stored` comes back when the path
+    /// leaves the block.
+    pub fn exchange_path(
+        &mut self,
+        segments: &[&str],
+        stored: Option<Value>,
+    ) -> Result<Result<Value, String>, Option<Value>> {
+        let Some(place) = self.path_place(segments) else {
+            return Err(stored);
+        };
+        let held = if self.is_box(place) && self.is_present(place) {
+            self.edit(place, |held| {
+                std::mem::replace(held, stored.unwrap_or(Value::Unit))
+            })
+        } else if let Some(value) = stored {
+            self.set(place, value).map(|()| Value::Unit)
+        } else {
+            self.take(place).ok_or_else(|| {
+                format!(
+                    "a field of class `{}` was used after it moved out",
+                    self.layout.class_name
+                )
+            })
+        };
+        Ok(held)
+    }
+
     /// The fields as a map, which [`Self::from_map`] turns back.
     pub fn into_map(self) -> BTreeMap<String, Value> {
         let mut this = std::mem::ManuallyDrop::new(self);
@@ -914,6 +1160,13 @@ impl TypedFields {
             if let Some(value) = this.remove(&field.name) {
                 fields.insert(field.name.clone(), value);
             }
+        }
+        // A map has no layout to name the type arguments.
+        if let Some(name) = layout.generic_type_name() {
+            fields.insert(
+                crate::runtime_value::DIRECT_RUNTIME_TYPE_FIELD.to_string(),
+                Value::String(name.to_string().into()),
+            );
         }
         // SAFETY: every field is moved out, so the block holds nothing to
         // drop.
@@ -945,6 +1198,10 @@ impl Clone for TypedFields {
 
 impl Drop for TypedFields {
     fn drop(&mut self) {
+        // The instance that holds the block drops what is in it.
+        if self.is_lent() {
+            return;
+        }
         // SAFETY: the block holds a value of the layout, with null boxes
         // where fields are moved out, and nothing reads it again.
         unsafe {
@@ -952,7 +1209,8 @@ impl Drop for TypedFields {
                 // The same releases the layout's drop makes, without
                 // walking its table.
                 for offset in &self.layout.boxes {
-                    drop(field_box_mut(self.data().add(*offset)).take());
+                    let slot = self.data().add(*offset).cast::<*mut super::OpaqueValue>();
+                    release_nested_box(slot.read());
                 }
             } else {
                 (self.layout.ops.drop)(self.layout.table(), self.layout.layout.root(), self.data());

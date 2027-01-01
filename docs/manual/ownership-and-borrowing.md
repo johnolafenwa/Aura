@@ -186,6 +186,7 @@ Views follow these access and overlap rules:
 - Ancestors overlap descendants. Distinct fixed fields and tuple positions are disjoint.
 - Two element or entry views of one collection are disjoint only when both selectors are literals of different values. A selector read from a variable overlaps every element.
 - A structural mutation of the collection overlaps every element view.
+- An element of a collection that is itself inside an element is tracked with its whole collection. Lending `rows[0].cells[1]` to a `mut` parameter, a mutating method, or a mutable view overlaps every view of `rows[0].cells`.
 
 Literal selectors with different values give disjoint element views:
 
@@ -396,6 +397,8 @@ match result:
 
 Under `match mut`, mutations are written back by reconstructing the enum on normal arm exit, `return`, `break`, `continue`, and `try` propagation. A nested mutable match cannot overlap an already active mutable match. Reassigning the exact scrutinee, its root, or an ancestor field invalidates payload bindings tied to the old value. A write to a proven-disjoint sibling field does not invalidate them.
 
+When the place is a list element or a dictionary entry, or a field inside one, an arm that binds a payload holds the element until the arm ends. The arm uses the element through its binding. Reading, viewing, or writing the matched place there, or the collection as a whole, reports `AU3002`. Another field of the element, such as `nodes[0].n` in `match mut nodes[0].kind:`, stays readable. An arm that binds nothing holds nothing.
+
 Tuple patterns follow a smaller rule:
 
 - `match own` on a tuple consumes the whole non-copy scrutinee and gives owned leaf bindings.
@@ -409,6 +412,7 @@ Payload bindings are arm-local and cannot shadow a visible binding. [Enums And P
 The loop form sets the mode for `list` and `set` iteration:
 
 - Bare iteration retains the collection and yields shared-borrowed non-copy elements. The selected place is frozen against overlapping mutation for the loop body.
+- A view that names the collection, as `held` does in `for value in held.items:`, stays live until the loop ends. A view that only makes the value the loop walks, as in `for key, value in held.table.items():`, ends before the body.
 - `for value in own collection` moves the collection once into a loop-private source and yields owned elements. Reinitializing the consumed source binding in the body cannot switch or truncate the active iteration.
 - `for value in mut values` requires a mutable list place and yields mutable-borrowed elements.
 

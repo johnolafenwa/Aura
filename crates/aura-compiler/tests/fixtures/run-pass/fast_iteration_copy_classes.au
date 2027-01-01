@@ -1,0 +1,51 @@
+from iter import Generator
+
+copy class Event:
+    time: int64
+    kind: int64
+
+class Named:
+    name: str
+    size: int64
+
+def make(i: int64) -> Event:
+    return Event(time=i, kind=3)
+
+def built(n: int64) -> Generator[Event]:
+    for i in range(n):
+        yield Event(time=i, kind=2)
+
+def called(n: int64) -> Generator[Event]:
+    for i in range(n):
+        if i % 2 == 0:
+            yield make(i)
+
+def last(n: int64) -> Generator[Event]:
+    mut event = Event(time=0, kind=0)
+    for i in range(n):
+        event = Event(time=event.time + i, kind=i)
+        yield event
+    yield Event(time=100, kind=100)
+
+def named(n: int64) -> Generator[Named]:
+    for i in range(n):
+        yield Named(name=f"n{i}", size=i)
+
+def main():
+    mut total = 0
+    for event in built(5):
+        total += event.time * event.kind
+    print(total)
+    for event in called(5):
+        print(event.time + event.kind)
+    for event in last(3):
+        if event.kind == 1:
+            continue
+        print(f"{event.time} {event.kind}")
+    for item in named(4):
+        if item.size == 2:
+            break
+        print(item.name)
+    held = built(3)
+    for event in held:
+        print(event)

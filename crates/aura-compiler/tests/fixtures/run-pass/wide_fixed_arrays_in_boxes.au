@@ -1,0 +1,36 @@
+copy class Entry:
+    key: int128
+    small: int32
+
+class Holder:
+    cells: fixed[int128, 2]
+
+def show(xs: fixed[uint128, 2]) -> str:
+    return f"{xs}"
+
+def main() -> None:
+    mut a: fixed[int128, 2] = [-5, 7]
+    a[1] = -170141183460469231731687303715884105728
+    print(a)
+    b: fixed[uint128, 2] = [340282366920938463463374607431768211455, 1]
+    print(show(b))
+    mut held = [a, a]
+    held.append(b2())
+    print(held)
+    h = Holder(cells=a)
+    print(h.cells[0] + 1)
+    print(h.cells)
+    mut total: int128 = 0
+    for x in a:
+        total += x // 2
+    print(total)
+    entries: fixed[Entry, 2] = [Entry(key=-1, small=2), Entry(key=a[0] * 2, small=4)]
+    print(entries)
+    boxed = [entries]
+    print(boxed)
+    print(boxed[0][1].key)
+    o: fixed[int128, 2] | None = a
+    print(o)
+
+def b2() -> fixed[int128, 2]:
+    return [3, -4]

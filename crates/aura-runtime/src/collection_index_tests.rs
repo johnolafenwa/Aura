@@ -47,7 +47,7 @@ fn equal_values_hash_the_same() {
     let union = Value::Union(Box::new(UnionValue {
         union_type: union_type.into(),
         member_index,
-        payload: int(3),
+        payload: int(3).into(),
     }));
     assert_eq!(union, int(3));
     assert_eq!(hash_value(&union), hash_value(&int(3)));
@@ -538,7 +538,7 @@ fn string_keys_hash_the_same_bare_and_inside_a_union() {
     let union = Value::Union(Box::new(UnionValue {
         union_type: union_type.into(),
         member_index,
-        payload: text.clone(),
+        payload: text.clone().into(),
     }));
     assert_eq!(hash_value(&union), hash_value(&text));
     assert_ne!(
@@ -839,7 +839,7 @@ fn a_small_dict_finds_short_str_keys_by_their_bytes_alone() {
         Value::Union(Box::new(UnionValue {
             union_type: union_type.clone().into(),
             member_index,
-            payload: text(key),
+            payload: text(key).into(),
         }))
     };
     // A key that went to the heap while short, and one whose inline bytes
@@ -1446,7 +1446,7 @@ fn str_positions_find_keys_stored_bare_or_inside_a_union() {
         Value::Union(Box::new(UnionValue {
             union_type: union_type.clone().into(),
             member_index,
-            payload: text(value),
+            payload: text(value).into(),
         }))
     };
     for count in [4_usize, 40] {
@@ -1532,7 +1532,7 @@ fn a_small_dict_scan_passes_other_kinds_and_leaves_heap_and_union_keys_to_positi
         Value::Union(Box::new(UnionValue {
             union_type: union_type.clone().into(),
             member_index,
-            payload: text("u"),
+            payload: text("u").into(),
         })),
         int(1),
     );
@@ -2548,4 +2548,30 @@ fn a_cached_integer_index_forgets_deleted_offsets_on_detach() {
     assert_eq!(entries.position_i64(5), None);
     assert_eq!(entries.value_of_i64(255), Some(&int(-255)));
     assert_eq!(entries.value_of_str("field"), Some(&int(47)));
+}
+
+#[test]
+fn a_large_word_dict_reads_the_value_its_last_write_stored() {
+    // Past the bounded tables, the keyed index answers reads by itself.
+    let count = 1_i64 << 17;
+    let mut entries = DictEntries::new();
+    for i in 0..count {
+        entries.set_word_pair(i * 7919, i);
+    }
+    let snapshot = entries.clone();
+    for i in (0..count).step_by(3) {
+        entries.set_word_pair(i * 7919, -i);
+    }
+    entries.discard_word(7919);
+    for i in 0..count {
+        let expected = match i {
+            1 => None,
+            i if i % 3 == 0 => Some(-i),
+            i => Some(i),
+        };
+        assert_eq!(entries.get_word_pair(i * 7919), Some(expected));
+        assert_eq!(snapshot.get_word_pair(i * 7919), Some(Some(i)));
+        assert_eq!(entries.get_word_pair(i * 7919 + 1), Some(None));
+    }
+    assert_eq!(entries.len(), usize::try_from(count).unwrap() - 1);
 }

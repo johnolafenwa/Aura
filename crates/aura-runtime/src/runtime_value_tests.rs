@@ -154,7 +154,7 @@ fn recovered_trap_copies_share_an_unformatted_snapshot_until_mutation() {
 /// The payload of a `T | None` union value, `None` when the value is absent.
 fn optional_payload(value: Value) -> Option<Value> {
     match value {
-        Value::Union(union) => match union.payload {
+        Value::Union(union) => match union.payload.into_value() {
             Value::Unit => None,
             payload => Some(payload),
         },
@@ -1389,7 +1389,11 @@ fn array_containing_language_copies_preserve_reachable_structure_and_independenc
             "every case should contain at least one reachable Array"
         );
         for (source_array, copy_array) in source_arrays.into_iter().zip(copy_arrays) {
-            assert_ne!(source_array.shape.as_ptr(), copy_array.shape.as_ptr());
+            // A copied collection shares its elements until a write.
+            assert_eq!(
+                std::ptr::eq(source_array, copy_array),
+                super::shares_collection_storage(&source)
+            );
             let (ArrayStorage::Int32(source_storage), ArrayStorage::Int32(copy_storage)) =
                 (&source_array.storage(), &copy_array.storage())
             else {
@@ -1490,6 +1494,13 @@ fn array_aware_language_copy_preserves_reachable_scalar_set_order() {
 
 #[test]
 fn array_containing_language_copy_reports_outer_shape_and_storage_allocation_failures() {
+    fn vector_element(vector: &Value) -> Value {
+        let Value::Vec(vector) = vector else {
+            unreachable!("the source is a Vec");
+        };
+        vector.elements.as_values().unwrap()[0].clone()
+    }
+
     let array_type = Type::Named("Array".to_string(), vec![Type::named("int32")]);
     let vector = Value::Vec(VecValue {
         element_type: crate::runtime_value::SharedType::from(array_type),
@@ -1504,19 +1515,41 @@ fn array_containing_language_copy_reports_outer_shape_and_storage_allocation_fai
         str_view: Default::default(),
     });
 
-    let expected_failures = [
+    // A copy of the list shares its elements and allocates nothing. The first
+    // write to an Array of the copy takes the Array's storage, and fails
+    // recoverably when there is none.
+    let mut copy =
+        super::with_array_allocation_budget(0, || super::try_clone_array_containing_value(&vector))
+            .expect("a copy of a list shares its elements");
+    let Value::Vec(copied) = &mut copy else {
+        unreachable!("the copy is a Vec");
+    };
+    let Value::Array(written) = &mut copied.elements.values_mut()[0] else {
+        unreachable!("the element is an Array");
+    };
+    let write = |array: &mut ArrayValue| array.set(&[0], Value::Int(IntegerValue::from_i32(5)));
+    let error = super::with_array_allocation_budget(0, || write(written))
+        .expect_err("a write to a shared Array takes storage of its own");
+    assert_eq!(error.code, "AU4005");
+    write(written).expect("the write succeeds once there is storage");
+
+    // A tuple still copies its Arrays' shapes at once.
+    let tuple = Value::Tuple(TupleValue {
+        element_types: vec![Type::Named("Array".to_string(), vec![Type::named("int32")])],
+        elements: vec![vector_element(&vector)],
+    });
+    for (successful_allocations, expected_message) in [
         (
             0,
-            "Array-containing Vec copy could not allocate storage for 1 array elements",
+            "Array-containing tuple type copy could not allocate storage for 1 array elements",
         ),
         (
-            1,
+            2,
             "Array shape could not allocate storage for 1 array elements",
         ),
-    ];
-    for (successful_allocations, expected_message) in expected_failures {
+    ] {
         let error = super::with_array_allocation_budget(successful_allocations, || {
-            super::try_clone_array_containing_value(&vector)
+            super::try_clone_array_containing_value(&tuple)
         })
         .expect_err("every Array-bearing copy allocation stage must fail recoverably");
         assert_eq!(error.code, "AU4005");
@@ -1717,71 +1750,8 @@ fn adr0038_partial_capture_copies_release_every_projected_value_after_failure() 
             elements: vec![cleanup_tree(&tuple_channel), failing_array()],
         }),
         &tuple_channel,
-        8,
+        4,
         "Array shape could not allocate storage for 1 array elements",
-    );
-
-    let set_channel = ChannelValue::new();
-    let tuple_capture = || {
-        Value::Tuple(TupleValue {
-            element_types: vec![Type::named("Queue")],
-            elements: vec![channel_value(&set_channel)],
-        })
-    };
-    assert_failure_releases_partial_copies(
-        Value::Set(SetValue {
-            element_type: crate::runtime_value::SharedType::from(Type::Tuple(vec![Type::named(
-                "Queue",
-            )])),
-            elements: vec![tuple_capture(), tuple_capture()].into(),
-        }),
-        &set_channel,
-        3,
-        "Array-containing tuple type copy could not allocate storage for 1 array elements",
-    );
-
-    let map_key_channel = ChannelValue::new();
-    let integer_key = |value| {
-        Value::Tuple(TupleValue {
-            element_types: vec![Type::named("int32")],
-            elements: vec![Value::Int(IntegerValue::from_i32(value))],
-        })
-    };
-    assert_failure_releases_partial_copies(
-        Value::Map(MapValue {
-            key_type: Type::Tuple(vec![Type::named("int32")]).into(),
-            value_type: Type::named("Queue").into(),
-            entries: vec![
-                (integer_key(1), channel_value(&map_key_channel)),
-                (integer_key(2), channel_value(&map_key_channel)),
-            ]
-            .into(),
-        }),
-        &map_key_channel,
-        3,
-        "Array-containing tuple type copy could not allocate storage for 1 array elements",
-    );
-
-    let map_value_channel = ChannelValue::new();
-    let queue_tuple = || {
-        Value::Tuple(TupleValue {
-            element_types: vec![Type::named("Queue")],
-            elements: vec![channel_value(&map_value_channel)],
-        })
-    };
-    assert_failure_releases_partial_copies(
-        Value::Map(MapValue {
-            key_type: Type::named("str").into(),
-            value_type: Type::Tuple(vec![Type::named("Queue")]).into(),
-            entries: vec![
-                (Value::String("first".to_string().into()), queue_tuple()),
-                (Value::String("second".to_string().into()), queue_tuple()),
-            ]
-            .into(),
-        }),
-        &map_value_channel,
-        3,
-        "Array-containing tuple type copy could not allocate storage for 1 array elements",
     );
 
     let instance_channel = ChannelValue::new();
@@ -1795,7 +1765,7 @@ fn adr0038_partial_capture_copies_release_every_projected_value_after_failure() 
             .into(),
         }),
         &instance_channel,
-        6,
+        2,
         "Array shape could not allocate storage for 1 array elements",
     );
 }
@@ -1972,7 +1942,7 @@ fn deeply_recursive_optional_link_array_copy_completes_on_a_512_kib_stack() {
                 assert_eq!(source_link.union_type, copy_link.union_type);
                 assert_eq!(source_link.member_index, copy_link.member_index);
                 let (Value::Instance(source_node), Value::Instance(copy_node)) =
-                    (&source_link.payload, &copy_link.payload)
+                    (&*source_link.payload, &*copy_link.payload)
                 else {
                     panic!("each present link should retain its ArrayNode");
                 };
@@ -2013,7 +1983,7 @@ fn deeply_recursive_optional_link_array_copy_completes_on_a_512_kib_stack() {
                 let Value::Union(link) = cursor else {
                     panic!("the recursive chain should terminate with `None`");
                 };
-                assert_eq!(link.payload, Value::Unit);
+                assert_eq!(*link.payload, Value::Unit);
             }
         })
         .expect("the fixed-stack clone test thread should start")
@@ -19899,7 +19869,7 @@ fn numeric_cast_source_types_render_unions_and_ffi_handles() {
     let union = Value::Union(Box::new(super::UnionValue {
         union_type: union_type.clone().into(),
         member_index: unit_index,
-        payload: Value::Unit,
+        payload: Value::Unit.into(),
     }));
     assert_cast_source_type(union, &union_type.to_string());
 
@@ -19965,7 +19935,7 @@ fn queue_collection_looks_through_union_payloads() {
     let value = Value::Union(Box::new(super::UnionValue {
         union_type: union_type.into(),
         member_index: 0,
-        payload: Value::Channel(ChannelValue::new()),
+        payload: Value::Channel(ChannelValue::new()).into(),
     }));
     let mut queues = Vec::new();
     super::collect_queue_values(&value, &mut queues);
@@ -20613,10 +20583,10 @@ fn array_free_dicts_and_sets_clone_by_sharing() {
             entries: vec![(Value::String("k".to_string().into()), Value::Unit)].into(),
         });
         let copy = super::try_clone_array_containing_value(&map).expect("clone");
-        let (Value::Map(original), Value::Map(walked)) = (&map, &copy) else {
+        let (Value::Map(original), Value::Map(shared)) = (&map, &copy) else {
             panic!("expected maps");
         };
-        assert_ne!(original.entries.as_ptr(), walked.entries.as_ptr());
+        assert_eq!(original.entries.as_ptr(), shared.entries.as_ptr());
         assert_eq!(map, copy);
     }
     let documents = Value::Vec(VecValue {
@@ -20638,15 +20608,10 @@ fn array_free_dicts_and_sets_clone_by_sharing() {
         str_view: Default::default(),
     });
     let copy = super::try_clone_array_containing_value(&unknown_list).expect("clone");
-    let (Value::Vec(original), Value::Vec(walked)) = (&unknown_list, &copy) else {
+    let (Value::Vec(original), Value::Vec(shared)) = (&unknown_list, &copy) else {
         panic!("expected lists");
     };
-    assert_ne!(original.elements.as_ptr(), walked.elements.as_ptr());
-    assert!(super::type_cannot_hold_array(&Type::Unit));
-    assert!(super::type_cannot_hold_array(&Type::Tuple(vec![
-        Type::named("int32"),
-        Type::named("float64"),
-    ])));
+    assert_eq!(original.elements.as_ptr(), shared.elements.as_ptr());
 }
 
 /// Integer values that mix small numbers with both extremes, from a fixed

@@ -1,0 +1,16 @@
+copy class K:
+    c: int64
+def pos(i: int64) -> Result[int64 | None, str]:
+    if i > 3:
+        return Result.Ok(None)
+    return Result.Ok(i)
+def a() -> Result[int64, str]:
+    values = ["p", "q", "r"]
+    mut position: int64 | None = None
+    position = try pos(1)
+    if position is not None:
+        view output = values[position]
+        print(output)
+    return Result.Ok(1)
+def main():
+    _ = a()

@@ -50,22 +50,8 @@ pub(super) fn direct_layout(
     }))
 }
 
-/// Hosted wide numbers travel as runtime integers. Their fixed storage uses
-/// the same low and high words as the freestanding calling convention.
-fn hosted_wide(ty: &DirectType) -> Option<&str> {
-    match ty {
-        DirectType::Opaque(Type::Named(name, args))
-            if args.is_empty() && matches!(name.as_str(), "int128" | "uint128") =>
-        {
-            Some(name)
-        }
-        _ => None,
-    }
-}
-
 fn storage(ty: &DirectType) -> Option<(u32, u8)> {
     match ty {
-        _ if hosted_wide(ty).is_some() => Some((16, 8)),
         DirectType::Scalar(k) => {
             let size = match k {
                 ScalarKind::Int8 | ScalarKind::Uint8 | ScalarKind::Bool => 1,
@@ -105,9 +91,15 @@ impl FixedArrayLayout {
         use crate::c_layout::{CField, CFieldKind, CStruct};
         use crate::ffi::FfiScalar;
         fn kind(ty: &DirectType) -> CFieldKind {
-            if let Some(name) = hosted_wide(ty) {
+            // The runtime boxes the two words of a wide number as one integer.
+            if let Some(signed) = wide_numbers::signed(ty) {
                 return CFieldKind::Struct(CStruct {
-                    name: format!("#fixed.{name}"),
+                    name: if signed {
+                        "#fixed.int128"
+                    } else {
+                        "#fixed.uint128"
+                    }
+                    .into(),
                     layout_controls: Default::default(),
                     union: false,
                     fields: ["low", "high"]
@@ -300,29 +292,6 @@ impl FunctionCompiler<'_> {
         src: Option<&[Val]>,
     ) -> Result<(), String> {
         let flags = MemFlags::trusted();
-        if hosted_wide(ty).is_some() {
-            let descriptor = FixedArrayLayout::field_descriptor(ty, None)?;
-            let (text, len) = self.string_constant(&descriptor)?;
-            let at = self.builder.iadd_imm(address, i64::from(offset));
-            let word = if let Some(values) = src {
-                let word = values[dest.len()];
-                self.builder
-                    .call(self.runtime[RuntimeFn::FixedUnbox], &[word, text, len, at]);
-                word
-            } else {
-                let word = self
-                    .builder
-                    .call(self.runtime[RuntimeFn::FixedBox], &[text, len, at])
-                    .results[0];
-                self.mark_temporary_opaque_owned(&ValueRef {
-                    ty: ty.clone(),
-                    values: vec![word],
-                });
-                word
-            };
-            dest.push(word);
-            return Ok(());
-        }
         if let DirectType::PlainClass(class) = ty {
             if let Some(layout) = &class.c_layout {
                 let slot = self.builder.iadd_imm(address, i64::from(offset));

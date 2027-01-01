@@ -852,3 +852,103 @@ fn records_pop_off_a_list_with_one_call() {
     });
     assert!(!failure.is_empty());
 }
+
+fn in_task(work: impl FnOnce() + Send + 'static) {
+    run_lightweight_root_task(move || {
+        with_direct_task_runtime_scope(|| {
+            work();
+            Ok(Value::Unit)
+        })
+    })
+    .expect("the work runs");
+}
+
+/// The cell of the layout of a class of two `int64` fields.
+fn int_pairs() -> &'static PlainLayoutCell {
+    let name = "PlainTestEdge";
+    let env = LayoutEnv {
+        classes: [(
+            name.to_string(),
+            ClassDefinition {
+                type_params: Vec::new(),
+                fields: ["from", "to"]
+                    .map(|field| (field.to_string(), Type::named("int64")))
+                    .to_vec(),
+            },
+        )]
+        .into(),
+        enums: Default::default(),
+    };
+    let descriptor = encode_descriptor(&Type::named(name), &env).expect("a layout");
+    let cell: &'static PlainLayoutCell = Box::leak(Box::new(PlainLayoutCell::new()));
+    unsafe {
+        crate::native_runtime::celled_plain_layout(
+            cell,
+            descriptor.as_bytes(),
+            FIRST_TEST_ACCESS + 905,
+        )
+    }
+    .expect("registered");
+    cell
+}
+
+fn pairs_list(pairs: &[(i64, i64)], cell: *const PlainLayoutCell) -> *mut OpaqueValue {
+    let list = aura_direct_vec_empty();
+    for (from, to) in pairs {
+        let words = [*from, *to];
+        unsafe { aura_direct_vec_push_plain(list, words.as_ptr().cast(), cell) };
+    }
+    list
+}
+
+/// A loop of appends into empty rows takes the records in one call. A row
+/// index out of range stops at the first record that has one.
+#[test]
+fn rows_take_the_records_a_list_groups_by_a_field() {
+    use super::{
+        aura_direct_release_value, aura_direct_rows_add, aura_direct_rows_group,
+        aura_direct_rows_len, aura_direct_rows_new, aura_direct_rows_window,
+    };
+    in_task(|| {
+        let cell = int_pairs();
+        let table = aura_direct_rows_new(1);
+        for _ in 0..3 {
+            unsafe { aura_direct_rows_add(table) };
+        }
+        assert_eq!(unsafe { aura_direct_rows_len(table) }, 3);
+        let list = pairs_list(&[(2, 7), (0, 8), (-1, 9)], cell);
+        let row = |index: i64| unsafe {
+            let mut window = [0usize; 3];
+            let at = aura_direct_rows_window(table, index, 1, 1, window.as_mut_ptr());
+            let slots = std::slice::from_raw_parts(window[1] as *const u64, window[0] * 2);
+            let words = (window[2] as *const u64).add(slots[at * 2] as usize);
+            std::slice::from_raw_parts(words, slots[at * 2 + 1] as usize).to_vec()
+        };
+        unsafe {
+            assert_eq!(aura_direct_rows_group(table, list, cell, 0, 1, 1, 1), 3);
+            assert_eq!([row(0), row(1), row(2)], [vec![8], vec![], vec![7, 9]]);
+            // Rows that hold records take the ordinary loop.
+            assert_eq!(aura_direct_rows_group(table, list, cell, 0, 1, 1, 1), 0);
+            // So does a list of another form.
+            let texts = boxed_value(Value::Vec(VecValue::new(
+                Type::named("str"),
+                ListElements::from(vec![Value::string("a")]),
+            )));
+            assert_eq!(aura_direct_rows_group(table, texts, cell, 0, 1, 1, 1), 0);
+            for boxed in [texts, list, table] {
+                aura_direct_release_value(boxed);
+            }
+        }
+    });
+    let message = runtime_failure(|| {
+        let cell = int_pairs();
+        let table = aura_direct_rows_new(1);
+        unsafe { aura_direct_rows_add(table) };
+        let list = pairs_list(&[(0, 1), (4, 2)], cell);
+        unsafe { aura_direct_rows_group(table, list, cell, 0, 1, 1, 1) };
+    });
+    assert!(
+        message.contains("list index `4` is out of bounds for length `1`"),
+        "{message}"
+    );
+}

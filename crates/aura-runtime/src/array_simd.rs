@@ -6,7 +6,8 @@
 //! [`widest`] runs a kernel in a copy compiled for AVX2 when the CPU has
 //! it, and in the baseline copy otherwise. A kernel never uses fused
 //! multiply-add and never lets the vector width change the order of its
-//! floating-point operations, so every CPU computes the same bits.
+//! floating-point operations, so every CPU computes the same bits. The
+//! `float32` matrix product has its own kernels in [`crate::array_matmul`].
 //!
 //! A reordered float reduction adds in one fixed order. Element `i` goes to
 //! partial sum `i % STRIPES`, in index order, for the elements before the
@@ -553,6 +554,9 @@ fn matmul_threads(rows: usize, inner: usize, columns: usize, limit: usize) -> us
 /// A large product splits its rows over threads. Every output element is
 /// computed by one thread in that same order, so the result does not
 /// depend on how many threads ran.
+///
+/// This is the `float64` product. `float32` operands take
+/// [`crate::array_matmul::float32_matmul`].
 pub(crate) fn float_matmul<T: KernelFloat>(
     left: &[T],
     right: &[T],
@@ -618,10 +622,10 @@ fn float_matmul_rows<T: KernelFloat>(
     widest(
         #[inline(always)]
         || {
-            let covered = match (tiled, std::mem::size_of::<T>()) {
-                (false, _) => 0,
-                (true, 4) => float_matmul_tiles::<T, 32>(left, right, output, rows, inner, columns),
-                (true, _) => float_matmul_tiles::<T, 16>(left, right, output, rows, inner, columns),
+            let covered = if tiled {
+                float_matmul_tiles::<T, 16>(left, right, output, rows, inner, columns)
+            } else {
+                0
             };
             float_matmul_by_row(left, right, output, rows, inner, columns, covered);
         },

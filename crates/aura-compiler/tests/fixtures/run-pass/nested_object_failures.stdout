@@ -1,0 +1,26 @@
+enter
+exit [0, 0, 1, 1] n0011 22
+guarded 1
+drop 0
+dropped list index `2` is out of bounds for length `2`
+enter box
+exit box [0, 0, 1, 1]
+boxed 1
+drop box 0
+dropped box list index `2` is out of bounds for length `2`
+enter
+exit [0, 1] n01 0
+passed list index `2` is out of bounds for length `2`
+enter
+exit [0, 0, 1, 1, 2, 2, 3] n0011223 34
+guarded too big
+drop 0
+dropped too big
+enter box
+exit box [0, 0, 1, 1, 2, 2, 3]
+boxed too big
+drop box 0
+dropped box too big
+enter
+exit [0, 1, 2, 3] n0123 0
+passed too big
