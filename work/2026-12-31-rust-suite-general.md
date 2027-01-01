@@ -160,6 +160,40 @@ Server timings depend on task placement. These are public programs.
 | `subnet_report` | ffi | 3425.2 | 2290.7 | 287.9 | 1 | Pass |
 | `trace_fanout` | concurrency | 42918.4 | 91492.3 | 766.7 | 1 | Pass |
 
+## Correction to the Rust Versions
+
+On 1 January 2027 the Rust versions of 12 programs were corrected. Aura runs
+these programs on light tasks. Their Rust versions used one operating system
+thread per task, blocking sockets and `std::sync::mpsc`. Most of their time
+went to waking threads. On this host the old ordinary versions took 1.6 to 93
+times as long as the corrected ones, so the earlier tables flatter Aura.
+Ordinary Rust now uses Tokio tasks with the same number of tasks, queues and
+messages. Expert Rust runs the socket programs on one thread.
+
+These medium times replace the earlier rows. They use Aura at `f64d618b1`, on
+another Intel host with 4 CPUs, after a warm-up and three runs.
+
+| Program | Aura ms | Ordinary Rust ms | Expert Rust ms | Aura / ordinary |
+| --- | ---: | ---: | ---: | ---: |
+| `cache_proxy` | 193.4 | 146.6 | 126.5 | 1.32x |
+| `claim_pool` | 506.0 | 393.2 | 91.7 | 1.29x |
+| `fleet_exchange` | 511.5 | 256.9 | 649.8 | 1.99x |
+| `inventory_shards` | 4,022.2 | 780.1 | 109.6 | 5.16x |
+| `lease_server` | 147.5 | 112.3 | 95.1 | 1.31x |
+| `message_broker` | 603.1 | 130.7 | 115.5 | 4.61x |
+| `metric_ingest` | 197.1 | 121.4 | 99.8 | 1.62x |
+| `parcel_router` | 143.7 | 111.4 | 96.6 | 1.29x |
+| `sensor_ingest` | 2,138.4 | 2,571.5 | 122.3 | 0.83x |
+| `session_service` | 753.9 | 74.8 | 63.5 | 10.08x |
+| `token_gateway` | 149.2 | 111.0 | 94.5 | 1.34x |
+| `trace_fanout` | 34,388.7 | 5,682.8 | 129.8 | 6.05x |
+
+The feature tests `queue_worker_pipeline` and `task_many_small` had the same
+fault and the same correction. Their Rust versions became about eight times
+faster, so their sizes are eight times larger. Four ML programs that pass work
+between threads spend 4% to 13% of their processor time in the kernel, so they
+keep their threads.
+
 ## Application Checks
 
 Each application has a specification and a Python test driver. Different

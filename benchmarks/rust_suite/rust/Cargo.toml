@@ -9,6 +9,7 @@ publish = false
 
 # Overflow checks stay off, as they are by default.
 # Rust's normal release build, with the settings that make it fastest.
+async-channel = "=2.5.0"
 axum = "=0.8.9"
 bigdecimal = "=0.4.11"
 blake3 = { version = "=1.8.9", features = ["rayon"] }

@@ -141,6 +141,8 @@ checked. All known programs and feature tests run once a week in
 2. Write `programs/<name>/<name>.au`, `ordinary.rs` and `expert.rs`, and add
    both Rust files as bins in `rust/Cargo.toml`. All three print the same
    line, `<name> key=value ...`.
+   When Aura uses light tasks, Rust uses Tokio tasks and Tokio's queues and
+   sockets, not one operating system thread per task.
 3. Make the input from a seed, or use a file whose licence allows it.
 4. Choose a `medium` size that keeps the fastest version above 50 ms.
 5. Set `hot_code` to `rust_library` when most of the Aura version's time goes
@@ -261,11 +263,11 @@ recorded as failed, and the others still run.
 | `journal_replay` | storage | Written here, byte scanner and fixed transaction buffer |
 | `duplicate_files` | storage | Written here, content hash table with exact equality |
 | `snapshot_sync` | storage | Written here, buffered copies from the comparison and a directory index |
-| `cache_proxy` | networking | Written here, direct cache slots and reused origin buffers |
-| `lease_server` | networking | Written here, indexed lease slots and borrowed commands |
-| `metric_ingest` | networking | Written here, rolling sums in fixed rings |
-| `parcel_router` | networking | Written here, prefix arrays by depth |
-| `token_gateway` | networking | Written here, fixed buckets and byte parsing |
+| `cache_proxy` | networking | Written here, direct cache slots and reused origin buffers; tokio 1.55.1 |
+| `lease_server` | networking | Written here, indexed lease slots and borrowed commands; tokio 1.55.1 |
+| `metric_ingest` | networking | Written here, rolling sums in fixed rings; tokio 1.55.1 |
+| `parcel_router` | networking | Written here, prefix arrays by depth; tokio 1.55.1 |
+| `token_gateway` | networking | Written here, fixed buckets and byte parsing; tokio 1.55.1 |
 | `dispatch_board` | concurrency | Written here. Reused deadline buckets and four persistent workers |
 | `claim_pool` | concurrency | Written here. Parallel batches of independent policies |
 | `inventory_shards` | concurrency | Written here. Batched transfers to stock owners |
@@ -277,9 +279,9 @@ recorded as failed, and the others still run.
 | `packet_crc` | ffi | Written here, reused packet buffer and zlib |
 | `backup_filter` | ffi | Written here, match fixed backup policy on structured fields |
 | `subnet_report` | ffi | Written here, classify host fields before text formatting |
-| `message_broker` | networking | Written here from SPEC.md, partial delivery selection, direct checkpoints and buffered replies |
+| `message_broker` | networking | Written here from SPEC.md, partial delivery selection, direct checkpoints and buffered replies; tokio 1.55.1 |
 | `rill_compiler` | parsing | Written here from SPEC.md, register bytecode |
-| `session_service` | concurrency | Written here from SPEC.md, indexed storage and buffered I/O |
+| `session_service` | concurrency | Written here from SPEC.md, indexed storage and buffered I/O; tokio 1.55.1 |
 | `settlement_sim` | collections | Written here from SPEC.md, cached routes, sliding-window cargo choices and grouped tile checksums |
 | `positional_search` | text | Written here from SPEC.md, cached posting scores, sorted merges and candidate filtering |
 | `document_layout` | text | Written here from SPEC.md, short-line layout and streaming display checksums |

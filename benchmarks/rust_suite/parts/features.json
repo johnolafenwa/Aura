@@ -4238,21 +4238,21 @@
           "34"
         ],
         "small": [
-          "3400"
+          "27200"
         ],
         "medium": [
-          "13600"
+          "108800"
         ],
         "large": [
-          "54400"
+          "435200"
         ]
       },
       "expected": "queue_worker_pipeline n=34 total=2500",
       "rust": {
         "ordinary": {
           "bin": "features",
-          "source": "Written here, standard library",
-          "licence": "MIT"
+          "source": "tokio 1.55.1; async-channel 2.5.0",
+          "licence": "MIT; Apache-2.0 OR MIT"
         }
       }
     },
@@ -5266,20 +5266,20 @@
           "40"
         ],
         "small": [
-          "4000"
+          "32000"
         ],
         "medium": [
-          "16000"
+          "128000"
         ],
         "large": [
-          "64000"
+          "512000"
         ]
       },
       "expected": "task_many_small n=40 done=40 check=39490.0",
       "rust": {
         "ordinary": {
           "bin": "features",
-          "source": "Written here, standard library",
+          "source": "tokio 1.55.1",
           "licence": "MIT"
         }
       }

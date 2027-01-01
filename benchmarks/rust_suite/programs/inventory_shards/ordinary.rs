@@ -1,6 +1,6 @@
 //! One owner per shard. Each owns a fixed array of stock levels and
 //! handles requests in the order the router sends them.
-use std::{sync::mpsc, thread};
+use tokio::sync::mpsc;
 const SHARDS: usize = 8;
 const BINS: usize = 128;
 
@@ -10,10 +10,10 @@ struct Order {
     delivery: bool,
 }
 
-fn warehouse(index: usize, orders: mpsc::Receiver<Order>) -> (u64, u64, u64, u64) {
+async fn warehouse(index: usize, mut orders: mpsc::Receiver<Order>) -> (u64, u64, u64, u64) {
     let mut stock = [15; BINS];
     let (mut sold, mut rejected) = (0, 0);
-    for order in orders {
+    while let Some(order) = orders.recv().await {
         let shelf = order.sku / SHARDS;
         if order.delivery {
             stock[shelf] += order.units
@@ -32,14 +32,14 @@ fn warehouse(index: usize, orders: mpsc::Receiver<Order>) -> (u64, u64, u64, u64
     (sold, rejected, stock.iter().sum(), audit)
 }
 
-fn main() {
+async fn run() {
     let events: usize = std::env::args().nth(1).unwrap().parse().unwrap();
     let mut lanes = Vec::new();
     let mut workers = Vec::new();
     for i in 0..SHARDS {
-        let (tx, rx) = mpsc::sync_channel(128);
+        let (tx, rx) = mpsc::channel(128);
         lanes.push(tx);
-        workers.push(thread::spawn(move || warehouse(i, rx)));
+        workers.push(tokio::spawn(warehouse(i, rx)));
     }
     let mut state = 17u64;
     for _ in 0..events {
@@ -54,16 +54,23 @@ fn main() {
                 units,
                 delivery,
             })
+            .await
             .unwrap();
     }
     drop(lanes);
     let (mut sold, mut rejected, mut stock, mut audit) = (0, 0, 0, 0);
     for owner in workers {
-        let (sales, denied, remaining, checksum) = owner.join().unwrap();
+        let (sales, denied, remaining, checksum) = owner.await.unwrap();
         sold += sales;
         rejected += denied;
         stock += remaining;
         audit += checksum;
     }
     println!("inventory_shards events={events} sold={sold} rejected={rejected} stock={stock} audit={audit}");
+}
+
+#[tokio::main]
+async fn main() {
+    // A task of its own runs on a worker, which is quicker than running in `main`.
+    tokio::spawn(run()).await.unwrap()
 }

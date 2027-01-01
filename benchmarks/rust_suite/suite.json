@@ -2649,13 +2649,13 @@
       "rust": {
         "ordinary": {
           "bin": "token_gateway_ordinary",
-          "source": "Written here",
-          "licence": "MIT"
+          "source": "Written here; tokio 1.55.1",
+          "licence": "MIT; MIT"
         },
         "expert": {
           "bin": "token_gateway_expert",
-          "source": "Written here, fixed buckets and byte parsing",
-          "licence": "MIT"
+          "source": "Written here, fixed buckets and byte parsing; tokio 1.55.1",
+          "licence": "MIT; MIT"
         }
       }
     },
@@ -2682,13 +2682,13 @@
       "rust": {
         "ordinary": {
           "bin": "cache_proxy_ordinary",
-          "source": "Written here",
-          "licence": "MIT"
+          "source": "Written here; tokio 1.55.1",
+          "licence": "MIT; MIT"
         },
         "expert": {
           "bin": "cache_proxy_expert",
-          "source": "Written here, direct cache slots and reused origin buffers",
-          "licence": "MIT"
+          "source": "Written here, direct cache slots and reused origin buffers; tokio 1.55.1",
+          "licence": "MIT; MIT"
         }
       }
     },
@@ -2715,13 +2715,13 @@
       "rust": {
         "ordinary": {
           "bin": "metric_ingest_ordinary",
-          "source": "Written here",
-          "licence": "MIT"
+          "source": "Written here; tokio 1.55.1",
+          "licence": "MIT; MIT"
         },
         "expert": {
           "bin": "metric_ingest_expert",
-          "source": "Written here, rolling sums in fixed rings",
-          "licence": "MIT"
+          "source": "Written here, rolling sums in fixed rings; tokio 1.55.1",
+          "licence": "MIT; MIT"
         }
       }
     },
@@ -2748,13 +2748,13 @@
       "rust": {
         "ordinary": {
           "bin": "parcel_router_ordinary",
-          "source": "Written here",
-          "licence": "MIT"
+          "source": "Written here; tokio 1.55.1",
+          "licence": "MIT; MIT"
         },
         "expert": {
           "bin": "parcel_router_expert",
-          "source": "Written here, prefix arrays by depth",
-          "licence": "MIT"
+          "source": "Written here, prefix arrays by depth; tokio 1.55.1",
+          "licence": "MIT; MIT"
         }
       }
     },
@@ -2781,13 +2781,13 @@
       "rust": {
         "ordinary": {
           "bin": "lease_server_ordinary",
-          "source": "Written here",
-          "licence": "MIT"
+          "source": "Written here; tokio 1.55.1",
+          "licence": "MIT; MIT"
         },
         "expert": {
           "bin": "lease_server_expert",
-          "source": "Written here, indexed lease slots and borrowed commands",
-          "licence": "MIT"
+          "source": "Written here, indexed lease slots and borrowed commands; tokio 1.55.1",
+          "licence": "MIT; MIT"
         }
       }
     },
@@ -2847,8 +2847,8 @@
       "rust": {
         "ordinary": {
           "bin": "claim_pool_ordinary",
-          "source": "Written here",
-          "licence": "MIT"
+          "source": "Written here; tokio 1.55.1; async-channel 2.5.0",
+          "licence": "MIT; MIT; Apache-2.0 OR MIT"
         },
         "expert": {
           "bin": "claim_pool_expert",
@@ -2880,8 +2880,8 @@
       "rust": {
         "ordinary": {
           "bin": "inventory_shards_ordinary",
-          "source": "Written here",
-          "licence": "MIT"
+          "source": "Written here; tokio 1.55.1",
+          "licence": "MIT; MIT"
         },
         "expert": {
           "bin": "inventory_shards_expert",
@@ -2913,8 +2913,8 @@
       "rust": {
         "ordinary": {
           "bin": "sensor_ingest_ordinary",
-          "source": "Written here",
-          "licence": "MIT"
+          "source": "Written here; tokio 1.55.1",
+          "licence": "MIT; MIT"
         },
         "expert": {
           "bin": "sensor_ingest_expert",
@@ -2946,8 +2946,8 @@
       "rust": {
         "ordinary": {
           "bin": "fleet_exchange_ordinary",
-          "source": "Written here",
-          "licence": "MIT"
+          "source": "Written here; tokio 1.55.1",
+          "licence": "MIT; MIT"
         },
         "expert": {
           "bin": "fleet_exchange_expert",
@@ -2979,8 +2979,8 @@
       "rust": {
         "ordinary": {
           "bin": "trace_fanout_ordinary",
-          "source": "Written here",
-          "licence": "MIT"
+          "source": "Written here; tokio 1.55.1",
+          "licence": "MIT; MIT"
         },
         "expert": {
           "bin": "trace_fanout_expert",
@@ -3177,13 +3177,13 @@
       "rust": {
         "ordinary": {
           "bin": "message_broker_ordinary",
-          "source": "Written here from SPEC.md, the same methods as the Aura version",
-          "licence": "MIT"
+          "source": "Written here from SPEC.md, the same methods as the Aura version; tokio 1.55.1",
+          "licence": "MIT; MIT"
         },
         "expert": {
           "bin": "message_broker_expert",
-          "source": "Written here from SPEC.md, partial delivery selection, direct checkpoints and buffered replies",
-          "licence": "MIT"
+          "source": "Written here from SPEC.md, partial delivery selection, direct checkpoints and buffered replies; tokio 1.55.1",
+          "licence": "MIT; MIT"
         }
       }
     },
@@ -3247,13 +3247,13 @@
       "rust": {
         "ordinary": {
           "bin": "session_service_ordinary",
-          "source": "Written here from SPEC.md, the same methods as the Aura version",
-          "licence": "MIT"
+          "source": "Written here from SPEC.md, the same methods as the Aura version; tokio 1.55.1",
+          "licence": "MIT; MIT"
         },
         "expert": {
           "bin": "session_service_expert",
-          "source": "Written here from SPEC.md, indexed storage and buffered I/O",
-          "licence": "MIT"
+          "source": "Written here from SPEC.md, indexed storage and buffered I/O; tokio 1.55.1",
+          "licence": "MIT; MIT"
         }
       }
     },

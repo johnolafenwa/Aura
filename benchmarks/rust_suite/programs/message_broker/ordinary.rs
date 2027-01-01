@@ -2,6 +2,8 @@
 const EXPERT: bool = false;
 mod broker;
 
-fn main() -> std::io::Result<()> {
-    broker::run()
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> std::io::Result<()> {
+    // The broker shares events with `Rc`, so its task stays on this thread.
+    tokio::task::LocalSet::new().run_until(broker::run()).await
 }

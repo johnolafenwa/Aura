@@ -1,8 +1,9 @@
 use super::*;
-use std::io::{self, BufRead, BufReader, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::io::{self, Write};
 use std::time::Instant;
-use std::{env, fs, thread};
+use std::{env, fs};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
@@ -26,18 +27,18 @@ fn script(path: &str) -> io::Result<()> {
     stdout.flush()
 }
 
-fn serve(stream: TcpStream) -> io::Result<()> {
+async fn serve(stream: TcpStream) -> io::Result<()> {
     let mut broker = Broker::default();
     let mut socket = BufReader::new(stream);
     let mut line = String::new();
     loop {
         line.clear();
-        if socket.read_line(&mut line)? == 0 {
+        if socket.read_line(&mut line).await? == 0 {
             return Ok(());
         }
         let mut reply = broker.command(line.trim());
         reply.push('\n');
-        socket.get_mut().write_all(reply.as_bytes())?;
+        socket.get_mut().write_all(reply.as_bytes()).await?;
     }
 }
 
@@ -173,15 +174,18 @@ struct Client {
     response: String,
 }
 impl Client {
-    fn exchange(&mut self, command: &str) -> io::Result<Reply> {
+    async fn exchange(&mut self, command: &str) -> io::Result<Reply> {
         if EXPERT {
             self.request.clear();
             self.request.push_str(command);
             self.request.push('\n');
             self.response.clear();
             let start = Instant::now();
-            self.socket.get_mut().write_all(self.request.as_bytes())?;
-            self.socket.read_line(&mut self.response)?;
+            self.socket
+                .get_mut()
+                .write_all(self.request.as_bytes())
+                .await?;
+            self.socket.read_line(&mut self.response).await?;
             self.durations.push(start.elapsed().as_micros());
             require(self.response.ends_with('\n'))?;
             // Apply four digest steps per reduction. The largest intermediate
@@ -202,8 +206,8 @@ impl Client {
         let request = format!("{command}\n");
         let mut reply = String::new();
         let start = Instant::now();
-        self.socket.get_mut().write_all(request.as_bytes())?;
-        self.socket.read_line(&mut reply)?;
+        self.socket.get_mut().write_all(request.as_bytes()).await?;
+        self.socket.read_line(&mut reply).await?;
         self.durations.push(start.elapsed().as_micros());
         require(reply.ends_with('\n'))?;
         for b in reply.bytes() {
@@ -211,8 +215,10 @@ impl Client {
         }
         decode(command, &reply).map_err(invalid)
     }
-    fn fetch(&mut self, q: &str, worker: &str, count: i64, duration: i64) -> io::Result<()> {
-        let reply = self.exchange(&format!("FETCH {q} {worker} {count} {duration}"))?;
+    async fn fetch(&mut self, q: &str, worker: &str, count: i64, duration: i64) -> io::Result<()> {
+        let reply = self
+            .exchange(&format!("FETCH {q} {worker} {count} {duration}"))
+            .await?;
         let Reply::Data(rows) = reply else {
             return Err(invalid("expected DATA"));
         };
@@ -224,11 +230,12 @@ impl Client {
                 continue;
             }
             let command = if receipt % 7 == 0 { "NACK" } else { "ACK" };
-            self.exchange(&format!("{command} {q} {worker} {receipt}"))?;
+            self.exchange(&format!("{command} {q} {worker} {receipt}"))
+                .await?;
         }
         Ok(())
     }
-    fn workload(&mut self, n: i64) -> io::Result<String> {
+    async fn workload(&mut self, n: i64) -> io::Result<String> {
         for command in [
             "QUEUE work 96 3 1",
             "QUEUE alerts 64 2 2",
@@ -241,13 +248,13 @@ impl Client {
             "QUOTA east 6 2",
             "RULE west DENY orders.r0.#",
         ] {
-            self.exchange(command)?;
+            self.exchange(command).await?;
         }
         let mut r = 97i64;
         for i in 0..n {
             r = r * 48271 % 2147483647;
             if i % 4 == 0 {
-                self.exchange("TICK 1")?;
+                self.exchange("TICK 1").await?;
             }
             let producer = if r % 2 == 0 { "east" } else { "west" };
             let color = if r % 7 == 0 { "red" } else { "blue" };
@@ -263,27 +270,27 @@ impl Client {
                 i64::from(i % 5 == 0),
                 r % 10000
             );
-            self.exchange(&publish)?;
+            self.exchange(&publish).await?;
             if i % 19 == 0 {
-                self.exchange(&publish)?;
+                self.exchange(&publish).await?;
             }
             if i % 2 == 0 {
-                self.fetch("work", "alice", 2, 3)?;
+                self.fetch("work", "alice", 2, 3).await?;
             }
             if i % 3 == 0 {
-                self.fetch("alerts", "bob", 2, 4)?;
+                self.fetch("alerts", "bob", 2, 4).await?;
             }
             if i % 4 == 0 {
-                self.fetch("archive", "eve", 3, 2)?;
+                self.fetch("archive", "eve", 3, 2).await?;
             }
             if i % 31 == 0 {
-                self.exchange("REPLAY work")?;
+                self.exchange("REPLAY work").await?;
             }
             if i % 47 == 0 {
-                self.exchange("REPORT alerts ALL")?;
+                self.exchange("REPORT alerts ALL").await?;
             }
             if i % 59 == 0 {
-                self.exchange("GROUP archive ALL key")?;
+                self.exchange("GROUP archive ALL key").await?;
             }
         }
         for command in [
@@ -294,13 +301,13 @@ impl Client {
             "INFO archive",
             "AUDIT",
         ] {
-            self.exchange(command)?;
+            self.exchange(command).await?;
         }
         let Reply::Stats {
             accepted,
             delivered,
             acked,
-        } = self.exchange("STATS")?
+        } = self.exchange("STATS").await?
         else {
             return Err(invalid("stats"));
         };
@@ -318,15 +325,15 @@ impl Client {
     }
 }
 
-fn benchmark(n: i64) -> io::Result<()> {
-    let listener = TcpListener::bind(("127.0.0.1", 0))?;
-    let client = TcpStream::connect(listener.local_addr()?)?;
-    let (server, _) = listener.accept()?;
+async fn benchmark(n: i64) -> io::Result<()> {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let client = TcpStream::connect(listener.local_addr()?).await?;
+    let (server, _) = listener.accept().await?;
     if EXPERT {
         server.set_nodelay(true)?;
         client.set_nodelay(true)?;
     }
-    let worker = thread::spawn(move || serve(server));
+    let worker = tokio::task::spawn_local(serve(server));
     let mut peer = Client {
         socket: BufReader::new(client),
         durations: Vec::new(),
@@ -335,18 +342,18 @@ fn benchmark(n: i64) -> io::Result<()> {
         request: String::new(),
         response: String::new(),
     };
-    let result = peer.workload(n);
-    peer.socket.get_ref().shutdown(Shutdown::Write)?;
-    worker.join().map_err(|_| invalid("broker task failed"))??;
+    let result = peer.workload(n).await;
+    peer.socket.get_mut().shutdown().await?;
+    worker.await.map_err(|_| invalid("broker task failed"))??;
     println!("{}", result?);
     Ok(())
 }
 
-pub fn run() -> io::Result<()> {
+pub async fn run() -> io::Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
         [mode, file] if mode == "script" => script(file),
-        [n] => benchmark(bounded(n, 1, 1_000_000).map_err(invalid)?),
+        [n] => benchmark(bounded(n, 1, 1_000_000).map_err(invalid)?).await,
         _ => Err(invalid("usage: message_broker N | script FILE")),
     }
 }

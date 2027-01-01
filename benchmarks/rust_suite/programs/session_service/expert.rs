@@ -53,6 +53,7 @@ impl<'a> std::ops::Index<&str> for Fields<'a> {
     }
 }
 
-fn main() -> std::io::Result<()> {
-    desk::run()
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> std::io::Result<()> {
+    desk::run().await
 }

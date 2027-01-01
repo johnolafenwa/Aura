@@ -2,10 +2,11 @@
 //! owned by the server thread. A second instance verifies the journal.
 use super::*;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
 
 fn invalid(reason: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
@@ -102,9 +103,9 @@ struct Message {
     cookie: String,
     body: String,
 }
-fn read_message(stream: &mut BufReader<TcpStream>) -> io::Result<Option<Message>> {
+async fn read_message(stream: &mut BufReader<TcpStream>) -> io::Result<Option<Message>> {
     let mut start = String::new();
-    if stream.read_line(&mut start)? == 0 {
+    if stream.read_line(&mut start).await? == 0 {
         return Ok(None);
     }
     let mut cookie = "-".to_string();
@@ -112,7 +113,7 @@ fn read_message(stream: &mut BufReader<TcpStream>) -> io::Result<Option<Message>
     let mut line = String::new();
     loop {
         line.clear();
-        if stream.read_line(&mut line)? == 0 {
+        if stream.read_line(&mut line).await? == 0 {
             return Err(invalid("truncated headers"));
         }
         if line == "\r\n" {
@@ -126,7 +127,7 @@ fn read_message(stream: &mut BufReader<TcpStream>) -> io::Result<Option<Message>
         }
     }
     let mut data = vec![0; length.ok_or_else(|| invalid("bad length"))?];
-    stream.read_exact(&mut data)?;
+    stream.read_exact(&mut data).await?;
     let body = String::from_utf8(data).map_err(|_| invalid("bad body"))?;
     Ok(Some(Message {
         start,
@@ -152,13 +153,13 @@ fn response(status: u16, body: &str) -> String {
         body
     )
 }
-fn serve(listener: TcpListener, path: PathBuf) -> io::Result<usize> {
-    let (socket, _) = listener.accept()?;
+async fn serve(listener: TcpListener, path: PathBuf) -> io::Result<usize> {
+    let (socket, _) = listener.accept().await?;
     socket.set_nodelay(true)?;
     let mut stream = BufReader::new(socket);
     let (mut desk, _) = recover(&path)?;
     let mut file = File::options().append(true).open(&path)?;
-    while let Some(msg) = read_message(&mut stream)? {
+    while let Some(msg) = read_message(&mut stream).await? {
         let mut words = msg.start.split_whitespace();
         let method = words.next().ok_or_else(|| invalid("no method"))?;
         let target = words.next().ok_or_else(|| invalid("no path"))?;
@@ -179,7 +180,8 @@ fn serve(listener: TcpListener, path: PathBuf) -> io::Result<usize> {
         }
         stream
             .get_mut()
-            .write_all(response(status, &body).as_bytes())?;
+            .write_all(response(status, &body).as_bytes())
+            .await?;
     }
     drop(file);
     let (replayed, count) = recover(&path)?;
@@ -229,12 +231,13 @@ struct Client {
     echo: bool,
 }
 impl Client {
-    fn send(&mut self, line: &str) -> io::Result<()> {
+    async fn send(&mut self, line: &str) -> io::Result<()> {
         let wire = Request::parse(line)?.wire();
         let start = Instant::now();
-        self.socket.get_mut().write_all(wire.as_bytes())?;
-        let reply =
-            read_message(&mut self.socket)?.ok_or_else(|| invalid("server disconnected"))?;
+        self.socket.get_mut().write_all(wire.as_bytes()).await?;
+        let reply = read_message(&mut self.socket)
+            .await?
+            .ok_or_else(|| invalid("server disconnected"))?;
         let elapsed = start.elapsed().as_micros();
         let status = reply
             .start
@@ -250,11 +253,12 @@ impl Client {
             .observe(elapsed, status, &answer, reply.body.len());
         Ok(())
     }
-    fn benchmark(&mut self, rounds: u64) -> io::Result<()> {
+    async fn benchmark(&mut self, rounds: u64) -> io::Result<()> {
         for id in 1..=3 {
-            self.send(&format!("POST /login - user={id}"))?
+            self.send(&format!("POST /login - user={id}")).await?
         }
-        self.send("POST /promo/add 1 code=bulk&percent=20&days=5&uses=1000000")?;
+        self.send("POST /promo/add 1 code=bulk&percent=20&days=5&uses=1000000")
+            .await?;
         let mut seed = 73u64;
         for i in 1..=rounds {
             seed = seed * 48271 % 2147483647;
@@ -263,24 +267,34 @@ impl Client {
             let q = 1 + seed % 3;
             let d = 1 + seed % 7;
             let terms = format!("user={u}&item={i}&depot=1&qty={q}&days={d}&promo={}", i % 2);
-            self.send(&format!("POST /credit 1 user={u}&amount=5000"))?;
+            self.send(&format!("POST /credit 1 user={u}&amount=5000"))
+                .await?;
             self.send(&format!(
                 "POST /item/add 1 name=tool{i}&rate={rate}&bond=40"
-            ))?;
-            self.send(&format!("POST /stock/add 1 item={i}&depot=1&qty=10"))?;
-            self.send(&format!("GET /quote {u} {terms}"))?;
-            self.send(&format!("POST /book {u} {terms}"))?;
-            self.send(&format!("GET /rental {u} rental={i}"))?;
-            self.send(&format!("POST /collect 1 rental={i}&rev=1"))?;
-            self.send(&format!("POST /cancel {u} rental={i}&rev=2"))?;
-            self.send(&format!("POST /extend {u} rental={i}&rev=2&days=1"))?;
-            self.send(&format!("POST /return 1 rental={i}&rev=3&damaged=1&lost=0"))?;
-            self.send(&format!("POST /repair/fix 1 ticket={i}&rev=1"))?;
-            self.send(&format!("POST /transfer 1 item={i}&depot=1&to=2&qty=2"))?;
-            self.send(&format!("POST /receive 1 transfer={i}"))?;
-            self.send(&format!("POST /review {u} rental={i}&score={d}&note=good"))?;
-            self.send(&format!("GET /stock {u} item={i}"))?;
-            self.send(&format!("GET /receipt {u} rental={i}"))?;
+            ))
+            .await?;
+            self.send(&format!("POST /stock/add 1 item={i}&depot=1&qty=10"))
+                .await?;
+            self.send(&format!("GET /quote {u} {terms}")).await?;
+            self.send(&format!("POST /book {u} {terms}")).await?;
+            self.send(&format!("GET /rental {u} rental={i}")).await?;
+            self.send(&format!("POST /collect 1 rental={i}&rev=1"))
+                .await?;
+            self.send(&format!("POST /cancel {u} rental={i}&rev=2"))
+                .await?;
+            self.send(&format!("POST /extend {u} rental={i}&rev=2&days=1"))
+                .await?;
+            self.send(&format!("POST /return 1 rental={i}&rev=3&damaged=1&lost=0"))
+                .await?;
+            self.send(&format!("POST /repair/fix 1 ticket={i}&rev=1"))
+                .await?;
+            self.send(&format!("POST /transfer 1 item={i}&depot=1&to=2&qty=2"))
+                .await?;
+            self.send(&format!("POST /receive 1 transfer={i}")).await?;
+            self.send(&format!("POST /review {u} rental={i}&score={d}&note=good"))
+                .await?;
+            self.send(&format!("GET /stock {u} item={i}")).await?;
+            self.send(&format!("GET /receipt {u} rental={i}")).await?;
         }
         for request in [
             "GET /audit 1 -",
@@ -291,12 +305,12 @@ impl Client {
             "POST /logout 2 -",
             "GET /me 2 -",
         ] {
-            self.send(request)?
+            self.send(request).await?
         }
         Ok(())
     }
 }
-pub fn run() -> io::Result<()> {
+pub async fn run() -> io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let (rounds, script, dir) = match args.as_slice() {
         [mode, file, dir] if mode == "script" => (0, fs::read_to_string(file)?, dir),
@@ -314,10 +328,10 @@ pub fn run() -> io::Result<()> {
     if rounds != 0 {
         File::create(&path)?;
     }
-    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let address = listener.local_addr()?;
-    let worker = std::thread::spawn(move || serve(listener, path));
-    let socket = TcpStream::connect(address)?;
+    let worker = tokio::spawn(serve(listener, path));
+    let socket = TcpStream::connect(address).await?;
     socket.set_nodelay(true)?;
     let mut client = Client {
         socket: BufReader::new(socket),
@@ -325,15 +339,20 @@ pub fn run() -> io::Result<()> {
         echo: rounds == 0,
     };
     let result = if rounds != 0 {
-        client.benchmark(rounds)
+        client.benchmark(rounds).await
     } else {
-        script
-            .lines()
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
-            .try_for_each(|line| client.send(line))
+        let lines = script.lines();
+        let mut sent = Ok(());
+        for line in lines.filter(|line| !line.is_empty() && !line.starts_with('#')) {
+            sent = client.send(line).await;
+            if sent.is_err() {
+                break;
+            }
+        }
+        sent
     };
     drop(client.socket);
-    let events = worker.join().map_err(|_| invalid("service failed"))??;
+    let events = worker.await.map_err(|_| invalid("service failed"))??;
     result?;
     client.stats.report(events, rounds != 0);
     Ok(())

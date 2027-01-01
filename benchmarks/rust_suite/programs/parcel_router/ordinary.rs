@@ -1,15 +1,15 @@
 //! Quote the longest postal prefix match. Negative quotes use the default region.
 use std::collections::HashMap;
-use std::io::{self, BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
-use std::thread;
+use std::io;
 use std::time::Instant;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
 
 fn integer(s: &str) -> i64 {
     s.parse().unwrap()
 }
 
-fn serve(listener: TcpListener) -> io::Result<()> {
+async fn serve(listener: TcpListener) -> io::Result<()> {
     let mut routes = HashMap::new();
     for prefix in 1..10000 {
         let serves = match prefix {
@@ -22,11 +22,11 @@ fn serve(listener: TcpListener) -> io::Result<()> {
             routes.insert(prefix, prefix % 23);
         }
     }
-    let mut conn = BufReader::new(listener.accept()?.0);
+    let mut conn = BufReader::new(listener.accept().await?.0);
 
     loop {
         let mut line = String::new();
-        if conn.read_line(&mut line)? == 0 {
+        if conn.read_line(&mut line).await? == 0 {
             return Ok(());
         }
         let answer: i64 = {
@@ -44,30 +44,32 @@ fn serve(listener: TcpListener) -> io::Result<()> {
                 tier -= 1;
             }
         };
-        conn.get_mut().write_all(format!("{answer}\n").as_bytes())?;
+        conn.get_mut()
+            .write_all(format!("{answer}\n").as_bytes())
+            .await?;
     }
 }
 
-fn main() -> io::Result<()> {
+async fn run() -> io::Result<()> {
     let count: usize = std::env::args().nth(1).unwrap().parse().unwrap();
     assert!((1..=100000000).contains(&count));
 
-    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
-    let server = thread::spawn(move || serve(listener));
+    let server = tokio::spawn(serve(listener));
     let mut times = Vec::with_capacity(count);
     let (mut positive, mut total, mut checksum) = (0, 0i64, 0i64);
     let mut r = 97usize;
     {
-        let mut client = BufReader::new(TcpStream::connect(addr)?);
+        let mut client = BufReader::new(TcpStream::connect(addr).await?);
 
         for _ in 0..count {
             r = r * 48271 % 2147483647;
             let request = format!("QUOTE {} {}\n", 10000 + r % 90000, 1 + r / 90000 % 60);
             let start = Instant::now();
-            client.get_mut().write_all(request.as_bytes())?;
+            client.get_mut().write_all(request.as_bytes()).await?;
             let mut response = String::new();
-            client.read_line(&mut response)?;
+            client.read_line(&mut response).await?;
             times.push(start.elapsed().as_micros() as u64);
             let value: i64 = response.trim_end().parse().unwrap();
             assert_ne!(value, 0);
@@ -78,7 +80,7 @@ fn main() -> io::Result<()> {
             checksum = (checksum * 131 + value + 1000000007) % 1000000007;
         }
     }
-    server.join().unwrap()?;
+    server.await.unwrap()?;
 
     times.sort_unstable();
     eprintln!(
@@ -89,4 +91,10 @@ fn main() -> io::Result<()> {
     );
     println!("parcel_router requests={count} matched={positive} total={total} checksum={checksum}");
     Ok(())
+}
+
+#[tokio::main]
+async fn main() -> io::Result<()> {
+    // A task of its own runs on a worker, which is quicker than running in `main`.
+    tokio::spawn(run()).await.unwrap()
 }

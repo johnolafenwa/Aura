@@ -1,10 +1,7 @@
 //! Bounded acquisition, decompression and smoothing stages.
-use std::{
-    sync::mpsc::{sync_channel, Receiver, SyncSender},
-    thread,
-};
+use tokio::sync::mpsc::{channel, Receiver, Sender};
 
-fn record(frames: usize, packets: SyncSender<Vec<i64>>) {
+async fn record(frames: usize, packets: Sender<Vec<i64>>) {
     for i in 0..frames {
         let mut state = i as i64 + 17;
         let mut deltas = Vec::new();
@@ -12,24 +9,24 @@ fn record(frames: usize, packets: SyncSender<Vec<i64>>) {
             state = (state * 48271 + 11) % 2147483647;
             deltas.push(state % 31 - 15);
         }
-        packets.send(deltas).unwrap();
+        packets.send(deltas).await.unwrap();
     }
 }
 
-fn decode(packets: Receiver<Vec<i64>>, readings: SyncSender<Vec<i64>>) {
-    for packet in packets {
+async fn decode(mut packets: Receiver<Vec<i64>>, readings: Sender<Vec<i64>>) {
+    while let Some(packet) = packets.recv().await {
         let mut value = 1000;
         let mut measured = Vec::new();
         for delta in packet {
             value += delta;
             measured.push(value);
         }
-        readings.send(measured).unwrap();
+        readings.send(measured).await.unwrap();
     }
 }
 
-fn smooth(readings: Receiver<Vec<i64>>, reports: SyncSender<(i64, i64)>) {
-    for frame in readings {
+async fn smooth(mut readings: Receiver<Vec<i64>>, reports: Sender<(i64, i64)>) {
+    while let Some(frame) = readings.recv().await {
         let (mut total, mut peak, mut energy) = (0, 0, 0);
         for (i, &sample) in frame.iter().enumerate() {
             total += sample;
@@ -42,27 +39,33 @@ fn smooth(readings: Receiver<Vec<i64>>, reports: SyncSender<(i64, i64)>) {
                 energy += (filtered - 1000).pow(2);
             }
         }
-        reports.send((peak, energy)).unwrap();
+        reports.send((peak, energy)).await.unwrap();
     }
 }
 
-fn main() {
+async fn run() {
     let frames = std::env::args().nth(1).unwrap().parse().unwrap();
     let (mut alarms, mut peaks, mut energy) = (0, 0, 0);
-    thread::scope(|scope| {
-        let (packets, raw) = sync_channel(16);
-        let (readings, values) = sync_channel(16);
-        let (reports, results) = sync_channel(16);
-        scope.spawn(move || record(frames, packets));
-        scope.spawn(move || decode(raw, readings));
-        scope.spawn(move || smooth(values, reports));
-        for (peak, power) in results {
+    {
+        let (packets, raw) = channel(16);
+        let (readings, values) = channel(16);
+        let (reports, mut results) = channel(16);
+        tokio::spawn(record(frames, packets));
+        tokio::spawn(decode(raw, readings));
+        tokio::spawn(smooth(values, reports));
+        while let Some((peak, power)) = results.recv().await {
             peaks += peak;
             energy += power;
             if peak > 1090 {
                 alarms += 1
             }
         }
-    });
+    }
     println!("sensor_ingest frames={frames} alarms={alarms} peaks={peaks} energy={energy}");
+}
+
+#[tokio::main]
+async fn main() {
+    // A task of its own runs on a worker, which is quicker than running in `main`.
+    tokio::spawn(run()).await.unwrap()
 }
