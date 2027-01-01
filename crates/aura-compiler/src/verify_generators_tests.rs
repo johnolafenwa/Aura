@@ -257,3 +257,33 @@ def main():
         &["10 assert in watch"],
     );
 }
+
+#[test]
+fn a_matched_step_carries_the_generators_ensures() {
+    // `next` returns a `Step`, whose item the clause is about only in the
+    // `Item` arm.
+    const SOURCE: &str = r#"
+import iter
+from iter import Generator
+
+def evens(n: int64) -> Generator[int64]:
+    requires 0 <= n and n <= 100
+    ensures result >= 0 and result <= 200
+    for i in range(n):
+        yield i * 2
+
+def main():
+    mut source = evens(3)
+    step = source.next()
+    match step:
+        case iter.Step.Item(value):
+            assert BOUND
+        case iter.Step.End:
+            pass
+"#;
+    assert_proved(&SOURCE.replace("BOUND", "value >= 0 and value <= 200"));
+    assert_open(
+        &SOURCE.replace("BOUND", "value <= 10"),
+        &["16 assert in main"],
+    );
+}
