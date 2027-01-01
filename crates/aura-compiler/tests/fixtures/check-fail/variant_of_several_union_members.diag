@@ -1,0 +1,6 @@
+error[AU2011]: this variant matches multiple members of 'Result[int64, str] | Result[str, str]': Result[int64, str], Result[str, str]
+ --> crates/aura-compiler/tests/fixtures/check-fail/variant_of_several_union_members.au:2:19
+  |
+2 |     return Result.Ok(number)
+  |                   ^
+  = help: name the member's type before the variant, as in `Result[int64, str].`

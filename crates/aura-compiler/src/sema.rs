@@ -19345,24 +19345,28 @@ impl<'a> FunctionChecker<'a> {
         }
     }
 
+    fn is_builtin_enum_name(name: &str) -> bool {
+        matches!(
+            name,
+            "Lookup"
+                | "Poll"
+                | "Result"
+                | "SendError"
+                | "QueueReceive"
+                | "TaskResult"
+                | "WaitAny"
+                | "WaitAll"
+                | "SelectOutcome"
+        )
+    }
+
     fn is_enum_constructor_object(&self, expr: &Expr) -> bool {
         match &expr.kind {
             ExprKind::Group(inner) | ExprKind::Specialize { expr: inner, .. } => {
                 self.is_enum_constructor_object(inner)
             }
             ExprKind::Name(name) => {
-                matches!(
-                    name.as_str(),
-                    "Lookup"
-                        | "Poll"
-                        | "Result"
-                        | "SendError"
-                        | "QueueReceive"
-                        | "TaskResult"
-                        | "WaitAny"
-                        | "WaitAll"
-                        | "SelectOutcome"
-                ) || self.resolve_enum_info(name).is_some()
+                Self::is_builtin_enum_name(name) || self.resolve_enum_info(name).is_some()
             }
             _ => self
                 .qualified_module_item(expr)

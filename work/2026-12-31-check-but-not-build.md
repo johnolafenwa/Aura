@@ -160,6 +160,23 @@ Found by the random `match mut` programs of another session.
 Checked with about 100 random programs of that generator against its Python
 model, run and built, half of them with `return` in the loops.
 
+## Names and Variants Refused as Unknown
+
+Found by the machine learning programs, 2027-01-01. The checker refused these
+with "unknown name", so they never reached a build.
+
+- `check([item.name.clone() for item in items])`, where `check` borrows its
+  argument. The walk that looks for a view lent by an argument read the
+  comprehension's result without its clause targets in scope. The same walk now
+  binds the pattern names of a `match` in an argument and narrows the arms of a
+  conditional. A view an arm lends out of the matched value counts as a borrow
+  of that value, so changing it through another argument stays `AU3002`.
+- `return Result.Ok(4)` in a function returning `Result[int64, str] | None`. A
+  built-in enum's variant takes its type arguments from the destination, and a
+  union gave it none. It now takes the one member that is an instance of that
+  enum, and so does a generic enum of the program. With several such members
+  the error is `AU2011` and says how to name one.
+
 ## The Build That Did Not End
 
 LLVM inlines a function the compiler marked at every call, whatever its size,

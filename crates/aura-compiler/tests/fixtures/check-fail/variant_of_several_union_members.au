@@ -1,0 +1,6 @@
+def parse(number: int64) -> Result[int64, str] | Result[str, str]:
+    return Result.Ok(number)
+
+
+def main():
+    _ = parse(1)

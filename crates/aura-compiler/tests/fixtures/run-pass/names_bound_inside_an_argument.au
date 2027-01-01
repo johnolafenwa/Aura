@@ -1,0 +1,57 @@
+# An argument may bind its own names: in a comprehension, in the arms of a
+# `match`, or by a test for `None`.
+class Item:
+    name: str
+
+    def label(self) -> view str from self:
+        return view self.name
+
+
+enum Slot:
+    Full(item: Item)
+    Empty
+
+
+def check(names: list[str]) -> Result[int64, str]:
+    return Result.Err("empty") if names.is_empty() else Result.Ok(len(names))
+
+
+def size(text: str) -> Result[int64, str]:
+    return Result.Ok(len(text))
+
+
+def check_items(items: list[Item]) -> Result[int64, str]:
+    try check([item.name.clone() for item in items])
+    found = try check([item.name.clone() for item in items if len(item.name.clone()) > 1])
+    table = {item.name.clone(): item.name.clone() + "!" for item in items}
+    return Result.Ok(found + len(table))
+
+
+def slot_size(slot: Slot) -> Result[int64, str]:
+    try size(match slot:
+        case Full(item): item.name.clone()
+        case Empty: "none"
+    )
+    return size(match slot:
+        case Full(item) if item.name.clone() == "ab": "twice " + item.name.clone()
+        case Full(item): item.name.clone() + "!"
+        case Empty: ""
+    )
+
+
+def optional_size(item: Item | None) -> Result[int64, str]:
+    try size(item.name.clone() if item is not None else "none")
+    return size(match item:
+        case None: "none"
+        case Item as present: present.name.clone()
+    )
+
+
+def main():
+    print(check_items([Item(name="a"), Item(name="bcd")]))
+    print(check_items([]))
+    print(slot_size(Slot.Full(Item(name="ab"))))
+    print(slot_size(Slot.Full(Item(name="abc"))))
+    print(slot_size(Slot.Empty))
+    print(optional_size(None))
+    print(optional_size(Item(name="a")))

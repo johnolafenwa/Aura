@@ -117,7 +117,7 @@ String and format-specification diagnostics are described under
 | `AU2007` | builtin function redefinition | A module-level function named after a builtin function. | Rename the function. |
 | `AU2008` | equality unavailable | `==`, `!=`, or an equality-based collection operation on a type without equality. | Use a type that defines equality, or avoid the equality-based operation. |
 | `AU2010` | union member or context | A value that is not a direct member of the expected union, or a union without enough context. | Supply a direct member or the missing type context. |
-| `AU2011` | ambiguous union injection | A literal that more than one union member accepts. | Make the intended member explicit. |
+| `AU2011` | ambiguous union injection | A literal, or a built-in enum's variant, that more than one union member accepts. | Make the intended member explicit. |
 | `AU2012` | cyclic type alias | A transparent alias that refers back to itself. | Break the cycle. |
 | `AU2013` | type arm coverage | Missing, duplicate, unreachable, or nonmember union type arms. A trait object match with no final `case _:`, or with an arm for a type that does not implement the trait. | Add the missing arms and remove the others. |
 | `AU2014` | invalidated narrowing | A member use after the `None` test that narrowed the place stopped applying. | Test the current value again. |
@@ -245,7 +245,8 @@ missing relation before execution can reach a backend identity comparison.
   result, such as a union parameter or any other union result
 
 **`AU2011` ambiguous union injection.** A literal that more than one member
-could accept reports `AU2011`.
+could accept reports `AU2011`. So does a variant such as `Result.Ok(1)` when
+several members are a `Result`; write `Result[int64, str].Ok(1)` to choose one.
 
 **`AU2012` cyclic type alias.** A cyclic transparent alias reports `AU2012`.
 

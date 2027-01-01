@@ -1,0 +1,55 @@
+# A variant written where a union is expected belongs to the one instance of
+# its enum among the members.
+enum Slot[T]:
+    Full(value: T)
+    Empty
+
+
+class Job:
+    outcome: Result[int64, str] | None
+
+
+def half(number: int64) -> Result[int64, str] | None:
+    if number < 0:
+        return None
+    if number % 2 == 1:
+        return Result.Err("odd")
+    return Result.Ok(number // 2)
+
+
+def slot(number: int64) -> Slot[int32] | None:
+    if number == 0:
+        return None
+    return Slot.Full(3) if number == 1 else Slot.Empty
+
+
+def find(number: int64) -> Lookup[int64] | str:
+    return Lookup.Missing if number == 0 else Lookup.Found(number)
+
+
+def describe(outcome: Result[int64, str] | None) -> str:
+    return match outcome:
+        case None: "none"
+        case Result[int64, str] as result: f"{result}"
+
+
+def main():
+    for number in [-1, 3, 4]:
+        print(describe(half(number)))
+    job = Job(outcome=Result.Err("late"))
+    print(describe(job.outcome))
+    mut latest: Result[int64, str] | None = None
+    latest = Result.Ok(7)
+    print(describe(latest))
+    print(describe(Result.Ok(8)))
+    print(len([slot(number) for number in range(3) if slot(number) is not None]))
+    chosen: Result[int64, str] | Result[str, str] = Result[str, str].Ok("text")
+    print(match chosen:
+        case Result[int64, str] as number: f"number {number}"
+        case Result[str, str] as text: f"text {text}"
+    )
+    match find(5):
+        case Lookup[int64] as found:
+            print(found)
+        case str as text:
+            print(text)

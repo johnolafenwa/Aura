@@ -1,0 +1,7 @@
+Result.Ok(3)
+Result.Err(empty)
+Result.Ok(8)
+Result.Ok(4)
+Result.Ok(0)
+Result.Ok(4)
+Result.Ok(1)

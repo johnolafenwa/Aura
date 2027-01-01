@@ -366,6 +366,21 @@ result: Result[int32, str] = Result.Ok(42)
 failure: Result[int32, str] = Result.Err("bad number")
 ```
 
+A variant may also be written where a union is expected. It then belongs to the
+one member that is an instance of its enum:
+
+```aura
+def half(number: int64) -> Result[int64, str] | None:
+    if number < 0:
+        return None
+    if number % 2 == 1:
+        return Result.Err("odd")
+    return Result.Ok(number // 2)
+```
+
+When several members are a `Result`, name the one you mean, as in
+`Result[int64, str].Ok(1)`. A bare `Result.Ok(1)` is `AU2011` there.
+
 `Result[T, E]` has five methods from the builtin prelude (ADR-0069). `is_ok()` and `is_err()` read the value through shared access. `unwrap_or(default)` returns the `Ok` payload or `default`. `map(f)` applies `f` to an `Ok` payload, and `map_err(f)` applies `f` to an `Err` payload, passing the other variant through. `unwrap_or`, `map`, and `map_err` consume the `Result`. There is no `unwrap`.
 
 ```aura

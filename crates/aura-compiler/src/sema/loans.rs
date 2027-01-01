@@ -616,6 +616,14 @@ pub(super) fn shared_match_scrutinee_is_place(scrutinee: &str) -> bool {
     !scrutinee.ends_with(')')
 }
 
+/// What one arm of a `match` expression sees.
+struct MatchArmScope {
+    locals: HashMap<String, LocalBinding>,
+    /// The place the arm's pattern looks into, when it has one.
+    scrutinee: Option<PlacePath>,
+    bound: BTreeSet<String>,
+}
+
 impl<'a> FunctionChecker<'a> {
     pub(super) fn ensure_pattern_binding_not_stale(
         &self,
@@ -2733,14 +2741,17 @@ impl<'a> FunctionChecker<'a> {
                 }
             }
             ExprKind::Match {
-                scrutinee, arms, ..
+                scrutinee,
+                capability,
+                arms,
             } => {
                 self.reject_mutable_returned_view_value(scrutinee, locals, false)?;
                 for arm in arms {
-                    if let Some(guard) = &arm.guard {
-                        self.reject_mutable_returned_view_value(guard, locals, false)?;
+                    let mut scope =
+                        self.match_arm_scope(scrutinee, *capability, &arm.pattern, locals);
+                    for value in arm.guard.iter().chain(std::iter::once(&arm.value)) {
+                        self.reject_mutable_returned_view_value(value, &mut scope.locals, false)?;
                     }
-                    self.reject_mutable_returned_view_value(&arm.value, locals, false)?;
                 }
             }
             ExprKind::CompareChain { first, links } => {
@@ -3491,41 +3502,76 @@ impl<'a> FunctionChecker<'a> {
                 Ok(())
             }
             ExprKind::Comprehension { output, clauses } => {
-                for clause in clauses {
+                // The clause targets are in scope from their own clause on.
+                // They are not places of the enclosing call, so only places
+                // rooted outside them count.
+                let mut scoped = locals.clone();
+                let mut bound = BTreeSet::new();
+                let mut inner = Vec::new();
+                for (index, clause) in clauses.iter().enumerate() {
+                    let sink = if index == 0 { &mut *places } else { &mut inner };
                     self.collect_result_place_accesses(
                         &clause.iterable,
-                        locals,
+                        &scoped,
                         passing,
                         label,
-                        places,
+                        sink,
                     )?;
+                    let (body, _) = self.bind_comprehension_clause(clause, &mut scoped.clone())?;
+                    scoped = body;
+                    collect_binding_target_names(&clause.target, &mut bound);
                     for filter in &clause.filters {
-                        self.collect_result_place_accesses(filter, locals, passing, label, places)?;
+                        self.collect_result_place_accesses(
+                            filter, &scoped, passing, label, &mut inner,
+                        )?;
                     }
                 }
-                match output {
+                let results = match output {
                     ComprehensionOutput::List(value)
                     | ComprehensionOutput::Set(value)
-                    | ComprehensionOutput::Generator(value) => {
-                        self.collect_result_place_accesses(value, locals, passing, label, places)
-                    }
-                    ComprehensionOutput::Map { key, value } => {
-                        self.collect_result_place_accesses(key, locals, passing, label, places)?;
-                        self.collect_result_place_accesses(value, locals, passing, label, places)
-                    }
+                    | ComprehensionOutput::Generator(value) => vec![value],
+                    ComprehensionOutput::Map { key, value } => vec![key, value],
+                };
+                for result in results {
+                    self.collect_result_place_accesses(
+                        result, &scoped, passing, label, &mut inner,
+                    )?;
                 }
+                places.extend(
+                    inner
+                        .into_iter()
+                        .filter(|place| !bound.contains(place.path.root.as_str())),
+                );
+                Ok(())
             }
             ExprKind::Conditional {
                 then_expr,
+                condition,
                 else_expr,
-                ..
             } => {
-                self.collect_result_place_accesses(then_expr, locals, passing, label, places)?;
-                self.collect_result_place_accesses(else_expr, locals, passing, label, places)
+                for (outcome, arm) in [(true, then_expr), (false, else_expr)] {
+                    let arm_locals = self.locals_after_test(condition, outcome, locals)?;
+                    self.collect_result_place_accesses(arm, &arm_locals, passing, label, places)?;
+                }
+                Ok(())
             }
-            ExprKind::Match { arms, .. } => {
+            ExprKind::Match {
+                scrutinee,
+                capability,
+                arms,
+            } => {
                 for arm in arms {
-                    self.collect_result_place_accesses(&arm.value, locals, passing, label, places)?;
+                    let scope = self.match_arm_scope(scrutinee, *capability, &arm.pattern, locals);
+                    let mut inner = Vec::new();
+                    self.collect_result_place_accesses(
+                        &arm.value,
+                        &scope.locals,
+                        passing,
+                        label,
+                        &mut inner,
+                    )?;
+                    let lends = matches!(grouped_expr(&arm.value).kind, ExprKind::Call { .. });
+                    self.extend_with_arm_places(&scope, inner, lends, places)?;
                 }
                 Ok(())
             }
@@ -3546,6 +3592,71 @@ impl<'a> FunctionChecker<'a> {
             }
             _ => Ok(()),
         }
+    }
+
+    /// The locals one arm of a `match` expression sees, for the walks that
+    /// look for places inside an argument that has been typed already.
+    fn match_arm_scope(
+        &self,
+        scrutinee: &Expr,
+        capability: ReceiverKind,
+        pattern: &Pattern,
+        locals: &HashMap<String, LocalBinding>,
+    ) -> MatchArmScope {
+        let mut bound = BTreeSet::new();
+        Self::collect_pattern_binding_names(pattern, &mut bound);
+        let mut scope = MatchArmScope {
+            locals: locals.clone(),
+            scrutinee: self
+                .view_place(scrutinee, &mut locals.clone())
+                .ok()
+                .flatten()
+                .filter(|place| locals.contains_key(&place.root)),
+            bound,
+        };
+        if scope.bound.is_empty() {
+            return scope;
+        }
+        if let Ok(ty) = self.type_of_expr_without_move_state(scrutinee, locals, None) {
+            let ty = self.narrowed_scrutinee_type(scrutinee, ty, locals);
+            let mut bound_locals = locals.clone();
+            if self
+                .bind_pattern_locals(pattern, &ty, &mut bound_locals, capability, None, None)
+                .is_ok()
+            {
+                scope.locals = bound_locals;
+            }
+        }
+        scope
+    }
+
+    /// Adds the places an arm uses. A place inside a pattern binding is a part
+    /// of the matched value, so it counts as the matched place: always where
+    /// the arm `lends` what it found, otherwise unless it is copied out.
+    fn extend_with_arm_places(
+        &self,
+        scope: &MatchArmScope,
+        inner: Vec<BorrowedCallPlace>,
+        lends: bool,
+        places: &mut Vec<BorrowedCallPlace>,
+    ) -> Result<()> {
+        for mut place in inner {
+            if scope.bound.contains(place.path.root.as_str()) {
+                let Some(matched) = &scope.scrutinee else {
+                    continue;
+                };
+                let copied = !lends
+                    && self
+                        .place_path_type(&place.path, &scope.locals, place.origin_span)?
+                        .is_none_or(|ty| self.is_copy_type(&ty));
+                if copied {
+                    continue;
+                }
+                place.path = matched.clone();
+            }
+            places.push(place);
+        }
+        Ok(())
     }
 
     /// A copy-typed argument passed by value leaves no retained access, but a
@@ -3764,14 +3875,23 @@ impl<'a> FunctionChecker<'a> {
                 Ok(())
             }
             ExprKind::Match {
-                scrutinee, arms, ..
+                scrutinee,
+                capability,
+                arms,
             } => {
                 self.collect_expr_call_places(scrutinee, locals, places, include_consumed)?;
                 for arm in arms {
-                    if let Some(guard) = &arm.guard {
-                        self.collect_expr_call_places(guard, locals, places, include_consumed)?;
+                    let scope = self.match_arm_scope(scrutinee, *capability, &arm.pattern, locals);
+                    let mut inner = Vec::new();
+                    for value in arm.guard.iter().chain(std::iter::once(&arm.value)) {
+                        self.collect_expr_call_places(
+                            value,
+                            &scope.locals,
+                            &mut inner,
+                            include_consumed,
+                        )?;
                     }
-                    self.collect_expr_call_places(&arm.value, locals, places, include_consumed)?;
+                    self.extend_with_arm_places(&scope, inner, true, places)?;
                 }
                 Ok(())
             }
