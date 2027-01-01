@@ -1,0 +1,46 @@
+# Tasks that return tuples of numbers, and tasks started with and without all
+# their arguments.
+
+
+def pair(n: int64) -> (int64, None):
+    return (n * 2, None)
+
+
+def mixed(n: int64, scale: float64 = 1.5) -> (int8, bool, float32, int64, float64):
+    return (n as int8, n % 2 == 0, 0.5 as float32, -n, n as float64 * scale)
+
+
+def nested(n: int64) -> ((int64, bool), float64):
+    return ((n, n > 2), 0.25)
+
+
+def take(t: (int64, bool, float64)) -> int64:
+    if t[1]:
+        return t[0]
+    return -t[0]
+
+
+def fail(n: int64) -> int64:
+    assert n < 3
+    return n
+
+
+def main() -> None:
+    with TaskGroup() as group:
+        a = group.start(pair, 21)
+        b = group.start(mixed, 7)
+        c = group.start(mixed, scale=2.0, n=4)
+        d = group.start(nested, 5)
+        e = group.start(take, (9, false, 1.0))
+        group.start_soon(take, (9, true, 1.0))
+        print(a.result())
+        print(b.result())
+        print(c.result())
+        print(d.result())
+        print(e.result())
+        chosen: def((int64, bool, float64)) -> int64 = take
+        f = group.start(chosen, (3, true, 2.0))
+        print(f.result())
+    with TaskGroup() as group:
+        h = group.start(fail, 5)
+        print(h.result())

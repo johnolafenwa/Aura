@@ -386,7 +386,8 @@ fn reads_lent(instruction: &Instruction, temp: &str, borrowed: &[&Operand]) -> b
 /// the MIR copies freely and never retains or releases, so only these uses
 /// are known to take no reference to the box: a callee that borrows it, a
 /// match on it or a read of a variant's payload, a comparison or other
-/// binary operation, and a read of one of its parts.
+/// binary operation, an operation on the queue or the task it is, and a
+/// read of one of its parts.
 fn reads_kept_copy(instruction: &Instruction, local: &str, borrowed: &[&Operand]) -> bool {
     if matches!(
         instruction,
@@ -401,15 +402,42 @@ fn reads_kept_copy(instruction: &Instruction, local: &str, borrowed: &[&Operand]
             ..
         }
     );
+    let handle = handle_receiver(instruction);
     reads_lent(instruction, local, borrowed)
         && crate::mir::ownership::operand_roles(instruction)
             .into_iter()
             .all(|(operand, _)| match operand {
                 Operand::Place(place) | Operand::MovePlace(place) if place == local => {
-                    reads_whole || borrowed.iter().any(|kept| std::ptr::eq(*kept, operand))
+                    reads_whole
+                        || borrowed
+                            .iter()
+                            .copied()
+                            .chain(handle)
+                            .any(|kept| std::ptr::eq(kept, operand))
                 }
                 _ => true,
             })
+}
+
+/// The queue or the task that `instruction` is an operation on, which the
+/// operation reads where the local holds it.
+fn handle_receiver(instruction: &Instruction) -> Option<&Operand> {
+    match instruction {
+        Instruction::Assign {
+            value:
+                Rvalue::Call {
+                    callee:
+                        CallTarget::Runtime {
+                            op: RuntimeOp::Queue(_) | RuntimeOp::Task(_),
+                            receiver,
+                            ..
+                        },
+                    ..
+                },
+            ..
+        } => receiver.as_ref(),
+        _ => None,
+    }
 }
 
 /// Which of `function`'s parameters, followed by `self` for a method,
@@ -497,7 +525,8 @@ fn borrowed_receiver<'i>(instruction: &'i Instruction, borrowed: &[&Operand]) ->
 
 /// The receiver place of a runtime call that only reads its receiver, which
 /// the MIR names as a writeback all the same: a `str` method, which never
-/// changes the string, or a read of a list, dict, or set.
+/// changes the string, a read of a list, dict, or set, or an operation on a
+/// queue or a task, whose handle stays the same while its state changes.
 pub(super) fn read_receiver(instruction: &Instruction) -> Option<&str> {
     let Instruction::Assign {
         value:
@@ -518,6 +547,7 @@ pub(super) fn read_receiver(instruction: &Instruction) -> Option<&str> {
     let reads = match op {
         // `clone()`, `copy()` and `to_string()` make a new value.
         RuntimeOp::Str(_) | RuntimeOp::Value(_) => true,
+        RuntimeOp::Queue(_) | RuntimeOp::Task(_) => true,
         RuntimeOp::List(op) => reads_list(*op),
         RuntimeOp::Dict(op) => matches!(
             op,

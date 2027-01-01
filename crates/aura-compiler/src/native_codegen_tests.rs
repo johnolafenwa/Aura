@@ -3069,16 +3069,16 @@ def main() -> int32:
     assert!(
         referenced
             .iter()
-            .any(|symbol| symbol.contains("aura_direct_start_task_function_with_frames")),
-        "generated task start must use the function-value ancestry-carrying ABI: {referenced:?}"
+            .any(|symbol| symbol.ends_with("aura_direct_start_task_call_with_frames")),
+        "a start that names its function must pass its frame metadata: {referenced:?}"
     );
-    for legacy_abi in [
-        "aura_direct_start_task_call_with_frames",
+    for other_abi in [
+        "aura_direct_start_task_function_with_frames",
         "aura_direct_start_task_call",
     ] {
         assert!(
-            !referenced.iter().any(|symbol| symbol.ends_with(legacy_abi)),
-            "generated code must not silently fall back to legacy task ABI `{legacy_abi}`"
+            !referenced.iter().any(|symbol| symbol.ends_with(other_abi)),
+            "a start that names its function must not use `{other_abi}`"
         );
     }
 
@@ -15216,12 +15216,13 @@ def main():
     let mir = lower_source_to_mir(source).expect("list literal source should lower");
     let object = emit_host_object(&mir).expect("list literal source should emit directly");
     let referenced = object_referenced_symbols(&object);
-    // Literal elements go in as their bits, and the queued record is an
-    // instance that holds its bytes, read back where they lie.
+    // Literal elements go in as their bits, and the queued record goes in
+    // and comes out as its words.
     for symbol in [
         "aura_direct_vec_push_scalar",
         "aura_direct_vec_push_plain",
-        "aura_direct_instance_new_typed",
+        "aura_direct_channel_send_discarded_plain",
+        "aura_direct_channel_recv_item_plain",
     ] {
         assert!(
             referenced.iter().any(|name| name.ends_with(symbol)),
@@ -15233,6 +15234,7 @@ def main():
         "aura_direct_box_i64",
         "aura_direct_box_bool",
         "aura_direct_box_plain",
+        "aura_direct_instance_new_typed",
     ] {
         assert!(
             !referenced.iter().any(|name| name.ends_with(symbol)),
@@ -16929,6 +16931,147 @@ fn direct_queue_receives_and_discarded_puts_build_no_variant() {
             !referenced.contains(forbidden),
             "queue slots must not reference `{forbidden}`: {referenced:?}"
         );
+    }
+}
+
+#[test]
+fn a_task_start_makes_a_function_value_only_when_it_needs_one() {
+    let source = r#"
+def work(n: int64, scale: int64 = 2) -> int64:
+    return n * scale
+
+
+def named(group: TaskGroup) -> int64:
+    task = group.start(work, scale=3, n=4)
+    match task.result():
+        case TaskResult.Ready(value):
+            return value
+        case _:
+            return 0
+
+
+def defaulted(group: TaskGroup):
+    group.start_soon(work, 4)
+
+
+def chosen(group: TaskGroup, target: def(int64, int64) -> int64):
+    group.start_soon(target, 4, 5)
+
+
+def main():
+    with TaskGroup() as group:
+        print(named(group))
+        defaulted(group)
+        chosen(group, work)
+"#;
+    let mir = lower_source_to_mir(source).expect("the task starts should lower");
+    let object = emit_unoptimized_object(&mir).expect("the task starts should compile directly");
+    for (function, by_name) in [("named", true), ("defaulted", false), ("chosen", false)] {
+        let referenced = object_function_referenced_symbols(&object, &mangle_symbol(function));
+        for (symbol, used) in [
+            (RuntimeFn::StartNamedTaskCall.symbol(), by_name),
+            (RuntimeFn::StartTaskCall.symbol(), !by_name),
+            (RuntimeFn::FunctionBindDefaults.symbol(), !by_name),
+        ] {
+            assert_eq!(
+                referenced.iter().any(|name| name.ends_with(symbol)),
+                used,
+                "`{function}` and `{symbol}`: {referenced:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_task_that_returns_a_tuple_of_numbers_boxes_it_in_one_call() {
+    let source = r#"
+def work(n: int64) -> (int64, bool):
+    return (n, n > 2)
+
+
+def main():
+    with TaskGroup() as group:
+        print(group.start(work, 4).result())
+"#;
+    let mir = lower_source_to_mir(source).expect("the task should lower");
+    let object = emit_unoptimized_object(&mir).expect("the task should compile directly");
+    let referenced = object_function_referenced_symbols(&object, &mangle_thunk_symbol("work"));
+    for (symbol, used) in [
+        (RuntimeFn::BoxPlain.symbol(), true),
+        (RuntimeFn::TagValueType.symbol(), true),
+        (RuntimeFn::TupleNew.symbol(), false),
+    ] {
+        assert_eq!(
+            referenced.iter().any(|name| name.ends_with(symbol)),
+            used,
+            "`{symbol}`: {referenced:?}"
+        );
+    }
+}
+
+/// Items of a class of numbers travel as their words, in a list's queue too,
+/// and the queues of a list are lent, so no handle is copied for a put.
+#[test]
+fn direct_queues_pass_plain_classes_as_their_words() {
+    let source = r#"
+class Job:
+    id: int64
+    weight: float64
+
+
+def spread(queues: list[Queue[Job]], n: int64):
+    for i in range(n):
+        _ = queues[i % queues.len()].put(Job(id=i, weight=0.5))
+    for queue in queues:
+        _ = queue.put(Job(id=n, weight=1.5))
+        queue.close()
+
+
+def collect(jobs: Queue[Job]) -> float64:
+    mut total = 0.0
+    for job in jobs:
+        total += job.weight * (job.id as float64)
+    return total
+
+
+def main():
+    with TaskGroup() as group:
+        queues = [Queue[Job](), Queue[Job]()]
+        for queue in queues:
+            group.start_soon(collect, queue)
+        spread(queues, 6)
+"#;
+    let mir = lower_source_to_mir(source).expect("the queues should lower");
+    let object = emit_unoptimized_object(&mir).expect("the queues should compile directly");
+    let spread = object_function_referenced_symbols(&object, &mangle_symbol("spread"));
+    assert!(
+        spread
+            .iter()
+            .any(|name| name.ends_with(RuntimeFn::ChannelSendDiscardedPlain.symbol())),
+        "{spread:?}"
+    );
+    let collect = object_function_referenced_symbols(&object, &mangle_symbol("collect"));
+    assert!(
+        collect
+            .iter()
+            .any(|name| name
+                .ends_with(RuntimeFn::ChannelRecvWithRegisteredProducersItemPlain.symbol())),
+        "{collect:?}"
+    );
+    for (name, referenced) in [("spread", &spread), ("collect", &collect)] {
+        for boxed in [
+            "aura_direct_box_plain",
+            "aura_direct_unbox_plain",
+            "aura_direct_instance_new_typed",
+            "aura_direct_channel_send",
+            "aura_direct_channel_send_discarded",
+            "aura_direct_vec_get",
+        ] {
+            assert!(
+                !referenced.iter().any(|symbol| symbol.ends_with(boxed)),
+                "`{name}` and `{boxed}`: {referenced:?}"
+            );
+        }
     }
 }
 
@@ -20869,7 +21012,7 @@ fn recovered_numeric_calls_transfer_the_embedded_handle() {
     let symbols = object_function_referenced_symbols(&object, "aura_fn_main");
     assert!(symbols
         .iter()
-        .any(|name| name.contains(RuntimeFn::StartTaskCall.symbol())));
+        .any(|name| name.contains(RuntimeFn::StartNamedTaskCall.symbol())));
     assert!(symbols
         .iter()
         .all(|name| !name.contains(RuntimeFn::RecoverBegin.symbol())));

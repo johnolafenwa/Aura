@@ -62,9 +62,18 @@ fn word_kind(ty: &DirectType) -> Option<i64> {
     }
 }
 
+/// Where the words of a plain class lie in a slot that holds one: after the
+/// word a slot of an int64 holds it in, and whether an item came.
+const ITEM_SLOT_WORDS: i64 = 16;
+
 impl FunctionCompiler<'_> {
     pub(super) fn map_lookup_word(&mut self, place: &str) -> Option<ValueRef> {
         let address = *self.map_word_slots.get(place)?;
+        if let Some(item) = self.item_slots.get(place) {
+            let (record, ty) = (item.record.clone(), item.ty.clone());
+            let words = self.builder.iadd_imm(address, ITEM_SLOT_WORDS);
+            return Some(self.load_plain_record(&record, words, &ty));
+        }
         let word = self.builder.load(types::I64, MemFlags::new(), address, 0);
         Some(ValueRef {
             values: vec![word],
@@ -80,6 +89,19 @@ impl FunctionCompiler<'_> {
         address: Val,
     ) -> std::result::Result<(), String> {
         let present = if let Rvalue::Use(Operand::MovePlace(source)) = value {
+            // The item of an empty slot is words that nothing reads.
+            if let Some(item) = self.item_slots.get(source) {
+                let (stride, source) = (item.record.stride(), self.map_word_slots[source]);
+                for offset in (0..stride)
+                    .step_by(8)
+                    .map(|at| (ITEM_SLOT_WORDS + at) as i32)
+                {
+                    let word = self
+                        .builder
+                        .load(types::I64, MemFlags::new(), source, offset);
+                    self.builder.store(MemFlags::new(), word, address, offset);
+                }
+            }
             let source = self.map_word_slots[source];
             let word = self.builder.load(types::I64, MemFlags::new(), source, 0);
             self.builder.store(MemFlags::new(), word, address, 0);
@@ -187,6 +209,62 @@ impl FunctionCompiler<'_> {
         })
     }
 
+    /// A discarded `put` of an item of a plain class: the queue takes the
+    /// item's words, so no box is made for it. False, with nothing compiled,
+    /// for any other item.
+    pub(super) fn put_plain_item(
+        &mut self,
+        queue: Val,
+        queue_ty: &Type,
+        argument: &MirArg,
+    ) -> std::result::Result<bool, String> {
+        let Some(item) = crate::runtime_ops::first_type_arg(Some(queue_ty)) else {
+            return Ok(false);
+        };
+        let Some(ty) = direct_type(&item, &self.classes) else {
+            return Ok(false);
+        };
+        let Some(record) = self
+            .plain_records
+            .queue_record(&ty, self.builder.module())?
+        else {
+            return Ok(false);
+        };
+        let loaded = self.load_operand_for_target(&argument.value, &ty)?;
+        let item = self.coerce_value(loaded, &ty)?;
+        let words = self.plain_slot(&record);
+        self.store_plain_record(&record, &item.values, words, true);
+        let cell = self.plain_cell(&record);
+        self.builder.call(
+            self.runtime[RuntimeFn::ChannelSendDiscardedPlain],
+            &[queue, words, cell],
+        );
+        Ok(true)
+    }
+
+    /// A receive for a slot that keeps an item of a plain class: the helper
+    /// writes the item's words to the slot and says whether one came. `None`
+    /// when no such slot asks.
+    pub(super) fn receive_plain_item(
+        &mut self,
+        receive: RuntimeFn,
+        words: &[Val],
+    ) -> Option<ValueRef> {
+        let record = self.lookup_record.take()?;
+        let address = self.lookup_word.take()?;
+        let item = self.builder.iadd_imm(address, ITEM_SLOT_WORDS);
+        let cell = self.plain_cell(&record);
+        let mut words = words.to_vec();
+        words.extend([item, cell]);
+        let found = self.builder.call(self.runtime[receive], &words).results[0];
+        self.lookup_word_found = Some(found);
+        // The slot's own word holds nothing.
+        Some(ValueRef {
+            values: vec![self.builder.iconst(types::I64, 0)],
+            ty: DirectType::Opaque(Type::named("Unknown")),
+        })
+    }
+
     /// Assigns a `dict` `get`, or a queue receive of an int64, to
     /// `target`, a slot that keeps a found int64 at `address` and whether
     /// it was found beside it. A `get` that compiled to a path that makes
@@ -200,8 +278,14 @@ impl FunctionCompiler<'_> {
         let target_ty = self.type_of_place(target)?;
         self.lookup_payload = Some(false);
         self.lookup_word = Some(address);
+        let item = self
+            .item_slots
+            .get(target)
+            .map(|item| (item.record.clone(), item.ty.clone()));
+        self.lookup_record = item.as_ref().map(|(record, _)| record.clone());
         let compiled = self.compile_rvalue_for_target(value, &target_ty);
         self.lookup_word = None;
+        self.lookup_record = None;
         let payload_form = self.lookup_payload.take() == Some(true);
         let found = self.lookup_word_found.take();
         let compiled = compiled?;
@@ -224,9 +308,18 @@ impl FunctionCompiler<'_> {
         self.builder.switch_to_block(found_block);
         self.builder.seal_block(found_block);
         let boxed = self.owned_opaque_result(vec![payload], Type::named("Unknown"));
-        let word = self.coerce_value(boxed, &DirectType::Scalar(ScalarKind::Int64))?;
-        self.builder
-            .store(MemFlags::new(), word.values[0], address, 0);
+        match item {
+            Some((record, ty)) => {
+                let item = self.coerce_value(boxed, &ty)?;
+                let words = self.builder.iadd_imm(address, ITEM_SLOT_WORDS);
+                self.store_plain_record(&record, &item.values, words, true);
+            }
+            None => {
+                let word = self.coerce_value(boxed, &DirectType::Scalar(ScalarKind::Int64))?;
+                self.builder
+                    .store(MemFlags::new(), word.values[0], address, 0);
+            }
+        }
         self.release_all_temporary_owned();
         self.builder.jump(done_block, &[]);
         self.builder.switch_to_block(done_block);

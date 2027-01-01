@@ -1,0 +1,101 @@
+# Items of plain classes through queues, in every form a receive and a send take.
+
+
+class Inner:
+    a: int32
+    b: bool
+
+
+class Item:
+    id: int64
+    weight: float64
+    inner: Inner
+    small: uint8
+
+
+class Named:
+    name: str
+    count: int64
+
+
+def make(i: int64) -> Item:
+    return Item(
+        id=i,
+        weight=(i as float64) / 2.0,
+        inner=Inner(a=(i % 1000) as int32, b=i % 2 == 0),
+        small=(i % 200) as uint8,
+    )
+
+
+def consume(jobs: Queue[Item], out: Queue[int64]):
+    for job in jobs:
+        mut total = job.id + (job.inner.a as int64) + (job.small as int64)
+        if job.inner.b:
+            total += 1
+        if job.weight > 10.0:
+            total += 10
+        _ = out.put(total)
+
+
+def relay(a: Queue[Item], b: Queue[Item]):
+    for job in a:
+        mut changed = job
+        changed.id += 1
+        _ = b.put(changed)
+
+
+def results() -> int64:
+    queue = Queue[Item]()
+    mut seen = 0
+    match queue.put(make(1)):
+        case Result.Ok(_):
+            seen += 1
+        case Result.Err(_):
+            seen += 100
+    _ = queue.put(make(2))
+    _ = queue.try_put(make(3))
+    match queue.get():
+        case QueueReceive.Item(item):
+            seen += item.id * 10
+        case QueueReceive.Closed:
+            seen += 1000
+        case _:
+            seen += 2000
+    match queue.poll():
+        case Poll.Ready(item):
+            seen += item.id * 100
+        case _:
+            seen += 3000
+    queue.close()
+    _ = queue.put(make(9))
+    for item in queue:
+        seen += item.id * 1000
+        print(f"{item.id} {item.weight} {item.inner.a} {item.inner.b} {item.small}")
+    return seen
+
+
+def main():
+    print(results())
+    with group = TaskGroup():
+        a = Queue[Item](capacity=8)
+        b = Queue[Item](capacity=3)
+        out = Queue[int64](capacity=1000000)
+        group.start(relay, a, b)
+        group.start(consume, b, out)
+        for i in range(5000):
+            _ = a.put(make(i))
+        a.close()
+        mut sum = 0
+        for _ in range(5000):
+            match out.get():
+                case QueueReceive.Item(value):
+                    sum += value
+                case _:
+                    print("short")
+        b.close()
+        print(sum)
+    names = Queue[Named]()
+    _ = names.put(Named(name="x", count=3))
+    names.close()
+    for named in names:
+        print(f"{named.name} {named.count}")

@@ -1248,3 +1248,130 @@ fn a_loop_over_a_set_of_scalars_reads_bits() {
     });
     assert!(failure.contains("cannot be negative"), "{failure}");
 }
+
+/// A queue takes and gives a plain record as its words. A receive says
+/// whether an item came, and takes one that was sent as a value too.
+#[test]
+fn a_queue_passes_plain_records_as_their_words() {
+    use super::{
+        aura_direct_channel_close, aura_direct_channel_new,
+        aura_direct_channel_recv_in_task_group_item_plain, aura_direct_channel_recv_item,
+        aura_direct_channel_recv_item_plain,
+        aura_direct_channel_recv_with_registered_producers_item_plain,
+        aura_direct_channel_send_discarded, aura_direct_channel_send_discarded_plain,
+        aura_direct_task_group_cancel, aura_direct_task_group_new,
+    };
+    in_task(|| {
+        let name = "PlainQueueRecord";
+        let (cell, layout) = registered(name, FIRST_TEST_ACCESS + 960);
+        let queue = aura_direct_channel_new(std::ptr::null_mut());
+        let group = aura_direct_task_group_new();
+        let send = |id| {
+            let words = encoded(layout, &record(name, id, 0.5));
+            unsafe { aura_direct_channel_send_discarded_plain(queue, words.as_ptr().cast(), cell) };
+        };
+        type Receive =
+            fn(*mut OpaqueValue, *mut OpaqueValue, *mut u8, *const PlainLayoutCell) -> i64;
+        let receives: [Receive; 3] = [
+            |queue, _, dst, cell| unsafe { aura_direct_channel_recv_item_plain(queue, dst, cell) },
+            |queue, group, dst, cell| unsafe {
+                aura_direct_channel_recv_in_task_group_item_plain(queue, group, dst, cell)
+            },
+            |queue, _, dst, cell| unsafe {
+                aura_direct_channel_recv_with_registered_producers_item_plain(queue, dst, cell)
+            },
+        ];
+        let mut words = vec![0u64; layout.stride_words()];
+        for (id, receive) in receives.iter().enumerate() {
+            let id = id as i64;
+            send(id);
+            aura_direct_channel_send_discarded(queue, boxed_value(record(name, id + 10, 1.5)));
+            for (id, weight) in [(id, 0.5), (id + 10, 1.5)] {
+                assert_eq!(receive(queue, group, words.as_mut_ptr().cast(), cell), 1);
+                assert_eq!(decoded(layout, &words), record(name, id, weight));
+            }
+        }
+
+        // An item sent as words reaches a receiver of values.
+        send(5);
+        let boxed = aura_direct_channel_recv_item(queue);
+        assert_eq!(unsafe { value_ref(boxed) }, record(name, 5, 0.5));
+        unsafe { super::aura_direct_release_value(boxed) };
+
+        // A closed queue gives what it holds and then nothing, and drops
+        // what is sent to it.
+        send(6);
+        unsafe { super::aura_direct_release_value(aura_direct_channel_close(queue)) };
+        send(7);
+        assert_eq!(
+            receives[0](queue, group, words.as_mut_ptr().cast(), cell),
+            1
+        );
+        assert_eq!(decoded(layout, &words), record(name, 6, 0.5));
+        for receive in receives {
+            assert_eq!(receive(queue, group, words.as_mut_ptr().cast(), cell), 0);
+        }
+
+        // A cancelled group ends its receive without an item.
+        let empty = aura_direct_channel_new(std::ptr::null_mut());
+        unsafe { super::aura_direct_release_value(aura_direct_task_group_cancel(group)) };
+        assert_eq!(
+            receives[1](empty, group, words.as_mut_ptr().cast(), cell),
+            0
+        );
+        for value in [queue, empty, group] {
+            unsafe { super::aura_direct_release_value(value) };
+        }
+    });
+}
+
+/// A put of a plain record into a full queue waits for room like any other.
+#[test]
+fn a_put_of_a_plain_record_waits_for_room() {
+    use super::{
+        aura_direct_channel_recv_item_plain, aura_direct_channel_send_discarded_plain,
+        aura_direct_release_value,
+    };
+    let name = "PlainQueueFull";
+    let (cell, layout) = registered(name, FIRST_TEST_ACCESS + 961);
+    let cell = cell as usize;
+    in_task(move || {
+        let channel = crate::runtime_value::ChannelValue::with_capacity(1);
+        let sent = channel.clone();
+        let sender = crate::runtime_value::spawn_lightweight_task(move || {
+            with_direct_task_runtime_scope(|| {
+                let queue = boxed_value(Value::Channel(sent));
+                for id in 0..3 {
+                    let words = encoded(layout, &record(name, id, 2.0));
+                    unsafe {
+                        aura_direct_channel_send_discarded_plain(
+                            queue,
+                            words.as_ptr().cast(),
+                            cell as *const PlainLayoutCell,
+                        )
+                    };
+                }
+                unsafe { aura_direct_release_value(queue) };
+                Ok(Value::Unit)
+            })
+        })
+        .expect("the sender starts");
+        let queue = boxed_value(Value::Channel(channel));
+        let mut words = vec![0u64; layout.stride_words()];
+        for id in 0..3 {
+            let received = unsafe {
+                aura_direct_channel_recv_item_plain(
+                    queue,
+                    words.as_mut_ptr().cast(),
+                    cell as *const PlainLayoutCell,
+                )
+            };
+            assert_eq!(received, 1);
+            assert_eq!(decoded(layout, &words), record(name, id, 2.0));
+        }
+        sender
+            .wait_result_with_cancellation(None, None)
+            .expect("the sender ends");
+        unsafe { aura_direct_release_value(queue) };
+    });
+}

@@ -29,7 +29,8 @@ use crate::array_layout::{self, ArrayBuf, Strides};
 use crate::array_simd;
 pub use crate::collection_index::{DictEntries, SetElements, SharedVec};
 pub use crate::list_elements::ListElements;
-use crate::native_runtime::{FieldRead, UnionPayload};
+use crate::native_runtime::{FieldRead, PlainLayout, UnionPayload};
+use crate::queue_items::{PoppedPlain, QueueItems};
 use base64::Engine as _;
 use corosensei::stack::{DefaultStack, Stack};
 use corosensei::{Coroutine, CoroutineResult, Yielder};
@@ -5200,8 +5201,10 @@ pub fn try_clone_array_containing_value(value: &Value) -> Result<Value> {
         }
         value if is_flat_clone(value) => return Ok(value.clone()),
         // A function value shares its record and its environment, and a
-        // `sync` handle the state it names.
-        Value::Function(_) | Value::Sync(_) => return Ok(value.clone()),
+        // queue, a task or a `sync` handle the state it names.
+        Value::Function(_) | Value::Sync(_) | Value::Channel(_) | Value::Task(_) => {
+            return Ok(value.clone())
+        }
         // A variant that carries only leaves and shared collections, such
         // as `json.Value.Object(fields)`, copies its payload list and shares
         // the collections' storage.
@@ -5713,8 +5716,43 @@ pub struct ChannelValue {
     inner: Arc<ChannelState>,
 }
 
+/// The type name a channel or a task was last tagged with. Generated code
+/// tags every copy of a handle, and most often with the name it has, which
+/// the word of a static name answers without the lock.
+#[derive(Default)]
+struct HeldTypeName {
+    /// The word of `name` when that is static text, or 0.
+    word: AtomicUsize,
+    name: Mutex<Option<RuntimeName>>,
+}
+
+impl HeldTypeName {
+    fn get(&self) -> Option<String> {
+        lock_mutex(&self.name).as_ref().map(RuntimeName::to_string)
+    }
+
+    fn is(&self, name: &RuntimeName) -> bool {
+        name.is_static() && self.word.load(Ordering::Acquire) == name.0.get()
+    }
+
+    fn set(&self, name: &RuntimeName) {
+        if self.is(name) {
+            return;
+        }
+        let mut held = lock_mutex(&self.name);
+        *held = Some(name.clone());
+        let word = if name.is_static() { name.0.get() } else { 0 };
+        self.word.store(word, Ordering::Release);
+    }
+}
+
 struct ChannelState {
     state: Mutex<ChannelInner>,
+    /// How many values `state` holds, with [`CHANNEL_CLOSED`] added once
+    /// the channel is closed. It is written under the lock and read without
+    /// it, as a hint: a receive that reads zero finds nothing now, and one
+    /// that reads more takes the lock to be sure.
+    fill: AtomicUsize,
     producer_tasks: Mutex<WeakTaskRegistry>,
     task_handles: Mutex<WeakTaskRegistry>,
     sender_tasks: Mutex<WeakTaskRegistry>,
@@ -5723,19 +5761,59 @@ struct ChannelState {
     /// row it made. See [`yield_after_receive`].
     last_receiver: AtomicU64,
     receiver_streak: AtomicU32,
+    /// How many waits `recv_reactor_subscribers` holds. A wait subscribes,
+    /// and then looks at `state` once more under its lock, so a send or a
+    /// close that changed `state` before that look needs no wake, and one
+    /// that changed it after the look sees the count.
+    recv_waits: AtomicUsize,
     recv_reactor_subscribers: Mutex<IdHashMap<ReactorSubscriptionKey, ReactorRecvSubscription>>,
     send_reactor_subscribers: Mutex<IdHashMap<ReactorSubscriptionKey, ReactorSubscription>>,
-    runtime_type_name: Mutex<Option<String>>,
+    runtime_type_name: HeldTypeName,
     /// A pool thread, not a task, sends this channel's one value: the result
     /// of a blocking-I/O, protocol, or codec job. A task waiting on it is
     /// never stuck, since the job always finishes and sends or closes.
     host_completion: bool,
 }
 
+/// The bit of [`ChannelState::fill`] that says the channel is closed.
+const CHANNEL_CLOSED: usize = 1 << (usize::BITS - 1);
+
 struct ChannelInner {
-    queue: VecDeque<Value>,
+    queue: QueueItems,
     closed: bool,
     capacity: Option<usize>,
+}
+
+/// What a receive that does not wait took.
+enum Taken<T> {
+    Item(T),
+    Closed,
+    Empty,
+}
+
+/// What a send that does not wait did with its item.
+enum Put<T> {
+    Sent,
+    Closed(T),
+    Full(T),
+}
+
+/// An item as a receive takes it: its value, or `None` for one whose words
+/// the receive wrote.
+trait ReceivedItem {
+    fn value(&self) -> Option<&Value>;
+}
+
+impl ReceivedItem for Value {
+    fn value(&self) -> Option<&Value> {
+        Some(self)
+    }
+}
+
+impl ReceivedItem for Option<Value> {
+    fn value(&self) -> Option<&Value> {
+        self.as_ref()
+    }
 }
 
 struct WeakTaskRegistry {
@@ -5861,9 +5939,9 @@ struct TaskState {
     join_dependencies: Mutex<Option<Vec<Weak<TaskState>>>>,
     observed_failure: AtomicBool,
     completion_reactor_subscribers: Mutex<IdHashMap<ReactorSubscriptionKey, ReactorSubscription>>,
-    group_failure_wake_flags: Mutex<Vec<Arc<RuntimeWakeSignal>>>,
-    group_completion_wake_flags: Mutex<Vec<Arc<RuntimeWakeSignal>>>,
-    runtime_type_name: Mutex<Option<String>>,
+    group_failure_wake_flags: Mutex<GroupWakeFlags>,
+    group_completion_wake_flags: Mutex<GroupWakeFlags>,
+    runtime_type_name: HeldTypeName,
 }
 
 struct TaskGroupState {
@@ -7115,7 +7193,7 @@ struct LightweightTaskScheduler {
     ready: VecDeque<(u64, RuntimeSchedulerWakeReason)>,
     advanced_grant: bool,
     waiting: IdHashMap<u64, LightweightTaskWait>,
-    tasks: BTreeMap<u64, LightweightTaskRecord>,
+    tasks: IdHashMap<u64, LightweightTaskRecord>,
     reactor: RuntimeReactor,
     reactor_failure: Option<Diagnostic>,
     ready_turns_since_local_reactor_poll: u32,
@@ -7251,6 +7329,11 @@ const TASK_STACK_POOL_IDLE_BYTES: usize = 32 * 1024 * 1024;
 /// batch.
 const TASK_STACK_POOL_TRIM_BATCH: usize = 16;
 const TASK_STACK_POOL_TRIM_INTERVAL: StdDuration = StdDuration::from_millis(1);
+/// How long a pool must go without handing out a stack before an idle
+/// worker trims it. A worker that starts a group of tasks, waits for them,
+/// and starts the next is idle for microseconds at a time, and would map
+/// again for each group what it had just unmapped.
+const TASK_STACK_POOL_QUIET: StdDuration = StdDuration::from_millis(10);
 
 /// Stacks of finished tasks that this thread keeps for the next task of the
 /// same capacity. A stack enters only after its coroutine has ended, so no
@@ -7260,10 +7343,15 @@ const TASK_STACK_POOL_TRIM_INTERVAL: StdDuration = StdDuration::from_millis(1);
 struct TaskStackPool {
     stacks: Vec<PooledTaskStack>,
     bytes: usize,
+    /// Whether the pool handed out a stack since an idle worker last looked.
+    taken: bool,
+    /// When an idle worker first found that it had handed out none since.
+    quiet_since: Option<Instant>,
 }
 
 impl TaskStackPool {
     fn take(&mut self, size: usize) -> Option<DefaultStack> {
+        self.taken = true;
         if self.stacks.is_empty() {
             return None;
         }
@@ -7304,6 +7392,16 @@ impl TaskStackPool {
         self.stacks.drain(..surplus).collect()
     }
 
+    /// Whether the pool has handed out no stack for
+    /// [`TASK_STACK_POOL_QUIET`], as far as the idle worker that asks saw.
+    fn is_quiet(&mut self, now: Instant) -> bool {
+        if std::mem::take(&mut self.taken) {
+            self.quiet_since = None;
+        }
+        let since = *self.quiet_since.get_or_insert(now);
+        now.duration_since(since) >= TASK_STACK_POOL_QUIET
+    }
+
     fn above_idle_bound(&self) -> bool {
         self.stacks.len() > TASK_STACK_POOL_IDLE_STACKS || self.bytes > TASK_STACK_POOL_IDLE_BYTES
     }
@@ -7321,6 +7419,9 @@ pub(crate) fn trim_idle_task_stack_pool() -> bool {
                 // idle turn, has nothing to take out.
                 if !pool.above_idle_bound() {
                     return false;
+                }
+                if !pool.is_quiet(Instant::now()) {
+                    return true;
                 }
                 let surplus = pool.trim_for_idle();
                 (surplus, pool.above_idle_bound())
@@ -8199,10 +8300,7 @@ impl RuntimeScheduler {
                     .send_channels
                     .iter()
                     .any(ChannelValue::is_ready_for_scheduler_send)
-                    || registration
-                        .task_waits
-                        .iter()
-                        .any(|task| task.completed_result().is_some())
+                    || registration.task_waits.iter().any(TaskValue::is_completed)
                 {
                     registration
                         .waiter
@@ -8891,9 +8989,7 @@ pub fn wait_for_runtime_scheduler(
         || send_channels
             .iter()
             .any(ChannelValue::is_ready_for_scheduler_send)
-        || task_waits
-            .iter()
-            .any(|task| task.completed_result().is_some())
+        || task_waits.iter().any(TaskValue::is_completed)
     {
         return RuntimeSchedulerWakeReason::Ready;
     }
@@ -9759,11 +9855,18 @@ thread_local! {
 /// queue's only receiver drains it without a task switch per value, and
 /// still lets its producers and other tasks run.
 fn yield_after_receive(channel: &ChannelValue) {
-    if channel.note_receiver() < RECEIVE_YIELD_BUDGET {
+    if receive_yield_is_due(channel) {
         let _ = yield_now_current_lightweight_task();
-        return;
     }
-    let due = RECEIVES_SINCE_YIELD.with(|count| {
+}
+
+/// Notes a receive that left values behind, and returns whether the task
+/// yields now (see [`yield_after_receive`]).
+fn receive_yield_is_due(channel: &ChannelValue) -> bool {
+    if channel.note_receiver() < RECEIVE_YIELD_BUDGET {
+        return true;
+    }
+    RECEIVES_SINCE_YIELD.with(|count| {
         let next = count.get() + 1;
         count.set(if next >= RECEIVE_YIELD_BUDGET {
             0
@@ -9771,10 +9874,7 @@ fn yield_after_receive(channel: &ChannelValue) {
             next
         });
         next >= RECEIVE_YIELD_BUDGET
-    });
-    if due {
-        let _ = yield_now_current_lightweight_task();
-    }
+    })
 }
 
 pub fn yield_now_with_runtime_scheduler() {
@@ -9899,10 +9999,7 @@ impl TaskWaitRegistration {
                 .send_channels
                 .iter()
                 .any(ChannelValue::is_ready_for_scheduler_send)
-            || self
-                .task_waits
-                .iter()
-                .any(|task| task.completed_result().is_some())
+            || self.task_waits.iter().any(TaskValue::is_completed)
     }
 
     fn subscribe_reactor(&self, subscription: &ReactorSubscription) {
@@ -9956,13 +10053,14 @@ fn new_lightweight_task_state(result_is_repeatable: bool) -> Arc<TaskState> {
         join_dependencies: Mutex::new(None),
         observed_failure: AtomicBool::new(false),
         completion_reactor_subscribers: Mutex::new(IdHashMap::default()),
-        group_failure_wake_flags: Mutex::new(Vec::new()),
-        group_completion_wake_flags: Mutex::new(Vec::new()),
-        runtime_type_name: Mutex::new(None),
+        group_failure_wake_flags: Mutex::new(GroupWakeFlags::default()),
+        group_completion_wake_flags: Mutex::new(GroupWakeFlags::default()),
+        runtime_type_name: HeldTypeName::default(),
     })
 }
 
 fn complete_lightweight_task_state(task_state: &Arc<TaskState>, result: TaskExecutionResult) {
+    let failed = matches!(result, TaskExecutionResult::Ready(Err(_)));
     task_state
         .waits_without_deadline
         .store(false, Ordering::SeqCst);
@@ -9970,11 +10068,13 @@ fn complete_lightweight_task_state(task_state: &Arc<TaskState>, result: TaskExec
     *lock_mutex(&task_state.join_dependencies) = None;
     {
         let mut state = lock_mutex(&task_state.handle);
-        *state = TaskHandle::Completed(result.clone());
+        *state = TaskHandle::Completed(result);
         task_state.completed.store(true, Ordering::SeqCst);
     }
     wake_reactor_subscribers(&task_state.completion_reactor_subscribers);
-    notify_group_failure_wake_flags(task_state, &result);
+    if failed {
+        notify_group_failure_wake_flags(task_state);
+    }
     notify_group_completion_wake_flags(task_state);
     notify_runtime_scheduler_if_started();
 }
@@ -10294,28 +10394,82 @@ impl LightweightWorkerCoordinator {
 
     /// Whether another inbox has a pending dispatch or a child that has
     /// waited long enough for this worker to steal.
+    #[cfg(test)]
     fn has_stealable_work(&self, worker_index: usize) -> bool {
-        self.inboxes.iter().enumerate().any(|(index, inbox)| {
-            index != worker_index
-                && inbox.started.load(Ordering::SeqCst)
-                && (inbox.dispatches.has_work()
-                    || self.queued_is_stealable(inbox)
-                    || self.newest_is_stealable(inbox))
-        })
+        self.stealable_in(worker_index) == Some(StdDuration::ZERO)
     }
 
-    fn queued_is_stealable(&self, inbox: &LightweightWorkerInbox) -> bool {
-        inbox.queued.load(Ordering::SeqCst) > 0
-            && lock_mutex(&inbox.requests)
-                .front()
-                .is_some_and(|oldest| oldest.spawned_at.elapsed() >= QUEUED_CHILD_STEAL_AGE)
+    /// How long until this worker may take a dispatch or a child from
+    /// another inbox, zero when it may now. `None` when there is neither.
+    ///
+    /// This reads memory the other workers write for every child, so a
+    /// worker that looks often slows the workers that have work.
+    fn stealable_in(&self, worker_index: usize) -> Option<StdDuration> {
+        let mut soonest: Option<StdDuration> = None;
+        for (index, inbox) in self.inboxes.iter().enumerate() {
+            if index == worker_index || !inbox.started.load(Ordering::SeqCst) {
+                continue;
+            }
+            if inbox.dispatches.has_work() {
+                return Some(StdDuration::ZERO);
+            }
+            let newest = inbox.has_newest.load(Ordering::SeqCst).then(|| {
+                let newest = lock_mutex(&inbox.newest);
+                let (_, arrived) = newest.as_ref()?;
+                Some(NEWEST_CHILD_STEAL_AGE.saturating_sub(arrived.elapsed()))
+            });
+            let queued = (inbox.queued.load(Ordering::SeqCst) > 0).then(|| {
+                let requests = lock_mutex(&inbox.requests);
+                let oldest = requests.front()?;
+                Some(QUEUED_CHILD_STEAL_AGE.saturating_sub(oldest.spawned_at.elapsed()))
+            });
+            soonest = [soonest, newest.flatten(), queued.flatten()]
+                .into_iter()
+                .flatten()
+                .min();
+            if soonest == Some(StdDuration::ZERO) {
+                break;
+            }
+        }
+        soonest
     }
 
-    fn newest_is_stealable(&self, inbox: &LightweightWorkerInbox) -> bool {
-        inbox.has_newest.load(Ordering::SeqCst)
-            && lock_mutex(&inbox.newest)
-                .as_ref()
-                .is_some_and(|(_, arrived)| arrived.elapsed() >= NEWEST_CHILD_STEAL_AGE)
+    /// Spins in `reactor` until a notification arrives, this worker may
+    /// steal something, or [`WORKER_IDLE_SPIN`] is over. No child may be
+    /// taken before it has waited [`NEWEST_CHILD_STEAL_AGE`], so between two
+    /// looks that far apart nothing is missed.
+    fn spin_for_stealable_work(&self, worker_index: usize, reactor: &RuntimeReactor) {
+        let mut next_look = Instant::now();
+        reactor.spin_for_notification_or(WORKER_IDLE_SPIN, || {
+            let now = Instant::now();
+            if now < next_look {
+                return false;
+            }
+            let wait = self
+                .stealable_in(worker_index)
+                .map_or(NEWEST_CHILD_STEAL_AGE, |wait| {
+                    wait.min(NEWEST_CHILD_STEAL_AGE)
+                });
+            next_look = now + wait;
+            wait.is_zero()
+        });
+    }
+
+    /// Ends this worker's search. The last searcher wakes a parked worker
+    /// when more children wait, also ones too young to steal yet: a child
+    /// pushed while a worker searched woke no one.
+    fn stop_searching(&self, worker_index: usize) {
+        if self.searching.fetch_sub(1, Ordering::SeqCst) == 1
+            && self.has_waiting_children(worker_index)
+        {
+            self.wake_parked_worker(worker_index);
+        }
+    }
+
+    /// Whether `worker_index` holds a child that has not run.
+    fn has_own_children(&self, worker_index: usize) -> bool {
+        let inbox = &self.inboxes[worker_index];
+        inbox.has_newest.load(Ordering::SeqCst) || inbox.queued.load(Ordering::SeqCst) > 0
     }
 
     /// Whether another worker holds a child that may become stealable
@@ -10324,8 +10478,7 @@ impl LightweightWorkerCoordinator {
         self.inboxes.iter().enumerate().any(|(index, inbox)| {
             index != worker_index
                 && inbox.started.load(Ordering::SeqCst)
-                && (inbox.has_newest.load(Ordering::SeqCst)
-                    || inbox.queued.load(Ordering::SeqCst) > 0)
+                && self.has_own_children(index)
         })
     }
 
@@ -10460,7 +10613,7 @@ impl LightweightTaskScheduler {
             ready: VecDeque::new(),
             advanced_grant: false,
             waiting: IdHashMap::default(),
-            tasks: BTreeMap::new(),
+            tasks: IdHashMap::default(),
             reactor: RuntimeReactor::new()
                 .expect("the Aura lightweight-task reactor must initialize"),
             reactor_failure: None,
@@ -10495,7 +10648,7 @@ impl LightweightTaskScheduler {
             ready: VecDeque::new(),
             advanced_grant: false,
             waiting: IdHashMap::default(),
-            tasks: BTreeMap::new(),
+            tasks: IdHashMap::default(),
             reactor,
             reactor_failure: None,
             ready_turns_since_local_reactor_poll: 0,
@@ -11036,6 +11189,9 @@ impl LightweightTaskScheduler {
             .clone()
             .expect("a worker scheduler must have a coordinator");
         let shares_work = self.shares_work();
+        // Set while this worker watches children it may not take yet, and so
+        // counts as searching: how long it waits before its next look.
+        let mut watch: Option<StdDuration> = None;
         loop {
             if shares_work {
                 // Leave queued children stealable while this worker has
@@ -11103,6 +11259,9 @@ impl LightweightTaskScheduler {
             }
 
             if let Some((task_id, reason)) = self.next_ready_task() {
+                if watch.take().is_some() {
+                    workers.stop_searching(self.worker_index);
+                }
                 self.ready_turns_since_inbox_admission += 1;
                 self.resume_task(task_id, reason);
                 continue;
@@ -11116,36 +11275,46 @@ impl LightweightTaskScheduler {
                 let worker_index = self.worker_index;
                 // While a worker searches, a new stealable child needs no
                 // wake system call: the searcher finds it.
-                workers.searching.fetch_add(1, Ordering::SeqCst);
+                if watch.is_none() {
+                    workers.searching.fetch_add(1, Ordering::SeqCst);
+                }
                 let mut found = self.steal_worker_requests();
-                if !found {
-                    self.reactor.spin_for_notification_or(WORKER_IDLE_SPIN, || {
-                        workers.has_stealable_work(worker_index)
-                    });
+                if !found && watch.is_none() {
+                    workers.spin_for_stealable_work(worker_index, &self.reactor);
                     found = self.steal_worker_requests();
                 }
                 if found {
-                    // The last searcher to find work wakes a parked worker
-                    // when more is queued, so parallelism keeps ramping up.
-                    // That includes children too young to steal yet: a
-                    // parked worker sleeps without a timeout, and a child
-                    // pushed while this worker searched woke no one, so if
-                    // this worker's new task blocks its thread, no one would
-                    // come back for them.
-                    if workers.searching.fetch_sub(1, Ordering::SeqCst) == 1
-                        && workers.has_waiting_children(worker_index)
-                    {
-                        workers.wake_parked_worker(worker_index);
-                    }
+                    // So parallelism keeps ramping up while more is queued.
+                    watch = None;
+                    workers.stop_searching(worker_index);
                     continue;
                 }
+                // One worker watches the children that are too young to
+                // steal. It still counts as searching, so their parent makes
+                // no wake system call for each. The longer they come and go
+                // without one to steal, the less often it looks.
+                if workers.searching.load(Ordering::SeqCst) == 1 {
+                    if let Some(wait) = workers.stealable_in(worker_index) {
+                        let pause = watch.unwrap_or(NEWEST_CHILD_STEAL_AGE);
+                        watch = Some((pause * 2).min(QUEUED_CHILD_STEAL_AGE));
+                        match self.reactor.poll(Some(wait.max(pause))) {
+                            Ok(keys) => self.admit_reactor_keys(keys),
+                            Err(error) => {
+                                workers.fail(reactor_failure_diagnostic("waiting", error));
+                            }
+                        }
+                        continue;
+                    }
+                }
+                watch = None;
                 // Count as parked before leaving the searchers, so a push
                 // always sees this worker in one of the two.
                 workers.park(worker_index);
-                workers.searching.fetch_sub(1, Ordering::SeqCst);
+                let last_searcher = workers.searching.fetch_sub(1, Ordering::SeqCst) == 1;
                 // A child queued after the steal above either saw the flag
-                // and woke this worker, or is seen here.
-                if workers.has_stealable_work(worker_index)
+                // and woke this worker, or is seen here. Another searcher
+                // that is left looks itself before it parks.
+                if (last_searcher && workers.stealable_in(worker_index).is_some())
                     || workers.inboxes[worker_index].queued.load(Ordering::SeqCst) > 0
                     || workers.shutdown.load(Ordering::SeqCst)
                 {
@@ -11155,13 +11324,7 @@ impl LightweightTaskScheduler {
             } else {
                 self.reactor.spin_for_notification(WORKER_IDLE_SPIN);
             }
-            let mut max_wait = (shares_work && workers.has_waiting_children(self.worker_index))
-                .then_some(NEWEST_CHILD_STEAL_AGE);
-            if trim_idle_task_stack_pool() {
-                max_wait = Some(max_wait.map_or(TASK_STACK_POOL_TRIM_INTERVAL, |wait| {
-                    wait.min(TASK_STACK_POOL_TRIM_INTERVAL)
-                }));
-            }
+            let max_wait = trim_idle_task_stack_pool().then_some(TASK_STACK_POOL_TRIM_INTERVAL);
             let polled = self.reactor.poll(max_wait);
             if shares_work {
                 workers.unpark(self.worker_index);
@@ -11192,9 +11355,16 @@ impl LightweightTaskScheduler {
             self.disarm_wait(task_id);
         }
         self.drain_spawn_requests();
-        while let Some((task_id, record)) = self.tasks.pop_first() {
-            self.cancel_task_record(task_id, record);
-            self.drain_spawn_requests();
+        // Cancelling a task can start others, which retire in the next round.
+        while !self.tasks.is_empty() {
+            let mut task_ids: Vec<_> = self.tasks.keys().copied().collect();
+            task_ids.sort_unstable();
+            for task_id in task_ids {
+                if let Some(record) = self.tasks.remove(&task_id) {
+                    self.cancel_task_record(task_id, record);
+                    self.drain_spawn_requests();
+                }
+            }
         }
     }
 
@@ -11396,29 +11566,56 @@ where
     )
 }
 
-fn notify_group_failure_wake_flags(task_state: &TaskState, result: &TaskExecutionResult) {
-    if !matches!(result, TaskExecutionResult::Ready(Err(_))) {
-        return;
+/// The flags a task sets for its groups when it ends, each of them once. A
+/// group registers one or two flags per kind, which are kept in place.
+#[derive(Default)]
+struct GroupWakeFlags {
+    first: [Option<Arc<RuntimeWakeSignal>>; 2],
+    more: Vec<Arc<RuntimeWakeSignal>>,
+}
+
+impl GroupWakeFlags {
+    fn add(&mut self, flag: &Arc<RuntimeWakeSignal>) {
+        for slot in &mut self.first {
+            match slot {
+                Some(known) if Arc::ptr_eq(known, flag) => return,
+                Some(_) => {}
+                None => {
+                    *slot = Some(flag.clone());
+                    return;
+                }
+            }
+        }
+        if !self.more.iter().any(|known| Arc::ptr_eq(known, flag)) {
+            self.more.push(flag.clone());
+        }
     }
-    let flags = lock_mutex(&task_state.group_failure_wake_flags).clone();
-    if flags.is_empty() {
-        return;
+
+    /// Sets every flag, and returns whether there was one.
+    fn set_all(&self) -> bool {
+        let mut any = false;
+        for flag in self.first.iter().flatten().chain(&self.more) {
+            flag.store(true, Ordering::SeqCst);
+            any = true;
+        }
+        any
     }
-    for flag in flags {
-        flag.store(true, Ordering::SeqCst);
+}
+
+/// Tells the groups of a task that has failed. A task completes once, and a
+/// flag registered later is set at once, so the flags are not needed again.
+fn notify_group_failure_wake_flags(task_state: &TaskState) {
+    let flags = std::mem::take(&mut *lock_mutex(&task_state.group_failure_wake_flags));
+    if flags.set_all() {
+        notify_runtime_scheduler_if_started();
     }
-    notify_runtime_scheduler_if_started();
 }
 
 fn notify_group_completion_wake_flags(task_state: &TaskState) {
-    let flags = lock_mutex(&task_state.group_completion_wake_flags).clone();
-    if flags.is_empty() {
-        return;
+    let flags = std::mem::take(&mut *lock_mutex(&task_state.group_completion_wake_flags));
+    if flags.set_all() {
+        notify_runtime_scheduler_if_started();
     }
-    for flag in flags {
-        flag.store(true, Ordering::SeqCst);
-    }
-    notify_runtime_scheduler_if_started();
 }
 
 pub fn spawn_lightweight_task_with_cancellation<F>(
@@ -13352,6 +13549,19 @@ impl ChannelValue {
         !lock_mutex(&self.inner.state).queue.is_empty()
     }
 
+    /// Brings the lock-free `fill` up to date with the locked `state`.
+    fn note_fill(&self, state: &ChannelInner) {
+        let closed = if state.closed { CHANNEL_CLOSED } else { 0 };
+        self.inner
+            .fill
+            .store(state.queue.len() | closed, Ordering::Release);
+    }
+
+    /// Whether a receive may find a value or the end, by the hint.
+    fn may_receive(&self) -> bool {
+        self.inner.fill.load(Ordering::Acquire) != 0
+    }
+
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         Self::with_optional_capacity(None)
@@ -13375,30 +13585,37 @@ impl ChannelValue {
         Self {
             inner: Arc::new(ChannelState {
                 state: Mutex::new(ChannelInner {
-                    queue: VecDeque::new(),
+                    queue: QueueItems::new(),
                     closed: false,
                     capacity,
                 }),
+                fill: AtomicUsize::new(0),
                 producer_tasks: Mutex::new(WeakTaskRegistry::new()),
                 task_handles: Mutex::new(WeakTaskRegistry::new()),
                 sender_tasks: Mutex::new(WeakTaskRegistry::new()),
                 receiver_tasks: Mutex::new(WeakTaskRegistry::new()),
                 last_receiver: AtomicU64::new(u64::MAX),
                 receiver_streak: AtomicU32::new(0),
+                recv_waits: AtomicUsize::new(0),
                 recv_reactor_subscribers: Mutex::new(IdHashMap::default()),
                 send_reactor_subscribers: Mutex::new(IdHashMap::default()),
-                runtime_type_name: Mutex::new(None),
+                runtime_type_name: HeldTypeName::default(),
                 host_completion,
             }),
         }
     }
 
     pub fn runtime_type_name(&self) -> Option<String> {
-        lock_mutex(&self.inner.runtime_type_name).clone()
+        self.inner.runtime_type_name.get()
     }
 
-    pub fn set_runtime_type_name(&self, runtime_type_name: String) {
-        *lock_mutex(&self.inner.runtime_type_name) = Some(runtime_type_name);
+    pub fn set_runtime_type_name(&self, runtime_type_name: &RuntimeName) {
+        self.inner.runtime_type_name.set(runtime_type_name);
+    }
+
+    /// Whether the last name set was `name` itself. Takes no lock.
+    pub(crate) fn is_named(&self, name: &RuntimeName) -> bool {
+        self.inner.runtime_type_name.is(name)
     }
 }
 
@@ -13461,11 +13678,21 @@ fn register_current_task_queue_handles(value: &Value) {
     ) {
         return;
     }
+    // Nor does an instance whose class has no field that could hold one.
+    if let Value::Instance(instance) = value {
+        let typed = instance.fields.typed();
+        if typed.is_some_and(|fields| !fields.layout().may_hold_queue()) {
+            return;
+        }
+    }
+    let mut queues = Vec::new();
+    collect_queue_values(value, &mut queues);
+    if queues.is_empty() {
+        return;
+    }
     let Some(task) = current_lightweight_task() else {
         return;
     };
-    let mut queues = Vec::new();
-    collect_queue_values(value, &mut queues);
     for queue in queues {
         queue.register_task_handle(&task);
     }
@@ -13624,16 +13851,24 @@ impl ChannelValue {
     }
 
     fn subscribe_reactor_recv(&self, subscription: &ReactorSubscription, ignore_closed: bool) {
-        lock_mutex(&self.inner.recv_reactor_subscribers)
+        let mut waits = lock_mutex(&self.inner.recv_reactor_subscribers);
+        waits
             .entry(subscription.identity())
             .or_insert_with(|| ReactorRecvSubscription {
                 target: subscription.clone(),
                 ignore_closed,
             });
+        self.inner.recv_waits.store(waits.len(), Ordering::SeqCst);
     }
 
     fn unsubscribe_reactor_recv(&self, subscription: &ReactorSubscription) {
-        lock_mutex(&self.inner.recv_reactor_subscribers).remove(&subscription.identity());
+        // A wake takes its waits out of the map, so a woken wait finds none.
+        if self.inner.recv_waits.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        let mut waits = lock_mutex(&self.inner.recv_reactor_subscribers);
+        waits.remove(&subscription.identity());
+        self.inner.recv_waits.store(waits.len(), Ordering::SeqCst);
     }
 
     fn subscribe_reactor_send(&self, subscription: &ReactorSubscription) {
@@ -13645,7 +13880,14 @@ impl ChannelValue {
     }
 
     fn wake_reactor_receivers_for_value(&self) {
-        let targets = std::mem::take(&mut *lock_mutex(&self.inner.recv_reactor_subscribers));
+        if self.inner.recv_waits.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        let targets = {
+            let mut waits = lock_mutex(&self.inner.recv_reactor_subscribers);
+            self.inner.recv_waits.store(0, Ordering::SeqCst);
+            std::mem::take(&mut *waits)
+        };
         let mut targets: Vec<_> = targets.into_values().collect();
         targets.sort_unstable_by_key(|target| target.target.identity());
         for target in targets {
@@ -13665,6 +13907,9 @@ impl ChannelValue {
                     false
                 }
             });
+            self.inner
+                .recv_waits
+                .store(subscribers.len(), Ordering::SeqCst);
             targets
         };
         let mut targets = targets;
@@ -13719,50 +13964,130 @@ impl ChannelValue {
     fn all_registered_producer_tasks_completed(&self) -> bool {
         self.registered_producer_tasks()
             .iter()
-            .all(|task| task.completed_result().is_some())
+            .all(TaskValue::is_completed)
+    }
+
+    /// A receive that finds a value now, and whether the caller then yields
+    /// to the other tasks. `None` leaves the whole receive to the caller: no
+    /// value was there, or the queue is closed.
+    pub fn receive_now(&self) -> Option<(Value, bool)> {
+        self.take_now(QueueItems::pop_front)
+    }
+
+    /// [`Self::receive_now`] for an item of `layout`: the item's words, when
+    /// the queue keeps them, are written at `dst`, and `None` is returned in
+    /// place of its value.
+    ///
+    /// # Safety
+    ///
+    /// `dst` is valid for writes of `layout.stride_words()` words.
+    pub unsafe fn receive_plain_now(
+        &self,
+        layout: &'static PlainLayout,
+        dst: *mut u64,
+    ) -> Option<(Option<Value>, bool)> {
+        // SAFETY: the caller's contract.
+        self.take_now(|items| match unsafe { items.pop_plain(layout, dst) } {
+            PoppedPlain::Empty => None,
+            PoppedPlain::Written => Some(None),
+            PoppedPlain::Value(value) => Some(Some(value)),
+        })
+    }
+
+    fn take_now<T: ReceivedItem>(
+        &self,
+        take: impl FnOnce(&mut QueueItems) -> Option<T>,
+    ) -> Option<(T, bool)> {
+        if !self.may_receive() {
+            return None;
+        }
+        match self.try_take(take) {
+            Taken::Item(item) => {
+                let yields = self.inner.fill.load(Ordering::Acquire) & !CHANNEL_CLOSED != 0
+                    && receive_yield_is_due(self);
+                Some((item, yields))
+            }
+            Taken::Closed | Taken::Empty => None,
+        }
     }
 
     pub fn try_recv(&self) -> TryRecvResult {
+        match self.try_take(QueueItems::pop_front) {
+            Taken::Item(value) => TryRecvResult::Value(value),
+            Taken::Closed => TryRecvResult::Closed,
+            Taken::Empty => TryRecvResult::Empty,
+        }
+    }
+
+    fn try_take<T: ReceivedItem>(
+        &self,
+        take: impl FnOnce(&mut QueueItems) -> Option<T>,
+    ) -> Taken<T> {
         self.register_current_receiver();
         let mut state = lock_mutex(&self.inner.state);
         let was_full = state
             .capacity
             .is_some_and(|capacity| state.queue.len() >= capacity);
-        if let Some(value) = state.queue.pop_front() {
+        if let Some(item) = take(&mut state.queue) {
+            self.note_fill(&state);
             drop(state);
-            register_current_task_queue_handles(&value);
+            if let Some(value) = item.value() {
+                register_current_task_queue_handles(value);
+            }
             if was_full {
                 wake_reactor_subscribers(&self.inner.send_reactor_subscribers);
             }
             notify_runtime_scheduler_if_started();
-            return TryRecvResult::Value(value);
+            return Taken::Item(item);
         }
         if state.closed {
-            return TryRecvResult::Closed;
+            return Taken::Closed;
         }
-        TryRecvResult::Empty
+        Taken::Empty
     }
 
     pub fn try_send(&self, value: Value) -> TrySendResult {
+        match self.try_put(value, QueueItems::push_back) {
+            Put::Sent => TrySendResult::Sent,
+            Put::Closed(value) => TrySendResult::Closed(value),
+            Put::Full(value) => TrySendResult::Full(value),
+        }
+    }
+
+    /// Sends the item of `layout` whose words are at `src`, unless the queue
+    /// is full, which returns false. A closed queue drops the item.
+    ///
+    /// # Safety
+    ///
+    /// `src` is aligned for `u64` and holds `layout.stride_words()`
+    /// initialized words that encode a value of `layout`.
+    pub unsafe fn send_plain_now(&self, layout: &'static PlainLayout, src: *const u64) -> bool {
+        // SAFETY: the caller's contract.
+        let put = self.try_put((), |items, ()| unsafe { items.push_plain(layout, src) });
+        !matches!(put, Put::Full(()))
+    }
+
+    fn try_put<T>(&self, item: T, put: impl FnOnce(&mut QueueItems, T)) -> Put<T> {
         self.register_current_sender();
         let mut state = lock_mutex(&self.inner.state);
         if state.closed {
-            return TrySendResult::Closed(value);
+            return Put::Closed(item);
         }
         if state
             .capacity
             .is_some_and(|capacity| state.queue.len() >= capacity)
         {
-            return TrySendResult::Full(value);
+            return Put::Full(item);
         }
         let was_empty = state.queue.is_empty();
-        state.queue.push_back(value);
+        put(&mut state.queue, item);
+        self.note_fill(&state);
         drop(state);
         if was_empty {
             self.wake_reactor_receivers_for_value();
         }
         notify_runtime_scheduler_if_started();
-        TrySendResult::Sent
+        Put::Sent
     }
 
     pub fn send(&self, value: Value) -> std::result::Result<(), Value> {
@@ -13877,7 +14202,6 @@ impl ChannelValue {
                 TryRecvResult::Closed => return RecvValueResult::Closed,
                 TryRecvResult::Empty => {}
             }
-
             match wait_for_runtime_scheduler(
                 vec![self.clone()],
                 false,
@@ -13896,6 +14220,7 @@ impl ChannelValue {
     pub fn close(&self) {
         let mut state = lock_mutex(&self.inner.state);
         state.closed = true;
+        self.note_fill(&state);
         drop(state);
         self.wake_closed_reactor_receivers();
         wake_reactor_subscribers(&self.inner.send_reactor_subscribers);
@@ -19248,7 +19573,7 @@ impl TaskGroupValue {
 
     pub fn all_registered_tasks_completed(&self) -> bool {
         let tasks = lock_mutex(&self.inner.tasks);
-        tasks.iter().all(|task| task.completed_result().is_some())
+        tasks.iter().all(TaskValue::is_completed)
     }
 
     pub fn clear_completion_wake_if_tasks_still_running(&self) {
@@ -19284,9 +19609,7 @@ fn reachable_channel_candidate(
 ) -> bool {
     tasks.into_iter().any(|task| {
         let identity = Arc::as_ptr(&task.inner) as usize;
-        seen.insert(identity)
-            && task.completed_result().is_none()
-            && task.can_make_reachable_progress(search)
+        seen.insert(identity) && !task.is_completed() && task.can_make_reachable_progress(search)
     })
 }
 
@@ -19378,18 +19701,21 @@ impl TaskValue {
     }
 
     pub fn runtime_type_name(&self) -> Option<String> {
-        lock_mutex(&self.inner.runtime_type_name).clone()
+        self.inner.runtime_type_name.get()
     }
 
-    pub fn set_runtime_type_name(&self, runtime_type_name: String) {
-        *lock_mutex(&self.inner.runtime_type_name) = Some(runtime_type_name);
+    pub fn set_runtime_type_name(&self, runtime_type_name: &RuntimeName) {
+        self.inner.runtime_type_name.set(runtime_type_name);
+    }
+
+    /// Whether the last name set was `name` itself. Takes no lock.
+    pub(crate) fn is_named(&self, name: &RuntimeName) -> bool {
+        self.inner.runtime_type_name.is(name)
     }
 
     fn register_group_failure_wake_flag(&self, flag: Arc<RuntimeWakeSignal>) {
         let mut flags = lock_mutex(&self.inner.group_failure_wake_flags);
-        if !flags.iter().any(|existing| Arc::ptr_eq(existing, &flag)) {
-            flags.push(flag.clone());
-        }
+        flags.add(&flag);
         drop(flags);
         if self.unobserved_error().is_some() {
             flag.store(true, Ordering::SeqCst);
@@ -19399,11 +19725,9 @@ impl TaskValue {
 
     fn register_group_completion_wake_flag(&self, flag: Arc<RuntimeWakeSignal>) {
         let mut flags = lock_mutex(&self.inner.group_completion_wake_flags);
-        if !flags.iter().any(|existing| Arc::ptr_eq(existing, &flag)) {
-            flags.push(flag.clone());
-        }
+        flags.add(&flag);
         drop(flags);
-        if self.completed_result().is_some() {
+        if self.is_completed() {
             flag.store(true, Ordering::SeqCst);
             notify_runtime_scheduler_if_started();
         }
@@ -19475,9 +19799,9 @@ impl TaskValue {
             join_dependencies: Mutex::new(None),
             observed_failure: AtomicBool::new(false),
             completion_reactor_subscribers: Mutex::new(IdHashMap::default()),
-            group_failure_wake_flags: Mutex::new(Vec::new()),
-            group_completion_wake_flags: Mutex::new(Vec::new()),
-            runtime_type_name: Mutex::new(None),
+            group_failure_wake_flags: Mutex::new(GroupWakeFlags::default()),
+            group_completion_wake_flags: Mutex::new(GroupWakeFlags::default()),
+            runtime_type_name: HeldTypeName::default(),
         });
         let state = inner.clone();
         thread::spawn(move || {
@@ -19485,12 +19809,15 @@ impl TaskValue {
                 Ok(result) => TaskExecutionResult::Ready(result),
                 Err(_) => TaskExecutionResult::Ready(Err(Diagnostic::new("spawned task panicked"))),
             };
+            let failed = matches!(result, TaskExecutionResult::Ready(Err(_)));
             let mut task_state = lock_mutex(&state.handle);
-            *task_state = TaskHandle::Completed(result.clone());
+            *task_state = TaskHandle::Completed(result);
             state.completed.store(true, Ordering::SeqCst);
             drop(task_state);
             wake_reactor_subscribers(&state.completion_reactor_subscribers);
-            notify_group_failure_wake_flags(&state, &result);
+            if failed {
+                notify_group_failure_wake_flags(&state);
+            }
             notify_group_completion_wake_flags(&state);
             notify_runtime_scheduler_if_started();
         });
@@ -19502,13 +19829,28 @@ impl TaskValue {
         timeout: Option<StdDuration>,
         cancellation: Option<&CancellationContext>,
     ) -> io::Result<TaskWaitStatus> {
+        Ok(match self.wait_until_completed(timeout, cancellation)? {
+            RuntimeSchedulerWakeReason::TimedOut => TaskWaitStatus::TimedOut,
+            RuntimeSchedulerWakeReason::Cancelled => TaskWaitStatus::Cancelled,
+            RuntimeSchedulerWakeReason::Ready => match self.completed_result() {
+                Some(TaskExecutionResult::Ready(result)) => TaskWaitStatus::Ready(result),
+                Some(TaskExecutionResult::Cancelled) => TaskWaitStatus::Cancelled,
+                None => unreachable!("a completed task keeps its result"),
+            },
+        })
+    }
+
+    /// Waits for the task to end and leaves its result where it is.
+    /// `Ready` says that it has ended, also when it was cancelled.
+    pub(crate) fn wait_until_completed(
+        &self,
+        timeout: Option<StdDuration>,
+        cancellation: Option<&CancellationContext>,
+    ) -> io::Result<RuntimeSchedulerWakeReason> {
         let deadline = deadline_from_timeout_labeled(timeout, "task result timeout")?;
         loop {
-            if let Some(result) = self.completed_result() {
-                return Ok(match result {
-                    TaskExecutionResult::Ready(result) => TaskWaitStatus::Ready(result),
-                    TaskExecutionResult::Cancelled => TaskWaitStatus::Cancelled,
-                });
+            if self.is_completed() {
+                return Ok(RuntimeSchedulerWakeReason::Ready);
             }
 
             match wait_for_runtime_scheduler(
@@ -19520,8 +19862,7 @@ impl TaskValue {
                 cancellation,
             ) {
                 RuntimeSchedulerWakeReason::Ready => {}
-                RuntimeSchedulerWakeReason::TimedOut => return Ok(TaskWaitStatus::TimedOut),
-                RuntimeSchedulerWakeReason::Cancelled => return Ok(TaskWaitStatus::Cancelled),
+                reason => return Ok(reason),
             }
         }
     }
@@ -19533,9 +19874,9 @@ impl TaskValue {
     ) -> io::Result<TaskWaitStatus> {
         let status = self.wait_result_with_cancellation(timeout, cancellation)?;
         if let TaskWaitStatus::Ready(result) = &status {
-            self.observe_result(&TaskExecutionResult::Ready(result.clone()));
-            if let Ok(value) = result {
-                register_current_task_queue_handles(value);
+            match result {
+                Ok(value) => register_current_task_queue_handles(value),
+                Err(_) => self.inner.observed_failure.store(true, Ordering::SeqCst),
             }
         }
         Ok(status)
@@ -19545,14 +19886,17 @@ impl TaskValue {
         if self.inner.observed_failure.load(Ordering::SeqCst) {
             return None;
         }
-        match self.completed_result() {
-            Some(TaskExecutionResult::Ready(Err(error))) => Some(error),
+        if !self.is_completed() {
+            return None;
+        }
+        match &*lock_mutex(&self.inner.handle) {
+            TaskHandle::Completed(TaskExecutionResult::Ready(Err(error))) => Some(error.clone()),
             _ => None,
         }
     }
 
     pub fn waits_without_deadline(&self) -> bool {
-        if self.completed_result().is_some() || !self.inner.lightweight {
+        if self.is_completed() || !self.inner.lightweight {
             return false;
         }
         self.inner.waits_without_deadline.load(Ordering::SeqCst)
@@ -19574,7 +19918,7 @@ impl TaskValue {
     }
 
     fn can_make_reachable_progress(&self, search: &mut TaskReachabilitySearch) -> bool {
-        if self.completed_result().is_some() {
+        if self.is_completed() {
             return true;
         }
 
@@ -19868,7 +20212,7 @@ pub fn recv_for_registered_producers_iteration(
         let running_producers = channel
             .registered_producer_tasks()
             .into_iter()
-            .filter(|task| task.completed_result().is_none())
+            .filter(|task| !task.is_completed())
             .collect::<Vec<_>>();
         if running_producers.is_empty() {
             // A producer can send its last item and finish between the
@@ -19927,20 +20271,22 @@ pub fn task_group_cleanup_should_cancel(
     tasks: &[TaskValue],
     cancellation: &CancellationContext,
 ) -> bool {
+    if tasks.iter().all(TaskValue::is_completed) {
+        return false;
+    }
     let _join_reachability = TaskGroupJoinReachabilityGuard::enter(tasks);
     loop {
         let mut saw_incomplete_task = false;
         for task in tasks {
-            match task.wait_result_with_cancellation(
-                Some(TASK_GROUP_CLEANUP_PROBE_TIMEOUT),
-                Some(cancellation),
-            ) {
-                Ok(TaskWaitStatus::Ready(_) | TaskWaitStatus::Cancelled) => {}
-                Ok(TaskWaitStatus::TimedOut) => {
+            match task
+                .wait_until_completed(Some(TASK_GROUP_CLEANUP_PROBE_TIMEOUT), Some(cancellation))
+            {
+                Ok(RuntimeSchedulerWakeReason::Ready | RuntimeSchedulerWakeReason::Cancelled) => {}
+                Ok(RuntimeSchedulerWakeReason::TimedOut) => {
                     if task.waits_without_deadline() && !task.unbounded_wait_has_reachable_waker() {
                         return true;
                     }
-                    if task.completed_result().is_none() {
+                    if !task.is_completed() {
                         saw_incomplete_task = true;
                     }
                 }

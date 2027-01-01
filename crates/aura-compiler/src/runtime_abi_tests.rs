@@ -231,6 +231,11 @@ fn every_runtime_op_calls_a_declared_helper_with_matching_arity() {
                     | RuntimeFn::TaskArgBufferDisarm
                     | RuntimeFn::ChannelSendDiscarded
                     | RuntimeFn::ChannelSendDiscardedInt64
+                    | RuntimeFn::ChannelSendDiscardedPlain
+                    | RuntimeFn::ChannelRecvItemPlain
+                    | RuntimeFn::ChannelRecvInTaskGroupItemPlain
+                    | RuntimeFn::ChannelRecvWithRegisteredProducersItemPlain
+                    | RuntimeFn::StartNamedTaskCall
                     | RuntimeFn::ChannelRecvItem
                     | RuntimeFn::ChannelRecvInTaskGroupItem
                     | RuntimeFn::ChannelRecvWithRegisteredProducersItem
