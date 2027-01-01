@@ -45,6 +45,15 @@ in this file.
   whose body writes the list its `range` bound measures, an assignment to a
   nested element that reads the same list, a call that takes two fields of
   one element as `mut`, and literal arithmetic beside a `float32`.
+- A proved check now costs nothing in a release build. `aura build` leaves
+  out its whole condition, such as a `forall` over a list, an `old(...)` copy
+  or a recursive `spec def`. Before, only the stop on failure went.
+- `aura build` also leaves out a function's `requires`, and the class
+  invariant a method checks on entry, when every call of the function in the
+  program is proved to meet them. A function value, a task, a C caller or a
+  `@trusted` caller keeps them.
+- An `ensures` that reads only the length of an `old(...)` list, dict, set or
+  `str` keeps the length. It copied the whole value on each call before.
 - `examples/packages/inflate` unpacks gzip and zip files, and `aura verify
   --strict` proves that no input can crash it or make it read out of bounds.
   The proof does not cover correct output, which tests compare with zlib. See
