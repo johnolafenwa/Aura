@@ -598,3 +598,47 @@ fn a_counter_that_starts_at_its_step_takes_a_zero_entry_on_a_miss() {
         0
     );
 }
+
+/// A loan that is only written puts the new box into its slot. One that is
+/// also read whole, or only read, does not.
+#[test]
+fn a_loan_that_is_only_written_replaces_its_place() {
+    let module = lower_source_to_mir(
+        r#"
+enum Value:
+    Undefined
+    Text(value: str)
+
+class Binding:
+    name: str
+    current: Value
+
+class Frame:
+    bindings: list[Binding]
+
+def write(frames: mut list[Frame], frame: int64, slot: int64, value: own Value):
+    frames[frame].bindings[slot].current = value
+
+def name(frames: list[Frame], frame: int64, slot: int64) -> str:
+    view binding = frames[frame].bindings[slot]
+    return binding.name.clone()
+
+def main():
+    mut frames = [Frame(bindings=[Binding(name="a", current=Value.Undefined)])]
+    write(frames, 0, 0, Value.Text("b"))
+    print(name(frames, 0, 0))
+"#,
+    )
+    .expect("the source should lower");
+    let module = super::super::validated_for_emission(&module).expect("the module validates");
+    for (name, count) in [("write", 1), ("name", 0)] {
+        let function = module
+            .functions
+            .iter()
+            .find(|function| function.name == name)
+            .expect("the function should exist");
+        let (uses, _) = super::native_element_loans(function, |_| Vec::new(), |_| false, |_| false);
+        let replacing = uses.values().filter(|usage| usage.replaces).count();
+        assert_eq!(replacing, count, "{name}: {uses:?}");
+    }
+}

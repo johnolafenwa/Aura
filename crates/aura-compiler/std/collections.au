@@ -203,19 +203,28 @@ public class Heap[T: Ord[T]]:
         return a < b
 
     # Only the list representation sifts, so the count is the list's length.
+    # The way down follows the child that goes first at each level, whatever
+    # the value at `start` is, so it takes one comparison a level to find it.
+    # The value then belongs close to the end of that way, as a value taken
+    # from the end of the list does, and the search for its place climbs from
+    # there. The items above the place move up one level each.
     def sift_down(mut self, start: int64):
         requires 0 <= start
-        mut position = start
         count = self.items.len()
-        while position < count // 2:
-            invariant 0 <= position and count == len(self.items)
-            mut child = position * 2 + 1
+        mut place = start
+        while place < count // 2:
+            invariant start <= place and count == len(self.items)
+            mut child = place * 2 + 1
             if child + 1 < count and self.precedes(child + 1, child):
                 child += 1
-            if not self.precedes(child, position):
-                return
-            self.items.swap(position, child)
-            position = child
+            place = child
+        while place > start and not self.precedes(place, start):
+            invariant start <= place and (place < count or place == start) and count == len(self.items)
+            place = (place - 1) // 2
+        while place > start:
+            invariant start <= place and (place < count or place == start) and count == len(self.items)
+            self.items.swap(start, place)
+            place = (place - 1) // 2
 
     public def push(mut self, value: own T):
         ensures self.may_hold()
@@ -274,7 +283,9 @@ public class Heap[T: Ord[T]]:
         return result
 
 
-# A node holds at most eleven keys, like a B-tree of minimum degree six.
+# A node holds at most 31 keys, like a B-tree of minimum degree sixteen. A
+# search halves the keys of a node, and moving keys within a node costs
+# little, so wide nodes keep the tree low and its rebalancing rare.
 # Internal nodes have exactly one more child than key.
 class Node[K: Ord[K], V]:
     keys: list[K]
@@ -388,25 +399,32 @@ class Node[K: Ord[K], V]:
     def grow_root(mut self):
         ensures len(self.keys) > 0 and len(self.children) > 0
         mut child = Node[K, V]()
+        self.keys.reverse()
+        self.values.reverse()
+        self.children.reverse()
         while self.keys.len() > 0:
-            child.keys.append(self.keys.pop(0))
-            child.values.append(self.values.pop(0))
+            child.keys.append(self.keys.pop())
+            child.values.append(self.values.pop())
         while self.children.len() > 0:
-            child.children.append(self.children.pop(0))
+            child.children.append(self.children.pop())
         self.children.append(child)
         self.split(0)
 
-    @trusted("callers split only a full child (eleven keys and values, and none or twelve children), so the pops at 6 and the median pop are in range")
+    @trusted("callers split only a full child (31 keys and values, and none or 32 children), so each pop is in range")
     def split(mut self, index: int64):
         ensures len(self.keys) > 0 and len(self.children) > 1
         mut left = self.children.pop(index)
         mut right = Node[K, V]()
-        # Move the upper five entries without cloning keys or values.
-        for _ in range(5):
-            right.keys.append(left.keys.pop(6))
-            right.values.append(left.values.pop(6))
-        while left.children.len() > 6:
-            right.children.append(left.children.pop(6))
+        # Move the upper fifteen entries without cloning keys or values, the
+        # last one first.
+        for _ in range(15):
+            right.keys.append(left.keys.pop())
+            right.values.append(left.values.pop())
+        right.keys.reverse()
+        right.values.reverse()
+        while left.children.len() > 16:
+            right.children.append(left.children.pop())
+        right.children.reverse()
         self.keys.insert(index, left.keys.pop())
         self.values.insert(index, left.values.pop())
         self.children.insert(index, left)
@@ -423,7 +441,7 @@ class Node[K: Ord[K], V]:
             self.keys.insert(position, key)
             self.values.insert(position, value)
             return true
-        if self.children[position].keys.len() == 11:
+        if self.children[position].keys.len() == 31:
             self.split(position)
             position = self.lower_bound(key)
             if self.matches_at(position, key):
@@ -432,48 +450,44 @@ class Node[K: Ord[K], V]:
         view mut child = self.children[position]
         return child.insert(key, value)
 
-    # Bring a child that lost one key back to at least five entries.
-    @trusted("`index` names a child of an internal node, whose siblings hold at least five keys, so each index, pop and set is in range")
+    # Bring a child that lost one key back to at least fifteen entries.
+    @trusted("`index` names a child of an internal node, whose siblings hold at least fifteen keys, so each index, pop and set is in range")
     def rebalance(mut self, index: int64):
         ensures len(self.children) > 0
-        if self.children[index].keys.len() >= 5:
+        if self.children[index].keys.len() >= 15:
             return
-        mut child = self.children.pop(index)
-        if index > 0 and self.children[index - 1].keys.len() > 5:
-            view mut left = self.children[index - 1]
-            donated_key = left.keys.pop()
-            donated_value = left.values.pop()
-            if left.children.len() > 0:
-                child.children.insert(0, left.children.pop())
-            child.keys.insert(0, self.keys.set(index - 1, donated_key))
-            child.values.insert(0, self.values.set(index - 1, donated_value))
-            self.children.insert(index, child)
+        if index > 0 and self.children[index - 1].keys.len() > 15:
+            donated_key = self.children[index - 1].keys.pop()
+            donated_value = self.children[index - 1].values.pop()
+            self.children[index].keys.insert(0, self.keys.set(index - 1, donated_key))
+            self.children[index].values.insert(0, self.values.set(index - 1, donated_value))
+            if self.children[index].children.len() > 0:
+                moved = self.children[index - 1].children.pop()
+                self.children[index].children.insert(0, moved)
             return
-        if index < self.children.len() and self.children[index].keys.len() > 5:
-            view mut right = self.children[index]
-            donated_key = right.keys.pop(0)
-            donated_value = right.values.pop(0)
-            if right.children.len() > 0:
-                child.children.append(right.children.pop(0))
-            child.keys.append(self.keys.set(index, donated_key))
-            child.values.append(self.values.set(index, donated_value))
-            self.children.insert(index, child)
+        if index + 1 < self.children.len() and self.children[index + 1].keys.len() > 15:
+            donated_key = self.children[index + 1].keys.pop(0)
+            donated_value = self.children[index + 1].values.pop(0)
+            self.children[index].keys.append(self.keys.set(index, donated_key))
+            self.children[index].values.append(self.values.set(index, donated_value))
+            if self.children[index].children.len() > 0:
+                moved = self.children[index + 1].children.pop(0)
+                self.children[index].children.append(moved)
             return
+        # Join the child with a sibling, the right one of the two into the
+        # left one.
         mut at = index
         if index > 0:
             at -= 1
-        mut sibling = self.children.pop(at)
-        # Place the left node in child and the right node in sibling.
-        if index > 0:
-            old = child
-            child = sibling
-            sibling = old
-        child.keys.append(self.keys.pop(at))
-        child.values.append(self.values.pop(at))
-        child.keys.extend(sibling.keys)
-        child.values.extend(sibling.values)
-        child.children.extend(sibling.children)
-        self.children.insert(at, child)
+        mut sibling = self.children.pop(at + 1)
+        key = self.keys.pop(at)
+        value = self.values.pop(at)
+        view mut left = self.children[at]
+        left.keys.append(key)
+        left.values.append(value)
+        left.keys.extend(sibling.keys)
+        left.values.extend(sibling.values)
+        left.children.extend(sibling.children)
 
     def extract_from(mut self, position: int64) -> (K, V):
         requires 0 <= position and position < len(self.children)
@@ -585,7 +599,7 @@ public class SortedMap[K: Ord[K], V]:
             state = collections.__aura_map_put(self.store.pop(), key, value)
             self.store.append(state)
             return
-        if self.root.keys.len() == 11:
+        if self.root.keys.len() == 31:
             self.root.grow_root()
         if self.root.insert(key, value):
             self.count += 1

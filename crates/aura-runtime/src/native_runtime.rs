@@ -2193,6 +2193,7 @@ unsafe fn freeze_direct_value(ptr: *mut OpaqueValue) {
     if access == DirectListAccess::Boxes as u32
         || access == DirectListAccess::Callables as u32
         || access == FUNCTION_VIEW_ACCESS
+        || access == UNION_VIEW_ACCESS
         || access >= FIRST_CLASS_ACCESS
     {
         value
@@ -4140,6 +4141,10 @@ fn list_view_of(value: &Value) -> (u32, usize, usize, u32, usize) {
             0,
             0,
         ),
+        Value::Union(union) => match union.payload.word() {
+            Some(word) => (UNION_VIEW_ACCESS, word as usize, union.member_index, 0, 0),
+            None => EMPTY_VALUE_VIEW,
+        },
         _ => EMPTY_VALUE_VIEW,
     }
 }
@@ -4173,6 +4178,17 @@ const _: () =
 pub const TEXT_VIEW_ACCESS: u32 = 0xF3;
 const _: () =
     assert!(FUNCTION_VIEW_ACCESS < TEXT_VIEW_ACCESS && TEXT_VIEW_ACCESS < FIRST_PLAIN_ACCESS);
+
+/// The access code of a box that holds a union whose active member
+/// generated code reads as one word (see
+/// [`aura_direct_union_lend_word`]): a scalar, or a payload in a box the
+/// union keeps. The view's elements are that word and its length the
+/// member's index, so a read of a union in a list needs no call. Every
+/// write to a confined box refreshes its view, and sharing the box drops
+/// the code.
+pub const UNION_VIEW_ACCESS: u32 = 0xF4;
+const _: () =
+    assert!(TEXT_VIEW_ACCESS < UNION_VIEW_ACCESS && UNION_VIEW_ACCESS < FIRST_PLAIN_ACCESS);
 
 const _: () = assert!(
     JSON_TAPE_ACCESS > direct_array_access(DirectListAccess::ArrayFloat64, DIRECT_ARRAY_MAX_RANK)
@@ -4458,6 +4474,7 @@ impl DirectListLayout {
             i64::from(DirectListAccess::LIST_FORMS),
             i64::from(FUNCTION_VIEW_ACCESS),
             i64::from(TEXT_VIEW_ACCESS),
+            i64::from(UNION_VIEW_ACCESS),
             i64::from(DirectCallable::WORDS_OFFSET),
             i64::from(DirectCallable::ABI_KEY_OFFSET),
             i64::from(DirectCallable::RELEASED_OFFSET),
@@ -24182,7 +24199,8 @@ unsafe fn holds_typed_variant(boxed: *mut OpaqueValue) -> bool {
 /// Whether `boxed` holds a value a list keeps in a box of its own when it
 /// is appended: an instance kept in its class's layout, a variant kept in
 /// its enum's layout, or a list, dict or set, which generated code reads,
-/// lends, or changes in place through the box.
+/// lends, or changes in place through the box, or a union, whose member it
+/// reads from the box's view (see [`UNION_VIEW_ACCESS`]).
 ///
 /// # Safety
 ///
@@ -24196,7 +24214,7 @@ unsafe fn holds_element_box_value(boxed: *mut OpaqueValue) -> bool {
                 header.shared_lock().is_none()
                     && matches!(
                         &*header.value.get(),
-                        Value::Vec(_) | Value::Map(_) | Value::Set(_)
+                        Value::Vec(_) | Value::Map(_) | Value::Set(_) | Value::Union(_)
                     )
             })
     }

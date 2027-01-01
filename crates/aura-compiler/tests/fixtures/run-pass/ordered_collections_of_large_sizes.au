@@ -1,0 +1,210 @@
+# Ordered collections of a class with its own order, big enough that their
+# trees grow, split, borrow and join nodes, checked against plain lists.
+from collections import Heap, SortedMap, SortedSet
+
+
+class Ticket:
+    rank: int64
+    label: str
+
+
+impl Ord[Ticket] for Ticket:
+    def lt(self, other: Ticket) -> bool:
+        return self.rank < other.rank or self.rank == other.rank and self.label < other.label
+
+    def le(self, other: Ticket) -> bool:
+        return not other.lt(self)
+
+    def gt(self, other: Ticket) -> bool:
+        return other.lt(self)
+
+    def ge(self, other: Ticket) -> bool:
+        return not self.lt(other)
+
+
+copy class Spot:
+    row: int64
+    seat: int64
+
+
+impl Ord[Spot] for Spot:
+    def lt(self, other: Spot) -> bool:
+        return self.row < other.row or self.row == other.row and self.seat < other.seat
+
+    def le(self, other: Spot) -> bool:
+        return not other.lt(self)
+
+    def gt(self, other: Spot) -> bool:
+        return other.lt(self)
+
+    def ge(self, other: Spot) -> bool:
+        return not self.lt(other)
+
+
+# Orders by the first number only, so ties show in which order equal items
+# leave the queue.
+class Job:
+    due: int64
+    name: str
+
+
+impl Ord[Job] for Job:
+    def lt(self, other: Job) -> bool:
+        return self.due < other.due
+
+    def le(self, other: Job) -> bool:
+        return self.due <= other.due
+
+    def gt(self, other: Job) -> bool:
+        return self.due > other.due
+
+    def ge(self, other: Job) -> bool:
+        return self.due >= other.due
+
+
+def step(seed: int64) -> int64:
+    return seed * 48271 % 2147483647
+
+
+@trusted("the checks compare the tree with a list as the program runs")
+def spots(count: int64, rounds: int64):
+    mut tree = SortedMap[Spot, str]()
+    mut held = [""] * count
+    mut seed = 11
+    mut size = 0
+    for turn in range(count * rounds):
+        seed = step(seed)
+        number = seed % count
+        key = Spot(row=number // 7, seat=number % 7)
+        # Mostly add at first and mostly remove at the end.
+        if seed // 1000 % rounds >= turn // count:
+            if held[number] == "":
+                size += 1
+            held[number] = f"v{turn}"
+            tree.set(key, f"v{turn}")
+        else:
+            match own tree.remove(key):
+                case Lookup.Found(value):
+                    assert value == held[number]
+                    held[number] = ""
+                    size -= 1
+                case Lookup.Missing:
+                    assert held[number] == ""
+        assert tree.len() == size
+        if turn % 57 == 0:
+            mut expected: list[str] = []
+            for value in held:
+                if value != "":
+                    expected.append(value.clone())
+            mut found: list[str] = []
+            for _, value in own tree.range(Spot(row=-1, seat=0), Spot(row=count, seat=0)):
+                found.append(value)
+            assert found == expected
+    print(f"spots {count} left {tree.len()}")
+
+
+@trusted("the checks compare the tree with a list as the program runs")
+def tickets(count: int64):
+    mut queue = SortedSet[Ticket]()
+    mut held = [false] * count
+    mut seed = 5
+    for _ in range(count * 5):
+        seed = step(seed)
+        number = seed % count
+        key = Ticket(rank=number // 4, label=f"t{number % 4}")
+        if held[number]:
+            assert queue.contains(key)
+            assert queue.remove(key)
+        else:
+            assert not queue.remove(key)
+            queue.add(key)
+        was = held[number]
+        held[number] = not was
+    mut left = 0
+    for flag in held:
+        if flag:
+            left += 1
+    assert queue.len() == left
+    mut previous = ""
+    mut total = 0
+    for ticket in queue:
+        name = f"{ticket.rank + 1000}{ticket.label}"
+        assert previous < name
+        previous = name
+        total += 1
+    assert total == left
+    match queue_after(count):
+        case Lookup.Found(ticket):
+            print(f"after the middle comes {ticket.rank} {ticket.label}")
+        case Lookup.Missing:
+            print("nothing after the middle")
+    print(f"tickets {count} left {left}")
+
+
+def queue_after(count: int64) -> Lookup[Ticket]:
+    mut queue = SortedSet[Ticket]()
+    for number in range(0, count, 3):
+        queue.add(Ticket(rank=number, label="even"))
+    return queue.ceiling(Ticket(rank=count // 2, label="a"))
+
+
+def jobs():
+    mut queue = Heap[Job]()
+    mut seed = 3
+    for number in range(40):
+        seed = step(seed)
+        queue.push(Job(due=seed % 6, name=f"j{number}"))
+    mut order: list[str] = []
+    for _ in range(25):
+        job = queue.pop()
+        order.append(f"{job.due}{job.name}")
+    for number in range(10):
+        queue.push(Job(due=number % 3, name=f"k{number}"))
+    while queue.len() > 0:
+        job = queue.pop()
+        order.append(f"{job.due}{job.name}")
+    print(" ".join(order))
+    mut listed: list[Job] = []
+    for number in range(30):
+        seed = step(seed)
+        listed.append(Job(due=seed % 5, name=f"l{number}"))
+    mut made = Heap.from_list(listed)
+    order.clear()
+    while made.len() > 0:
+        job = made.pop()
+        order.append(f"{job.due}{job.name}")
+    print(" ".join(order))
+    mut largest = Heap[Job].max()
+    for number in range(20):
+        seed = step(seed)
+        largest.push(Job(due=seed % 7, name=f"m{number}"))
+    order.clear()
+    for job in largest.into_sorted():
+        order.append(f"{job.due}{job.name}")
+    print(" ".join(order))
+
+
+# Keys that come in order leave half-filled nodes behind, so a few hundred of
+# them make a tree of three levels, whose nodes then join again.
+@trusted("the checks compare the tree with a count as the program runs")
+def levels(count: int64):
+    mut tree = SortedSet[Spot]()
+    for number in range(count):
+        tree.add(Spot(row=number, seat=0))
+    mut expected = 0
+    for spot in tree.range(Spot(row=-1, seat=0), Spot(row=count, seat=0)):
+        assert spot.row == expected
+        expected += 1
+    assert expected == count
+    for number in range(count):
+        row = number * 7 % count
+        assert tree.remove(Spot(row=row, seat=0))
+        assert tree.len() == count - 1 - number
+    print(f"levels {count} left {tree.len()}")
+
+
+def main():
+    spots(40, 6)
+    levels(565)
+    tickets(60)
+    jobs()

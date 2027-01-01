@@ -21259,31 +21259,110 @@ def main():
     print(countdown(3))
 "#;
 
-/// A function whose every way only copies, compares, releases, and reads
-/// variants needs no record of its caller; one that may trap, calls, takes
-/// a `mut` parameter, recurses, or reads a payload that is no scalar or
-/// `str` does.
+/// A function whose every way only copies, compares, releases, reads
+/// variants and fields, and calls such functions needs no record of its
+/// caller; one that may trap, takes a `mut` parameter, recurses, or reads a
+/// payload that is no scalar or `str` does.
 #[test]
 fn frame_free_callees_read_variants_and_compare_only() {
     let mir = lower_source_to_mir(FRAME_FREE_SOURCE).expect("the source should lower");
     let recursive = crate::mir::recursion::recursive_functions(&mir);
     let free = super::frame_free_callees(&mir, &recursive);
-    for name in ["same", "is_int"] {
+    for name in ["same", "is_int", "boxed", "calls"] {
         assert!(free.contains(name), "{name}: {free:?}");
     }
     for name in [
         "scaled",
         "halved",
         "before",
-        "boxed",
         "named",
         "inner",
-        "calls",
         "bump",
         "countdown",
         "main",
     ] {
         assert!(!free.contains(name), "{name}");
+    }
+}
+
+/// The methods of a hand-written order, which compare fields of two objects
+/// and may call each other, need no record of their callers. One that may
+/// trap or changes its object does. The heap's own test of two items, a few
+/// such reads behind its contracts, joins the loop that calls it.
+#[test]
+fn methods_that_compare_fields_are_frame_free() {
+    let mir = lower_source_to_mir(
+        r#"
+from collections import Heap
+
+class Event:
+    time: int64
+    kind: str
+    seen: int64
+
+    def after(self, other: Event) -> bool:
+        return self.time > other.time
+
+    def same(self, other: Event) -> bool:
+        return self.kind == other.kind
+
+    def scaled(self, other: Event) -> bool:
+        return self.time * 2 > other.time
+
+    def noted(mut self, other: Event) -> bool:
+        self.seen = other.seen
+        return true
+
+impl Ord[Event] for Event:
+    def lt(self, other: Event) -> bool:
+        return self.time < other.time
+
+    def le(self, other: Event) -> bool:
+        return not other.lt(self)
+
+    def gt(self, other: Event) -> bool:
+        return other.lt(self)
+
+    def ge(self, other: Event) -> bool:
+        return not self.lt(other)
+
+def main():
+    mut queue = Heap[Event]()
+    mut event = Event(time=1, kind="a", seen=0)
+    other = Event(time=2, kind="b", seen=0)
+    print(event.after(other) or event.same(other) or event.scaled(other) or event.noted(other))
+    queue.push(event)
+    print(queue.pop().time)
+"#,
+    )
+    .expect("the source should lower");
+    let recursive = crate::mir::recursion::recursive_functions(&mir);
+    let free = super::frame_free_callees(&mir, &recursive);
+    for name in ["Event.after", "Event.same"] {
+        assert!(free.contains(name), "{name}: {free:?}");
+    }
+    for method in ["lt", "le", "gt", "ge"] {
+        let name = format!("Ord[Event] for Event.{method}");
+        assert!(free.contains(&name), "{name}: {free:?}");
+    }
+    for name in ["Event.scaled", "Event.noted", "main"] {
+        assert!(!free.contains(name), "{name}");
+    }
+    let reads = |name: &str| {
+        let function = mir
+            .functions
+            .iter()
+            .find(|function| function.name == name)
+            .expect("the function should exist");
+        super::inline_contract_reader(function, &free)
+    };
+    assert!(reads("collections::Heap.precedes[Event]"));
+    for name in [
+        "collections::Heap.sift_down[Event]",
+        "Event.after",
+        "Event.noted",
+    ] {
+        assert!(!reads(name), "{name}");
     }
 }
 

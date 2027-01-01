@@ -209,3 +209,66 @@ fn a_lent_union_gives_text_a_box_and_refuses_a_wide_integer() {
         aura_direct_release_value(wide);
     }
 }
+
+/// The box of a union shows its member and that member's word to generated
+/// code, follows every change, and shows nothing once it is shared or
+/// frozen.
+#[test]
+fn the_box_of_a_union_shows_the_word_of_its_member() {
+    use crate::native_runtime::{freeze_direct_value, value_mut, UNION_VIEW_ACCESS};
+    let view = |boxed: *mut OpaqueValue| {
+        // SAFETY: the box is live and confined to this thread.
+        let header = unsafe { &*boxed };
+        (header.list_access.load(Ordering::Relaxed) == UNION_VIEW_ACCESS)
+            .then(|| (header.list_len.get(), header.list_elements.get() as i64))
+    };
+    let change = |boxed: *mut OpaqueValue, payload: Value| unsafe {
+        value_mut(boxed, |value| {
+            let Value::Union(union) = value else {
+                panic!("a union");
+            };
+            union.payload = UnionPayload::Plain(payload);
+        });
+    };
+    let mut word = 0i64;
+    let union = held(int(-5));
+    assert_eq!(view(union), Some((0, -5)));
+    change(union, Value::Float(2.5));
+    assert_eq!(view(union), Some((0, 2.5f64.to_bits() as i64)));
+    // A text that lies in the union itself is shown from its first read on.
+    change(union, Value::string("text"));
+    assert_eq!(view(union), None);
+    unsafe {
+        assert_eq!(aura_direct_union_lend_word(union, &mut word), 0);
+        assert_eq!(view(union), Some((0, word)));
+        assert_eq!(value_ref(word as *mut OpaqueValue), Value::string("text"));
+        change(union, pair(4));
+        assert_eq!(view(union), None, "the old payload's box is gone");
+        share_direct_value(union);
+        assert_eq!(view(union), None);
+        aura_direct_release_value(union);
+
+        let frozen = held(int(3));
+        freeze_direct_value(frozen);
+        assert_eq!(view(frozen), None);
+    }
+}
+
+/// A union appended to a list stays in its box, which the list lends.
+#[test]
+fn a_list_keeps_an_appended_union_in_its_box() {
+    use crate::native_runtime::{
+        aura_direct_vec_empty, aura_direct_vec_lend, aura_direct_vec_push_in_place,
+    };
+    let list = aura_direct_vec_empty();
+    let first = held(int(1));
+    let second = held(pair(2));
+    aura_direct_vec_push_in_place(list, first);
+    aura_direct_vec_push_in_place(list, second);
+    for (index, boxed) in [(0, first), (1, second), (-1, second)] {
+        let lent = aura_direct_vec_lend(list, index, 0, 0);
+        assert_eq!(lent, boxed.wrapping_byte_add(1), "{index}");
+    }
+    // SAFETY: this thread owns the list's one reference.
+    unsafe { aura_direct_release_value(list) };
+}

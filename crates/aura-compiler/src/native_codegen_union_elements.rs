@@ -178,21 +178,54 @@ impl FunctionCompiler<'_> {
         }
         self.builder.brif(flag, lent_block, &[], own_block, &[]);
 
+        // The view of the list's box for the union gives the member and its
+        // word. A union with no view, such as one a thread shares, takes a
+        // call, which answers -1 when the payload has to be copied.
         self.builder.switch_to_block(lent_block);
         self.builder.seal_block(lent_block);
+        let layout = aura_runtime::native_runtime::direct_list_layout();
+        let flags = MemFlags::trusted();
+        let call_block = self.builder.create_block();
+        self.builder.set_cold_block(call_block);
+        let view_block = self.builder.create_block();
+        let found_block = self.builder.create_block();
+        self.builder.append_block_param(found_block, types::I64);
+        self.builder.append_block_param(found_block, types::I64);
+        let access = self.builder.uload32(flags, boxed, layout.access_offset);
+        let viewed = self.builder.icmp_imm(
+            IntCC::Equal,
+            access,
+            i64::from(aura_runtime::native_runtime::UNION_VIEW_ACCESS),
+        );
+        self.builder.brif(viewed, view_block, &[], call_block, &[]);
+        self.builder.switch_to_block(view_block);
+        self.builder.seal_block(view_block);
+        let tag = self
+            .builder
+            .load(types::I64, flags, boxed, layout.len_offset);
+        let word = self
+            .builder
+            .load(types::I64, flags, boxed, layout.elements_offset);
+        self.builder.jump(found_block, &[tag, word]);
+
+        self.builder.switch_to_block(call_block);
+        self.builder.seal_block(call_block);
         let slot = self.builder.create_sized_stack_slot(8, 3);
         let slot = self.builder.stack_addr(types::I64, slot, 0);
         let tag = self
             .builder
             .call(self.runtime[RuntimeFn::UnionLendWord], &[boxed, slot])
             .results[0];
-        let flags = MemFlags::trusted();
         let word = self.builder.load(types::I64, flags, slot, 0);
         let missed = self.builder.icmp_imm(IntCC::SignedLessThan, tag, 0);
-        let found_block = self.builder.create_block();
-        self.builder.brif(missed, copy_block, &[], found_block, &[]);
+        self.builder
+            .brif(missed, copy_block, &[], found_block, &[tag, word]);
         self.builder.switch_to_block(found_block);
         self.builder.seal_block(found_block);
+        let (tag, word) = {
+            let found = self.builder.block_params(found_block);
+            (found[0], found[1])
+        };
         let one = self.builder.iconst(types::I64, 1);
         for (index, member) in union.members.iter().enumerate() {
             // A record is copied out of the box, and its words need no owner.

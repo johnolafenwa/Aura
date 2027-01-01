@@ -315,3 +315,43 @@ fn an_object_in_an_optional_is_lent_to_what_changes_it() {
         assert!(lent.iter().all(|place| place.starts_with("mut ")), "{body}: {lent:?}");
     }
 }
+
+/// A call that changes objects in fields of `self` gets them where they lie,
+/// also when another argument's release follows it.
+#[test]
+fn objects_in_fields_are_lent_to_a_function_that_changes_them() {
+    let source = "\
+class Env:
+    values: list[int64]
+    count: int64
+
+class Machine:
+    env: Env
+    store: Env
+
+    def step(mut self, turn: int64):
+        write(self.env, self.store, f\"n{turn}\")
+
+def write(env: mut Env, store: mut Env, text: str):
+    env.count += text.len()
+    store.values.append(env.count)
+
+def main():
+    print(1)
+";
+    let places = emitted(source, "Machine.step")
+        .iter()
+        .filter_map(|instruction| match instruction {
+            Instruction::Lend { place, temp, .. } => {
+                Some((place.clone(), temp.starts_with("%inline")))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    for field in ["self.env", "self.store"] {
+        assert!(
+            places.contains(&(field.to_string(), true)),
+            "{field}: {places:?}"
+        );
+    }
+}

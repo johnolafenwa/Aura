@@ -4791,7 +4791,7 @@ fn mir_tuple_construct_project_and_take_preserve_ownership_boundaries() {
     );
 
     let repeated = env
-        .take_tuple_element("tuple", 0)
+        .take_tuple_element("tuple", 0, &Type::named("str"))
         .expect_err("a tuple slot cannot be moved twice");
     assert!(repeated.message.contains("has already been moved"));
 }
@@ -4818,11 +4818,11 @@ fn mir_tuple_operations_reject_invalid_shape_and_places() {
         .expect_err("tuple projection must reject non-tuples");
     assert!(non_tuple_projection.message.contains("non-tuple MIR place"));
     let non_tuple = env
-        .take_tuple_element("flag", 0)
+        .take_tuple_element("flag", 0, &Type::named("str"))
         .expect_err("tuple take must reject non-tuples");
     assert!(non_tuple.message.contains("non-tuple MIR place"));
     let missing = env
-        .take_tuple_element("missing", 0)
+        .take_tuple_element("missing", 0, &Type::named("str"))
         .expect_err("tuple take must diagnose unknown MIR places");
     assert!(missing.message.contains("unknown MIR place `missing`"));
 
@@ -4835,7 +4835,7 @@ fn mir_tuple_operations_reject_invalid_shape_and_places() {
         }),
     );
     let out_of_bounds = env
-        .take_tuple_element("empty", 0)
+        .take_tuple_element("empty", 0, &Type::named("str"))
         .expect_err("tuple take must enforce bounds");
     assert!(out_of_bounds.message.contains("no element at index 0"));
     let projection_out_of_bounds = env

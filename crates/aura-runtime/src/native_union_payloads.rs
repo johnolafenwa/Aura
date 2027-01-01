@@ -73,6 +73,26 @@ impl UnionPayload {
         }
     }
 
+    /// The payload as an inline union holds it, when it takes one word: a
+    /// scalar's bits, or the box the union keeps.
+    #[inline]
+    pub(super) fn word(&self) -> Option<i64> {
+        Some(match self {
+            Self::Boxed(boxed) => boxed.0.as_ptr() as i64,
+            Self::Plain(Value::Unit) => 0,
+            Self::Plain(Value::Bool(flag)) => i64::from(*flag),
+            Self::Plain(Value::Float(float)) => float.to_bits() as i64,
+            // A `uint64` travels as its bits. A wider integer lies in a box.
+            Self::Plain(Value::Int(integer)) => {
+                let whole = integer.as_i128()?;
+                i64::try_from(whole)
+                    .ok()
+                    .or_else(|| u64::try_from(whole).ok().map(|word| word as i64))?
+            }
+            Self::Plain(_) => return None,
+        })
+    }
+
     /// The payload, moved out.
     pub fn into_value(self) -> Value {
         match self {
@@ -342,19 +362,9 @@ pub unsafe extern "C-unwind" fn aura_direct_union_lend_word(
         return -1;
     };
     let member = union.member_index;
-    let word = match &union.payload {
-        UnionPayload::Boxed(boxed) => boxed.0.as_ptr() as i64,
-        UnionPayload::Plain(Value::Unit) => 0,
-        UnionPayload::Plain(Value::Bool(flag)) => i64::from(*flag),
-        UnionPayload::Plain(Value::Float(float)) => float.to_bits() as i64,
-        // A `uint64` travels as its bits. A wider integer lies in a box.
-        UnionPayload::Plain(Value::Int(integer)) => match integer.as_i128() {
-            Some(whole) if i64::try_from(whole).is_ok() || u64::try_from(whole).is_ok() => {
-                whole as i64
-            }
-            _ => return -1,
-        },
-        UnionPayload::Plain(_) => {
+    let word = match union.payload.word() {
+        Some(word) => word,
+        None => {
             // SAFETY: the caller's contract.
             let boxed = unsafe { aura_direct_union_payload_lend(value, member) };
             if boxed.is_null() {
@@ -417,6 +427,8 @@ pub unsafe extern "C-unwind" fn aura_direct_union_payload_lend(
     let boxed = PayloadBox::new(ElementBox::new(plain.into_value()));
     let lent = boxed.0.as_ptr();
     union.payload = UnionPayload::Boxed(boxed);
+    // The next read finds the payload's new box in the view.
+    header.refresh_list_view();
     lent
 }
 
